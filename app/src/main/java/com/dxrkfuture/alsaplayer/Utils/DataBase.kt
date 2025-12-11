@@ -1,0 +1,229 @@
+package com.dxrkfuture.alsaplayer.Utils
+
+import android.content.Context
+import androidx.room.*
+import androidx.room.RoomDatabase
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+
+@Entity(tableName = "audio_metadata")
+data class AudioMetadataEntity(
+    @PrimaryKey val path: String,
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val sampleRate: Int,
+    val channels: Int,
+    val bitsPerSample: Int,
+    val format: String,
+    val duration: Long,
+    val lastModified: Long
+)
+
+@Entity(tableName = "library_state")
+data class LibraryStateEntity(
+    @PrimaryKey val id: Int = 0,
+    val viewType: String = "All", // All, Albums, Authors, AlbumDetail, AuthorDetail, Search
+    val selectedAlbum: String? = null,
+    val selectedArtist: String? = null,
+    val searchText: String? = null,
+    val sortOption: String? = null,
+    val lastUpdated: Long = System.currentTimeMillis()
+)
+
+
+
+@Entity(tableName = "music_folders")
+data class MusicFolder(
+    @PrimaryKey val path: String
+)
+
+@Entity(tableName = "app_settings")
+data class AppSettings(
+    @PrimaryKey val id: Int = 0,
+    val deviceId: String,
+    val musicFolder: String,
+    val lastPlayedFile: String
+)
+
+@Entity(tableName = "playback_state")
+data class PlaybackStateEntity(
+    @PrimaryKey val id: Int = 0, // Всегда 0, чтобы была только одна запись
+    val currentFilePath: String? = null,
+    val playbackPosition: Long = 0, // Позиция в миллисекундах
+    val isPlaying: Boolean = false,
+    val lastUpdated: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "resample_settings")
+data class ResampleSettingsEntity(
+    @PrimaryKey val id: Int = 0,
+    @ColumnInfo(name = "sample_rate_map")
+    val sampleRateMap: Map<String, String>,
+
+    @ColumnInfo(name = "bit_depth_map")
+    val bitDepthMap: Map<String, String>,
+
+    @ColumnInfo(name = "format_map")
+    val formatMap: Map<String, String>
+)
+
+
+// Конвертеры для преобразования Map в JSON и обратно
+class Converters {
+    @TypeConverter
+    fun fromStringMap(map: Map<String, String>): String {
+        return Gson().toJson(map)
+    }
+
+    @TypeConverter
+    fun toStringMap(json: String): Map<String, String> {
+        return Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+    }
+}
+
+
+@Dao
+interface AudioMetadataDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(metadata: AudioMetadataEntity)
+
+    @Query("SELECT * FROM audio_metadata WHERE path = :filePath")
+    suspend fun getMetadata(filePath: String): AudioMetadataEntity?
+
+    @Query("DELETE FROM audio_metadata WHERE path NOT IN (:validPaths)")
+    suspend fun cleanupOrphanedEntries(validPaths: List<String>)
+
+    @Query("SELECT * FROM audio_metadata")
+    suspend fun getAllAudioFiles(): List<AudioMetadataEntity>
+
+    @Query("SELECT DISTINCT artist FROM audio_metadata WHERE artist IS NOT NULL AND artist != ''")
+    suspend fun getAllArtists(): List<String>
+
+    @Query("SELECT DISTINCT album FROM audio_metadata WHERE album IS NOT NULL AND album != ''")
+    suspend fun getAllAlbums(): List<String>
+
+    @Query("SELECT * FROM audio_metadata WHERE artist = :artist ORDER BY title ASC")
+    suspend fun getByArtist(artist: String): List<AudioMetadataEntity>
+
+    @Query("SELECT * FROM audio_metadata WHERE album = :album ORDER BY title ASC")
+    suspend fun getByAlbum(album: String): List<AudioMetadataEntity>
+
+    @Query("SELECT * FROM audio_metadata ORDER BY title ASC")
+    suspend fun getAllAudioFilesByName(): List<AudioMetadataEntity>
+
+    @Query("SELECT * FROM audio_metadata ORDER BY lastModified DESC")
+    suspend fun getAllAudioFilesByDate(): List<AudioMetadataEntity>
+
+    @Query("SELECT * FROM audio_metadata ORDER BY album ASC")
+    suspend fun getAllAudioFilesByAlbum(): List<AudioMetadataEntity>
+
+    @Query("SELECT * FROM audio_metadata ORDER BY artist ASC")
+    suspend fun getAllAudioFilesByArtist(): List<AudioMetadataEntity>
+
+    @Query("""
+        SELECT * FROM audio_metadata 
+        WHERE title LIKE '%' || :query || '%'
+           OR artist LIKE '%' || :query || '%'
+           OR album LIKE '%' || :query || '%'
+        ORDER BY 
+        CASE WHEN :sort = 'NAME' THEN title END ASC,
+        CASE WHEN :sort = 'DATE' THEN lastModified END DESC,
+        CASE WHEN :sort = 'ALBUM' THEN album END ASC,
+        CASE WHEN :sort = 'ARTIST' THEN artist END ASC
+    """)
+    suspend fun search(query: String, sort: String): List<AudioMetadataEntity>
+}
+
+@Dao
+interface LibraryStateDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveState(state: LibraryStateEntity)
+
+    @Query("SELECT * FROM library_state WHERE id = 0")
+    suspend fun getState(): LibraryStateEntity?
+}
+
+@Dao
+interface MusicFolderDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(folder: MusicFolder)
+
+    @Query("SELECT * FROM music_folders")
+    suspend fun getAll(): List<MusicFolder>
+
+    @Query("DELETE FROM music_folders WHERE path = :path")
+    suspend fun delete(path: String)
+
+    // Добавляем этот метод
+    @Query("DELETE FROM music_folders")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AppSettingsDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSettings(settings: AppSettings)
+
+    @Query("SELECT * FROM app_settings WHERE id = 0")
+    suspend fun getSettings(): AppSettings?
+}
+
+@Dao
+interface PlaybackStateDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveState(state: PlaybackStateEntity)
+
+    @Query("SELECT * FROM playback_state WHERE id = 0")
+    suspend fun getState(): PlaybackStateEntity?
+}
+
+@Dao
+interface ResampleSettingsDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSettings(settings: ResampleSettingsEntity)
+
+    @Query("SELECT * FROM resample_settings WHERE id = 0")
+    suspend fun getSettings(): ResampleSettingsEntity?
+}
+
+@Database(
+    entities = [
+        AudioMetadataEntity::class,
+        LibraryStateEntity::class,
+        MusicFolder::class,
+        AppSettings::class,
+        PlaybackStateEntity::class,
+        ResampleSettingsEntity::class
+    ],
+    version = 5,
+    exportSchema = false
+)
+
+@TypeConverters(Converters::class)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun audioMetadataDao(): AudioMetadataDao
+    abstract fun libraryStateDao(): LibraryStateDao
+    abstract fun musicFolderDao(): MusicFolderDao
+    abstract fun appSettingsDao(): AppSettingsDao
+    abstract fun playbackStateDao(): PlaybackStateDao
+    abstract fun resampleSettingsDao(): ResampleSettingsDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: AppDatabase? = null
+
+        fun getDatabase(context: Context): AppDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    "alsa_player_db"
+                ).fallbackToDestructiveMigration() // УДАЛЯЕТ БАЗУ ДАННЫХ ПРИ УСТАНОВКЕ
+                    .build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}
