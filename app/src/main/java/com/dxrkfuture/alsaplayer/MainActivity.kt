@@ -1,57 +1,32 @@
 package com.dxrkfuture.alsaplayer
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.BottomAppBar
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
 import com.dxrkfuture.alsaplayer.ui.theme.AlsaPlayerTheme
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import android.content.res.Configuration
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.runtime.mutableIntStateOf
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +50,7 @@ enum class Screen {
     WELCOME, LIBRARY, PLAYER, SETTINGS, VOLUME_CONTROL
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlsaPlayerApp(modifier: Modifier = Modifier) {
     var currentScreen by remember { mutableStateOf(Screen.WELCOME) }
@@ -82,6 +58,9 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
+    val configuration = LocalConfiguration.current
+
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     // Стек навигации для отслеживания истории
     val navigationStack = remember { mutableListOf<Screen>() }
@@ -96,11 +75,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 
     // Загрузка настроек из базы данных
     LaunchedEffect(Unit) {
-        scope.launch {
-            settings = withContext(Dispatchers.IO) {
-                db.appSettingsDao().getSettings()
-            }
-        }
+        settings = db.appSettingsDao().getSettings()
     }
 
     // Функция для перехода на экран с сохранением в стек
@@ -147,9 +122,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
     // Обновление настроек при изменении
     fun updateSettings(newSettings: AppSettings) {
         scope.launch {
-            withContext(Dispatchers.IO) {
-                db.appSettingsDao().saveSettings(newSettings)
-            }
+            db.appSettingsDao().saveSettings(newSettings)
             settings = newSettings
         }
     }
@@ -161,8 +134,27 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
         }
     }
 
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Состояние для выдвижной панели навигации
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    // Функция для перехода на экран с закрытием панели навигации
+    fun navigateWithDrawer(screen: Screen) {
+        scope.launch {
+            drawerState.close()
+        }
+        navigateTo(screen)
+    }
+
+    // Функция для открытия/закрытия меню
+    fun toggleMenu() {
+        scope.launch {
+            if (drawerState.isClosed) {
+                drawerState.open()
+            } else {
+                drawerState.close()
+            }
+        }
+    }
 
     // Показываем Toast при необходимости
     if (showExitToast) {
@@ -171,6 +163,14 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
         }
     }
 
+    // Определяем ширину drawer в зависимости от ориентации
+    val drawerWidth: Dp = if (isLandscape) {
+        (configuration.screenWidthDp * 0.3).dp // 30% ширины экрана
+    } else {
+        (configuration.screenWidthDp * 0.8).dp // 80% ширины экрана
+    }
+
+    // Определяем, какой экран отображать
     when (currentScreen) {
         Screen.WELCOME -> WelcomeScreen(
             modifier = modifier,
@@ -184,71 +184,56 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
             onBack = { goBack() }
         )
 
+        // Для экранов с Drawer используем правильный подход
         Screen.LIBRARY, Screen.PLAYER, Screen.SETTINGS -> {
-            if (isLandscape) {
-                // Горизонтальная ориентация - боковая панель слева
-                Row(modifier = Modifier.fillMaxSize()) {
-                    NavigationSideBar(
-                        currentScreen = currentScreen,
-                        onNavigate = { screen ->
-                            if (currentScreen != screen) {
-                                navigateTo(screen)
-                            }
-                        }
-                    )
-
-                    Box(modifier = Modifier.weight(1f)) {
-                        when (currentScreen) {
-                            Screen.LIBRARY -> LibraryScreen(
-                                modifier = Modifier.fillMaxSize(),
-                                onTrackSelected = { audioFile ->
-                                    selectedAudioFile = audioFile
-                                    navigateTo(Screen.PLAYER)
-                                    updateSettings(
-                                        AppSettings(
-                                            deviceId = settings?.deviceId ?: "",
-                                            musicFolder = settings?.musicFolder ?: "",
-                                            lastPlayedFile = audioFile.path
-                                        )
-                                    )
-                                },
-                                onBack = { goBack() }
-                            )
-
-                            Screen.PLAYER -> PlayerScreen(
-                                modifier = Modifier.fillMaxSize(),
-                                audioFile = selectedAudioFile,
-                                currentDevice = settings?.deviceId ?: "",
-                                onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
-                                onBack = { goBack() }
-                            )
-
-                            Screen.SETTINGS -> SettingsScreen(
-                                modifier = Modifier.fillMaxSize(),
-                                onBackToWelcome = {
-                                    navigationStack.clear()
-                                    currentScreen = Screen.WELCOME
-                                },
-                                onNavigateToMain = { navigateTo(Screen.LIBRARY) },
-                                onSettingsSaved = { newSettings ->
-                                    updateSettings(newSettings)
-                                },
-                                onBack = { goBack() }
-                            )
-
-                            else -> {}
-                        }
-                    }
-                }
-            } else {
-                // Вертикальная ориентация - нижняя панель
-                Scaffold(
-                    bottomBar = {
-                        BottomNavigationBar(
+            // Используем DismissibleNavigationDrawer с правильными настройками
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    // Задаем фиксированную ширину для drawer
+                    Box(
+                        modifier = Modifier
+                            .width(drawerWidth)
+                            .fillMaxHeight()
+                    ) {
+                        NavigationDrawerContent(
                             currentScreen = currentScreen,
-                            onNavigate = { screen ->
+                            onItemSelected = { screen ->
                                 if (currentScreen != screen) {
-                                    navigateTo(screen)
+                                    navigateWithDrawer(screen)
+                                }
+                            },
+                            onClose = {
+                                scope.launch {
+                                    drawerState.close()
+                                }
+                            },
+                            drawerState = drawerState
+                        )
+                    }
+                },
+                scrimColor = Color.Transparent,
+                gesturesEnabled = true,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // Общий Scaffold для всех экранов с Drawer
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                when (currentScreen) {
+                                    Screen.LIBRARY -> Text("Библиотека")
+                                    Screen.PLAYER -> Text("Плеер")
+                                    Screen.SETTINGS -> Text("Настройки")
+                                    else -> Text("")
+                                }
+                            },
+                            navigationIcon = {
+                                IconButton(onClick = { toggleMenu() }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = "Меню"
+                                    )
                                 }
                             }
                         )
@@ -260,8 +245,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                             .padding(innerPadding)
                     ) {
                         when (currentScreen) {
-                            Screen.LIBRARY -> LibraryScreen(
-                                modifier = Modifier.fillMaxSize(),
+                            Screen.LIBRARY -> LibraryContent(
                                 onTrackSelected = { audioFile ->
                                     selectedAudioFile = audioFile
                                     navigateTo(Screen.PLAYER)
@@ -276,16 +260,14 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                                 onBack = { goBack() }
                             )
 
-                            Screen.PLAYER -> PlayerScreen(
-                                modifier = Modifier.fillMaxSize(),
+                            Screen.PLAYER -> PlayerContent(
                                 audioFile = selectedAudioFile,
                                 currentDevice = settings?.deviceId ?: "",
                                 onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
                                 onBack = { goBack() }
                             )
 
-                            Screen.SETTINGS -> SettingsScreen(
-                                modifier = Modifier.fillMaxSize(),
+                            Screen.SETTINGS -> SettingsContent(
                                 onBackToWelcome = {
                                     navigationStack.clear()
                                     currentScreen = Screen.WELCOME
@@ -307,114 +289,65 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun NavigationSideBar(
+fun NavigationDrawerContent(
     currentScreen: Screen,
-    onNavigate: (Screen) -> Unit,
-    modifier: Modifier = Modifier
+    onItemSelected: (Screen) -> Unit,
+    onClose: () -> Unit,
+    drawerState: DrawerState
 ) {
-    NavigationRail(
-        modifier = modifier.width(80.dp),
-        containerColor = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxHeight(),
-            verticalArrangement = Arrangement.Center
-        ) {
-            NavigationRailItem(
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = "Библиотека"
-                    )
-                },
-                selected = currentScreen == Screen.LIBRARY,
-                onClick = { onNavigate(Screen.LIBRARY) }
-            )
+        // Заголовок панели навигации
+        Text(
+            text = "Alsa Player",
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
 
-            NavigationRailItem(
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Плеер"
-                    )
-                },
-                selected = currentScreen == Screen.PLAYER,
-                onClick = { onNavigate(Screen.PLAYER) }
-            )
+        Spacer(modifier = Modifier.weight(0.5f))
 
-            NavigationRailItem(
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Настройки"
-                    )
-                },
-                selected = currentScreen == Screen.SETTINGS,
-                onClick = { onNavigate(Screen.SETTINGS) }
-            )
-        }
-    }
-}
+        // Пункты навигации
+        NavigationDrawerItem(
+            label = { Text("Библиотека") },
+            selected = currentScreen == Screen.LIBRARY,
+            onClick = {
+                onItemSelected(Screen.LIBRARY)
+                onClose()
+            },
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
 
-@Composable
-fun BottomNavigationBar(
-    currentScreen: Screen,
-    onNavigate: (Screen) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    BottomAppBar(
-        containerColor = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            NavigationIcon(
-                icon = Icons.Default.Home,
-                contentDescription = "Библиотека",
-                isSelected = currentScreen == Screen.LIBRARY,
-                onClick = { onNavigate(Screen.LIBRARY) }
-            )
-            NavigationIcon(
-                icon = Icons.Default.PlayArrow,
-                contentDescription = "Плеер",
-                isSelected = currentScreen == Screen.PLAYER,
-                onClick = { onNavigate(Screen.PLAYER) }
-            )
-            NavigationIcon(
-                icon = Icons.Default.Settings,
-                contentDescription = "Настройки",
-                isSelected = currentScreen == Screen.SETTINGS,
-                onClick = { onNavigate(Screen.SETTINGS) }
-            )
-        }
-    }
-}
+        NavigationDrawerItem(
+            label = { Text("Плеер") },
+            selected = currentScreen == Screen.PLAYER,
+            onClick = {
+                onItemSelected(Screen.PLAYER)
+                onClose()
+            },
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
 
-@Composable
-fun NavigationIcon(
-    icon: ImageVector,
-    contentDescription: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    IconButton(
-        onClick = onClick,
-        modifier = modifier
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (isSelected)
-                MaterialTheme.colorScheme.primary
-            else
-                MaterialTheme.colorScheme.onSurface
+        NavigationDrawerItem(
+            label = { Text("Настройки") },
+            selected = currentScreen == Screen.SETTINGS,
+            onClick = {
+                onItemSelected(Screen.SETTINGS)
+                onClose()
+            },
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        // Информация о приложении
+        Text(
+            text = "Версия 1.4.0",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            modifier = Modifier.padding(vertical = 16.dp)
         )
     }
 }

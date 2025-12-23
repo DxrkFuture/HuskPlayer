@@ -1,25 +1,11 @@
 package com.dxrkfuture.alsaplayer
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,19 +14,15 @@ import com.dxrkfuture.alsaplayer.SettingsPages.SettingsPlayback
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
 
 @Composable
-fun SettingsScreen(
+fun SettingsContent(
     modifier: Modifier = Modifier,
     onBackToWelcome: () -> Unit,
     onNavigateToMain: () -> Unit,
     onSettingsSaved: (AppSettings) -> Unit,
     onBack: () -> Unit
-
 ) {
     var currentScreen by remember { mutableStateOf("main") }
     var savedSettings by remember { mutableStateOf<AppSettings?>(null) }
-
-    // Состояния для нижней панели
-    var bottomBarContent by remember { mutableStateOf<@Composable (() -> Unit)?>(null) }
 
     // Обработчик кнопки "Назад" внутри SettingsScreen
     BackHandler(enabled = currentScreen != "main") {
@@ -51,61 +33,38 @@ fun SettingsScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        bottomBar = { bottomBarContent?.invoke() }
-    ) { innerPadding ->
-
+    Box(
+        modifier = modifier.fillMaxSize()
+    ) {
         when (currentScreen) {
-            "main" -> {
-                bottomBarContent = {
-                    Button(
-                        onClick = {
-                            savedSettings?.let { onSettingsSaved(it) }
-                            onNavigateToMain()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                            .navigationBarsPadding()
-                    ) { Text("Готово") }
+            "main" -> MainSettingsScreen(
+                modifier = Modifier.fillMaxSize(),
+                onBackToWelcome = onBackToWelcome,
+                onNavigateToPlayback = { currentScreen = "playback" },
+                onNavigateToFolders = { currentScreen = "folders" },
+                onNavigateToMain = {
+                    savedSettings?.let { onSettingsSaved(it) }
+                    onNavigateToMain()
                 }
-                MainSettingsScreen(
-                    modifier = Modifier.padding(innerPadding),
-                    onBackToWelcome = onBackToWelcome,
-                    onNavigateToPlayback = { currentScreen = "playback" },
-                    onNavigateToFolders = { currentScreen = "folders" },
-                    onNavigateToMain = {
-                        savedSettings?.let { onSettingsSaved(it) }
-                        onNavigateToMain()
-                    }
-                )
-            }
+            )
 
-            "playback" -> {
-                bottomBarContent = null // нижние кнопки будет рендерить сам контент
-                SettingsPlayback(
-                    modifier = Modifier.padding(innerPadding),
-                    onBack = { currentScreen = "main" },
-                    onSave = {
-                        savedSettings = it
-                        currentScreen = "main"
-                    }
-                )
-            }
+            "playback" -> SettingsPlayback(
+                modifier = Modifier.fillMaxSize(),
+                onBack = { currentScreen = "main" },
+                onSave = {
+                    savedSettings = it
+                    currentScreen = "main"
+                }
+            )
 
-            "folders" -> {
-                bottomBarContent = null
-                SettingsFolders(
-                    modifier = Modifier.padding(innerPadding),
-                    onBack = { currentScreen = "main" },
-                    onSave = {
-                        savedSettings = it
-                        currentScreen = "main"
-                    }
-                )
-            }
+            "folders" -> SettingsFolders(
+                modifier = Modifier.fillMaxSize(),
+                onBack = { currentScreen = "main" },
+                onSave = {
+                    savedSettings = it
+                    currentScreen = "main"
+                }
+            )
         }
     }
 }
@@ -121,16 +80,9 @@ fun MainSettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp)
     ) {
-        Text(
-            text = "Настройки",
-            fontSize = 24.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(bottom = 16.dp)
-        )
-
         // Кнопка перехода к настройкам воспроизведения
         Card(
             modifier = Modifier
@@ -159,6 +111,27 @@ fun MainSettingsScreen(
                 fontSize = 18.sp,
                 modifier = Modifier.padding(16.dp)
             )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Button(
+            onClick = onNavigateToMain,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Готово")
+        }
+
+        Button(
+            onClick = onBackToWelcome,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary
+            )
+        ) {
+            Text("Вернуться на стартовый экран")
         }
     }
 }

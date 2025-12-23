@@ -6,17 +6,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,24 +16,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,7 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,7 +45,7 @@ private const val TAG = "PlayerScreen"
 
 @SuppressLint("DefaultLocale")
 @Composable
-fun PlayerScreen(
+fun PlayerContent(
     modifier: Modifier = Modifier,
     audioFile: AudioFile?,
     currentDevice: String,
@@ -149,7 +122,8 @@ fun PlayerScreen(
                 // Check if this file is currently playing
                 val currentState = AlsaUtils.getPlaybackState()
                 if (currentState?.currentFilePath == currentAudioFile.path) {
-                    progress = (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(0f, 1f)
+                    progress =
+                        (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(0f, 1f)
                 } else {
                     progress = 0f
                 }
@@ -174,7 +148,11 @@ fun PlayerScreen(
                     delay(1000)
                     val currentState = AlsaUtils.getPlaybackState()
                     if (currentState?.currentFilePath == currentAudioFile.path) {
-                        progress = (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(0f, 1f)
+                        progress =
+                            (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(
+                                0f,
+                                1f
+                            )
                     }
 
                     if (progress >= 0.99f) {
@@ -207,9 +185,11 @@ fun PlayerScreen(
 
                         withContext(Dispatchers.Main) {
                             if (success) {
-                                progress = (newPositionMs.toFloat() / totalDuration).coerceIn(0f, 1f)
+                                progress =
+                                    (newPositionMs.toFloat() / totalDuration).coerceIn(0f, 1f)
                             } else {
-                                Toast.makeText(context, "Ошибка перемотки", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Ошибка перемотки", Toast.LENGTH_SHORT)
+                                    .show()
                             }
                         }
                     } else {
@@ -227,7 +207,8 @@ fun PlayerScreen(
             } catch (e: Exception) {
                 Log.e(TAG, "Seek error", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Ошибка перемотки: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Ошибка перемотки: ${e.message}", Toast.LENGTH_SHORT)
+                        .show()
                 }
             }
         }
@@ -248,11 +229,12 @@ fun PlayerScreen(
                     if (currentAudioFile != null) {
                         Log.d(TAG, "Starting playback for: ${currentAudioFile.path}")
                         val savedState = AlsaUtils.getPlaybackState()
-                        val startPosition = if (savedState?.currentFilePath == currentAudioFile.path) {
-                            savedState.playbackPosition
-                        } else {
-                            0L
-                        }
+                        val startPosition =
+                            if (savedState?.currentFilePath == currentAudioFile.path) {
+                                savedState.playbackPosition
+                            } else {
+                                0L
+                            }
 
                         val success = withContext(Dispatchers.IO) {
                             AlsaUtils.playAudioFile(
@@ -285,66 +267,231 @@ fun PlayerScreen(
         }
     }
 
-
-    // Функция для форматирования информации о формате
-    @Composable
-    fun FormatInfo() {
-        if (audioMetadata != null) {
-            val rateText = when {
-                audioMetadata!!.sampleRate >= 1000000 -> "${audioMetadata!!.sampleRate / 1000000f} МГц"
-                audioMetadata!!.sampleRate >= 1000 -> "${audioMetadata!!.sampleRate / 1000} кГц"
-                else -> "${audioMetadata!!.sampleRate} Гц"
-            }
-
-            Column(
-                verticalArrangement = Arrangement.Center
+    Box(
+        modifier = modifier.fillMaxSize()
+    ) {
+        if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            // Горизонтальный макет
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$rateText, ${channelText(audioMetadata!!.channels)}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // Левая часть: обложка и управление
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Обложка с фиксированной высотой
+                    Box(
+                        modifier = Modifier
+                            .size(coverSize)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = currentAudioFile?.extension?.uppercase() ?: "N/A",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
 
-                Text(
-                    text = "${audioMetadata!!.bitsPerSample}(${audioMetadata!!.format}) бит , $currentDevice",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else if (isLoadingMetadata) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.height(40.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp
-                )
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    // Кнопки громкости и эквалайзера
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onNavigateToVolumeControl) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "Громкость",
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        // Информация о формате
+                        FormatInfo(audioMetadata, isLoadingMetadata)
+
+                        IconButton(
+                            onClick = {
+                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Equalizer,
+                                contentDescription = "Эквалайзер",
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(32.dp))
+
+                // Правая часть: информация и управление
+                Column(
+                    modifier = Modifier.weight(2f),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    // Название трека с фиксированной высотой
+                    Box(modifier = Modifier.height(60.dp)) {
+                        Text(
+                            text = currentAudioFile?.name ?: "Нет трека",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    // Полоса прокрутки
+                    Slider(
+                        value = progress,
+                        onValueChange = { newValue ->
+                            isSeeking = true
+                            progress = newValue
+                        },
+                        onValueChangeFinished = {
+                            val newPositionMs = (progress * totalDuration).toLong()
+                            scope.launch {
+                                try {
+                                    if (currentAudioFile != null) {
+                                        handleSeek(newPositionMs, isPlaying)
+                                    }
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Seek error", e)
+                                }
+                                isSeeking = false
+                            }
+                        }
+                    )
+
+                    // Временные метки
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(text = formatTime(((progress * totalDuration / 1000f).toLong())))
+                        Text(text = formatTime((totalDuration / 1000f).toLong()))
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    // Управление воспроизведением
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        // Кнопка предыдущего трека
+                        IconButton(
+                            onClick = {
+                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = "Предыдущий трек",
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        // Основная кнопка Play/Pause
+                        Button(
+                            onClick = { handlePlayPause() },
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = Color.White
+                            ),
+                            enabled = !isProcessingAction
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Пауза" else "Играть",
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+
+                        // Кнопка следующего трека
+                        IconButton(
+                            onClick = {
+                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Следующий трек",
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         } else {
-            // Пустой Box для сохранения места
-            Spacer(modifier = Modifier.height(40.dp))
-        }
-    }
-
-    if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        // Горизонтальный макет
-        Row(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Левая часть: обложка и управление
+            // Вертикальный макет
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Обложка с фиксированной высотой
+                // Название трека с фиксированной высотой
+                Box(modifier = Modifier.height(60.dp)) {
+                    Text(
+                        text = audioMetadata?.title ?: currentAudioFile?.name ?: "Нет трека",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                // Исполнитель с фиксированной высотой
+                Box(modifier = Modifier.height(24.dp)) {
+                    if (audioMetadata?.artist != null) {
+                        Text(
+                            text = audioMetadata!!.artist!!,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Альбом с фиксированной высотой
+                Box(modifier = Modifier.height(24.dp)) {
+                    if (audioMetadata?.album != null) {
+                        Text(
+                            text = audioMetadata!!.album!!,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Обложка с фиксированным размером
                 Box(
                     modifier = Modifier
                         .size(coverSize)
@@ -360,61 +507,7 @@ fun PlayerScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Кнопки громкости и эквалайзера
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onNavigateToVolumeControl) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Громкость",
-                            modifier = Modifier.size(36.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    // Информация о формате с фиксированной высотой
-                    Box(modifier = Modifier.height(50.dp)) {
-                        FormatInfo()
-                    }
-
-                    IconButton(
-                        onClick = {
-                            Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Equalizer,
-                            contentDescription = "Эквалайзер",
-                            modifier = Modifier.size(36.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(32.dp))
-
-            // Правая часть: информация и управление
-            Column(
-                modifier = Modifier.weight(2f),
-                horizontalAlignment = Alignment.Start
-            ) {
-                // Название трека с фиксированной высотой
-                Box(modifier = Modifier.height(60.dp)) {
-                    Text(
-                        text = currentAudioFile?.name ?: "Нет трека",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                Spacer(modifier = Modifier.height(32.dp))
 
                 // Полоса прокрутки
                 Slider(
@@ -428,7 +521,15 @@ fun PlayerScreen(
                         scope.launch {
                             try {
                                 if (currentAudioFile != null) {
-                                    handleSeek(newPositionMs, isPlaying)
+                                    AlsaUtils.savePlaybackState(
+                                        currentAudioFile.path,
+                                        newPositionMs,
+                                        isPlaying
+                                    )
+
+                                    if (isPlaying) {
+                                        handleSeek(newPositionMs)
+                                    }
                                 }
                             } catch (e: Exception) {
                                 Log.e(TAG, "Seek error", e)
@@ -443,11 +544,17 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(text = formatTime(((progress * totalDuration / 1000f).toLong())))
-                    Text(text = formatTime((totalDuration / 1000f).toLong()))
+                    Text(
+                        text = formatTime((progress * totalDuration / 1000f).toLong()),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                    Text(
+                        text = formatTime((totalDuration / 1000f).toLong()),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(32.dp))
 
                 // Управление воспроизведением
                 Row(
@@ -479,7 +586,7 @@ fun PlayerScreen(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = Color.White
                         ),
-                        enabled = !isProcessingAction // Добавляем эту строку
+                        enabled = !isProcessingAction
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -503,221 +610,96 @@ fun PlayerScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-            }
-        }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Название трека с фиксированной высотой
-            Box(modifier = Modifier.height(60.dp)) {
-                Text(
-                    text = audioMetadata?.title ?: currentAudioFile?.name ?: "Нет трека",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                // Нижняя панель управления
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-            }
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Кнопка громкости
+                    IconButton(
+                        onClick = onNavigateToVolumeControl
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Громкость",
+                            modifier = Modifier.size(36.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
-            // Исполнитель с фиксированной высотой
-            Box(modifier = Modifier.height(24.dp)) {
-                if (audioMetadata?.artist != null) {
-                    Text(
-                        text = audioMetadata!!.artist!!,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+                    // Информация о формате
+                    FormatInfo(audioMetadata, isLoadingMetadata)
 
-            // Альбом с фиксированной высотой
-            Box(modifier = Modifier.height(24.dp)) {
-                if (audioMetadata?.album != null) {
-                    Text(
-                        text = audioMetadata!!.album!!,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Обложка с фиксированным размером
-            Box(
-                modifier = Modifier
-                    .size(coverSize)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = currentAudioFile?.extension?.uppercase() ?: "N/A",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            // Полоса прокрутки
-            Slider(
-                value = progress,
-                onValueChange = { newValue ->
-                    isSeeking = true
-                    progress = newValue
-                },
-                onValueChangeFinished = {
-                    val newPositionMs = (progress * totalDuration).toLong()
-                    scope.launch {
-                        try {
-                            if (currentAudioFile != null) {
-                                AlsaUtils.savePlaybackState(
-                                    currentAudioFile.path,
-                                    newPositionMs,
-                                    isPlaying
-                                )
-
-                                if (isPlaying) {
-                                    handleSeek(newPositionMs)
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Seek error", e)
+                    // Кнопка эквалайзера
+                    IconButton(
+                        onClick = {
+                            Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
                         }
-                        isSeeking = false
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Equalizer,
+                            contentDescription = "Эквалайзер",
+                            modifier = Modifier.size(36.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                }
-            )
-
-            // Временные метки
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = formatTime((progress * totalDuration / 1000f).toLong()),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-                Text(
-                    text = formatTime((totalDuration / 1000f).toLong()),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            // Управление воспроизведением
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                // Кнопка предыдущего трека
-                IconButton(
-                    onClick = {
-                        Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Предыдущий трек",
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                // Основная кнопка Play/Pause
-                Button(
-                    onClick = { handlePlayPause() },
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White
-                    ),
-                    enabled = !isProcessingAction // Добавляем эту строку
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Пауза" else "Играть",
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-
-                // Кнопка следующего трека
-                IconButton(
-                    onClick = {
-                        Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Следующий трек",
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Нижняя панель управления
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Кнопка громкости
-                IconButton(
-                    onClick = onNavigateToVolumeControl
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Громкость",
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                // Информация о формате с фиксированной высотой
-                Box(modifier = Modifier.height(50.dp)) {
-                    FormatInfo()
-                }
-
-                // Кнопка эквалайзера
-                IconButton(
-                    onClick = {
-                        Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Equalizer,
-                        contentDescription = "Эквалайзер",
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
                 }
             }
         }
     }
 }
+
+@Composable
+fun FormatInfo(
+    audioMetadata: AudioMetadataEntity?,
+    isLoadingMetadata: Boolean
+) {
+    if (audioMetadata != null) {
+        val rateText = when {
+            audioMetadata.sampleRate >= 1000000 -> "${audioMetadata.sampleRate / 1000000f} МГц"
+            audioMetadata.sampleRate >= 1000 -> "${audioMetadata.sampleRate / 1000} кГц"
+            else -> "${audioMetadata.sampleRate} Гц"
+        }
+
+        Column(
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "$rateText, ${channelText(audioMetadata.channels)}",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = "${audioMetadata.bitsPerSample}(${audioMetadata.format}) бит",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else if (isLoadingMetadata) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(50.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp
+            )
+        }
+    } else {
+        // Пустой Box для сохранения места
+        Spacer(modifier = Modifier.size(50.dp))
+    }
+}
+
+// Функции formatTime и channelText остаются без изменений
 
 // Функция для форматирования времени в MM:SS
 @SuppressLint("DefaultLocale")

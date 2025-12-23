@@ -3,44 +3,16 @@ package com.dxrkfuture.alsaplayer
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -48,7 +20,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
 import com.dxrkfuture.alsaplayer.Utils.LibraryStateEntity
@@ -58,10 +29,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 
 enum class LibraryTab {
@@ -70,14 +40,11 @@ enum class LibraryTab {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(
+fun LibraryContent(
     modifier: Modifier = Modifier,
     onTrackSelected: (AudioFile) -> Unit,
     onBack: () -> Unit
 ) {
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
     var viewMode by remember { mutableStateOf("All") }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
@@ -108,6 +75,7 @@ fun LibraryScreen(
             activeSearch -> {
                 activeSearch = false
                 searchQuery = ""
+                viewMode = "All" // Важно: возвращаемся в основной режим
             }
             viewMode != "All" -> {
                 viewMode = "All"
@@ -123,136 +91,194 @@ fun LibraryScreen(
         handleBack()
     }
 
-    // Определяем заголовок в зависимости от режима
-    val screenTitle = when (viewMode) {
-        "AuthorDetail" -> selectedArtist ?: "Исполнитель"
-        "AlbumDetail" -> selectedAlbum ?: "Альбом"
-        "Search" -> "Поиск"
-        else -> "Библиотека"
-    }
-
-    Scaffold(
-        topBar = {
-            LibraryTopBar(
-                title = screenTitle,
-                showBackButton = viewMode != "All",
-                onBackClick = ::handleBack,
-                searchQuery = searchQuery,
-                onSearchQueryChanged = { searchQuery = it },
-                onSearchActiveChanged = { active ->
-                    activeSearch = active
-                    if (active) viewMode = "Search"
-                },
-                isSearchActive = activeSearch,
-                onSortSelected = { sortOption = it }
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+    Box(
+        modifier = modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                // Показываем переключатель вкладок только в основном режиме
-                if (viewMode == "All" && !activeSearch) {
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
+            // Панель поиска и сортировки (если нужна)
+            if (activeSearch) {
+                SearchBar(
+                    searchQuery = searchQuery,
+                    onSearchQueryChanged = {
+                        searchQuery = it
+                        // Когда вводим текст в поиск, автоматически переключаемся в режим поиска
+                        if (it.isNotEmpty()) {
+                            viewMode = "Search"
+                        } else {
+                            viewMode = "All"
+                        }
+                    },
+                    onClose = {
+                        activeSearch = false
+                        searchQuery = ""
+                        viewMode = "All"
+                    }
+                )
+            }
+
+            // Показываем переключатель вкладок только в основном режиме
+            if (viewMode == "All" && !activeSearch) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    SegmentedButton(
+                        selected = selectedTab == LibraryTab.ALL_TRACKS,
+                        onClick = { selectedTab = LibraryTab.ALL_TRACKS },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
                     ) {
-                        SegmentedButton(
-                            selected = selectedTab == LibraryTab.ALL_TRACKS,
-                            onClick = { selectedTab = LibraryTab.ALL_TRACKS },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
-                        ) {
-                            Text("Все треки")
-                        }
-                        SegmentedButton(
-                            selected = selectedTab == LibraryTab.ARTISTS,
-                            onClick = { selectedTab = LibraryTab.ARTISTS },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
-                        ) {
-                            Text("Исполнители")
-                        }
-                        SegmentedButton(
-                            selected = selectedTab == LibraryTab.ALBUMS,
-                            onClick = { selectedTab = LibraryTab.ALBUMS },
-                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
-                        ) {
-                            Text("Альбомы")
-                        }
+                        Text("Все треки")
+                    }
+                    SegmentedButton(
+                        selected = selectedTab == LibraryTab.ARTISTS,
+                        onClick = { selectedTab = LibraryTab.ARTISTS },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                    ) {
+                        Text("Исполнители")
+                    }
+                    SegmentedButton(
+                        selected = selectedTab == LibraryTab.ALBUMS,
+                        onClick = { selectedTab = LibraryTab.ALBUMS },
+                        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
+                    ) {
+                        Text("Альбомы")
                     }
                 }
+            }
 
-                // Контент в зависимости от выбранной вкладки
-                when {
-                    isLoading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+            // Контент в зависимости от выбранной вкладки
+            when {
+                isLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
                     }
-                    errorMessage != null -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = errorMessage,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
+                }
+                errorMessage != null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(16.dp)
+                        )
                     }
-                    else -> {
-                        when (viewMode) {
-                            "AuthorDetail" -> TracksList(
-                                tracks = tracks,
-                                title = selectedArtist ?: "Исполнитель",
-                                onTrackSelected = onTrackSelected
-                            )
-                            "AlbumDetail" -> TracksList(
-                                tracks = tracks,
-                                title = selectedAlbum ?: "Альбом",
-                                onTrackSelected = onTrackSelected
-                            )
-                            "Search" -> SearchContent(
-                                tracks = tracks,
-                                searchQuery = searchQuery,
-                                onTrackSelected = onTrackSelected
-                            )
-                            else -> { // "All"
-                                when (selectedTab) {
-                                    LibraryTab.ALL_TRACKS -> TracksList(
-                                        tracks = tracks,
-                                        title = "Все треки (${tracks.size})",
-                                        onTrackSelected = onTrackSelected
-                                    )
-                                    LibraryTab.ARTISTS -> ArtistsList(
-                                        artists = artists,
-                                        onArtistSelected = { artist ->
-                                            selectedArtist = artist
-                                            viewMode = "AuthorDetail"
-                                        }
-                                    )
-                                    LibraryTab.ALBUMS -> AlbumsList(
-                                        albums = albums,
-                                        onAlbumSelected = { album ->
-                                            selectedAlbum = album
-                                            viewMode = "AlbumDetail"
-                                        }
-                                    )
+                }
+                else -> {
+                    when (viewMode) {
+                        "AuthorDetail" -> TracksList(
+                            tracks = tracks,
+                            title = selectedArtist ?: "Исполнитель",
+                            onTrackSelected = onTrackSelected
+                        )
+                        "AlbumDetail" -> TracksList(
+                            tracks = tracks,
+                            title = selectedAlbum ?: "Альбом",
+                            onTrackSelected = onTrackSelected
+                        )
+                        "Search" -> {
+                            // Показываем результаты поиска
+                            if (searchQuery.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("Введите запрос для поиска")
                                 }
+                            } else if (tracks.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("Ничего не найдено по запросу \"$searchQuery\"")
+                                }
+                            } else {
+                                TracksList(
+                                    tracks = tracks,
+                                    title = "Результаты поиска (${tracks.size})",
+                                    onTrackSelected = onTrackSelected
+                                )
+                            }
+                        }
+                        else -> { // "All"
+                            when (selectedTab) {
+                                LibraryTab.ALL_TRACKS -> TracksList(
+                                    tracks = tracks,
+                                    title = "Все треки (${tracks.size})",
+                                    onTrackSelected = onTrackSelected
+                                )
+                                LibraryTab.ARTISTS -> ArtistsList(
+                                    artists = artists,
+                                    onArtistSelected = { artist ->
+                                        selectedArtist = artist
+                                        viewMode = "AuthorDetail"
+                                    }
+                                )
+                                LibraryTab.ALBUMS -> AlbumsList(
+                                    albums = albums,
+                                    onAlbumSelected = { album ->
+                                        selectedAlbum = album
+                                        viewMode = "AlbumDetail"
+                                    }
+                                )
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    // Сохранение состояния при изменениях
-    LaunchedEffect(viewMode, selectedArtist, selectedAlbum, searchQuery, sortOption) {
-        stateManager.persistState()
+        // Кнопка поиска в правом нижнем углу
+        if (!activeSearch) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 16.dp, end = 16.dp),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                FloatingActionButton(
+                    onClick = {
+                        activeSearch = true
+                        // При активации поиска устанавливаем пустой запрос
+                        searchQuery = ""
+                    }
+                ) {
+                    Icon(Icons.Default.Search, "Поиск")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchBar(
+    searchQuery: String,
+    onSearchQueryChanged: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChanged,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text("Поиск треков...") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { /* Можно добавить обработку нажатия Enter */ }
+            ),
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChanged("") }) {
+                        Icon(Icons.Default.Close, "Очистить")
+                    }
+                }
+            }
+        )
+
+        IconButton(onClick = onClose) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть поиск")
+        }
     }
 }
 
@@ -342,29 +368,6 @@ fun AlbumsList(
 }
 
 @Composable
-fun SearchContent(
-    tracks: List<AudioFile>,
-    searchQuery: String,
-    onTrackSelected: (AudioFile) -> Unit
-) {
-    if (searchQuery.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Введите запрос для поиска")
-        }
-    } else if (tracks.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Ничего не найдено по запросу \"$searchQuery\"")
-        }
-    } else {
-        TracksList(
-            tracks = tracks,
-            title = "Результаты поиска (${tracks.size})",
-            onTrackSelected = onTrackSelected
-        )
-    }
-}
-
-@Composable
 fun ArtistCard(
     artist: String,
     onArtistSelected: (String) -> Unit
@@ -404,105 +407,6 @@ fun AlbumCard(
             text = album,
             modifier = Modifier.padding(16.dp),
             fontWeight = FontWeight.Medium
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun LibraryTopBar(
-    title: String,
-    showBackButton: Boolean,
-    onBackClick: () -> Unit,
-    searchQuery: String,
-    onSearchQueryChanged: (String) -> Unit,
-    onSearchActiveChanged: (Boolean) -> Unit,
-    isSearchActive: Boolean,
-    onSortSelected: (String) -> Unit
-) {
-    if (isSearchActive) {
-        TopAppBar(
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Кнопка назад вместо стрелки
-                    IconButton(
-                        onClick = {
-                            onSearchActiveChanged(false)
-                            onSearchQueryChanged("")
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад"
-                        )
-                    }
-
-                    // Поле поиска
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChanged,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                        placeholder = { Text("Поиск...") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { onSearchActiveChanged(false) }
-                        ),
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchQueryChanged("") }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Очистить"
-                                    )
-                                }
-                            }
-                        },
-                        colors = TextFieldDefaults.outlinedTextFieldColors(
-                            containerColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent
-                        )
-                    )
-                }
-            },
-            navigationIcon = { }
-        )
-    } else {
-        TopAppBar(
-            title = {
-                Text(
-                    title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                if (showBackButton) {
-                    IconButton(onClick = onBackClick) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад"
-                        )
-                    }
-                }
-            },
-            actions = {
-                // Кнопка поиска
-                IconButton(onClick = { onSearchActiveChanged(true) }) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Поиск"
-                    )
-                }
-
-                // Кнопка сортировки
-                SortSelector(onSortSelected = onSortSelected)
-            }
         )
     }
 }

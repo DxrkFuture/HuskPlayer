@@ -219,7 +219,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "alsa_player_db"
-                ).fallbackToDestructiveMigration() // УДАЛЯЕТ БАЗУ ДАННЫХ ПРИ УСТАНОВКЕ
+                ).fallbackToDestructiveMigrationFrom() // УДАЛЯЕТ БАЗУ ДАННЫХ ПРИ УСТАНОВКЕ
                     .build()
                 INSTANCE = instance
                 instance
