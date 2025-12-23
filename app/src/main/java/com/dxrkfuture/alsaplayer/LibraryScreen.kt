@@ -1,17 +1,15 @@
 package com.dxrkfuture.alsaplayer
 
 import android.content.res.Configuration
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,15 +25,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -67,14 +64,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 
+enum class LibraryTab {
+    ALL_TRACKS, ARTISTS, ALBUMS
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     modifier: Modifier = Modifier,
-    onTrackSelected: (AudioFile) -> Unit
+    onTrackSelected: (AudioFile) -> Unit,
+    onBack: () -> Unit
 ) {
     val configuration = LocalConfiguration.current
-    val orientation = configuration.orientation
-    val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var viewMode by remember { mutableStateOf("All") }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
@@ -82,6 +84,7 @@ fun LibraryScreen(
     var searchQuery by remember { mutableStateOf("") }
     var sortOption by remember { mutableStateOf("NAME") }
     var activeSearch by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(LibraryTab.ALL_TRACKS) }
 
     val stateManager = rememberLibraryStateManager(
         viewMode = viewMode,
@@ -110,8 +113,14 @@ fun LibraryScreen(
                 viewMode = "All"
                 selectedArtist = null
                 selectedAlbum = null
+                selectedTab = LibraryTab.ALL_TRACKS
             }
+            else -> onBack()
         }
+    }
+
+    BackHandler {
+        handleBack()
     }
 
     // Определяем заголовок в зависимости от режима
@@ -139,80 +148,263 @@ fun LibraryScreen(
             )
         }
     ) { innerPadding ->
-        if (isLandscape) {
-            Row(
-                modifier = modifier
-                    .fillMaxSize()
-                //    .padding(innerPadding)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize()
             ) {
-                // Панель навигации (20% ширины)
-                NavigationPanel(
-                    modifier = Modifier.weight(0.3f),
-                    artists = artists,
-                    albums = albums,
-                    selectedArtist = selectedArtist,
-                    selectedAlbum = selectedAlbum,
-                    onArtistSelected = { artist ->
-                        selectedArtist = artist
-                        viewMode = "AuthorDetail"
-                    },
-                    onAlbumSelected = { album ->
-                        selectedAlbum = album
-                        viewMode = "AlbumDetail"
+                // Показываем переключатель вкладок только в основном режиме
+                if (viewMode == "All" && !activeSearch) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        SegmentedButton(
+                            selected = selectedTab == LibraryTab.ALL_TRACKS,
+                            onClick = { selectedTab = LibraryTab.ALL_TRACKS },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
+                        ) {
+                            Text("Все треки")
+                        }
+                        SegmentedButton(
+                            selected = selectedTab == LibraryTab.ARTISTS,
+                            onClick = { selectedTab = LibraryTab.ARTISTS },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                        ) {
+                            Text("Исполнители")
+                        }
+                        SegmentedButton(
+                            selected = selectedTab == LibraryTab.ALBUMS,
+                            onClick = { selectedTab = LibraryTab.ALBUMS },
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
+                        ) {
+                            Text("Альбомы")
+                        }
                     }
-                )
+                }
 
-                VerticalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
-
-                // Основной контент (80% ширины)
-                ContentPanel(
-                    modifier = Modifier.weight(0.7f),
-                    showTiles = false,
-                    viewMode = viewMode,
-                    artists = artists,
-                    albums = albums,
-                    tracks = tracks,
-                    isLoading = isLoading,
-                    errorMessage = errorMessage,
-                    onArtistSelected = { artist ->
-                        selectedArtist = artist
-                        viewMode = "AuthorDetail"
-                    },
-                    onAlbumSelected = { album ->
-                        selectedAlbum = album
-                        viewMode = "AlbumDetail"
-                    },
-                    onTrackSelected = onTrackSelected
-                )
+                // Контент в зависимости от выбранной вкладки
+                when {
+                    isLoading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    errorMessage != null -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = errorMessage,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        when (viewMode) {
+                            "AuthorDetail" -> TracksList(
+                                tracks = tracks,
+                                title = selectedArtist ?: "Исполнитель",
+                                onTrackSelected = onTrackSelected
+                            )
+                            "AlbumDetail" -> TracksList(
+                                tracks = tracks,
+                                title = selectedAlbum ?: "Альбом",
+                                onTrackSelected = onTrackSelected
+                            )
+                            "Search" -> SearchContent(
+                                tracks = tracks,
+                                searchQuery = searchQuery,
+                                onTrackSelected = onTrackSelected
+                            )
+                            else -> { // "All"
+                                when (selectedTab) {
+                                    LibraryTab.ALL_TRACKS -> TracksList(
+                                        tracks = tracks,
+                                        title = "Все треки (${tracks.size})",
+                                        onTrackSelected = onTrackSelected
+                                    )
+                                    LibraryTab.ARTISTS -> ArtistsList(
+                                        artists = artists,
+                                        onArtistSelected = { artist ->
+                                            selectedArtist = artist
+                                            viewMode = "AuthorDetail"
+                                        }
+                                    )
+                                    LibraryTab.ALBUMS -> AlbumsList(
+                                        albums = albums,
+                                        onAlbumSelected = { album ->
+                                            selectedAlbum = album
+                                            viewMode = "AlbumDetail"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        } else {
-            ContentPanel(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                showTiles = true,
-                viewMode = viewMode,
-                artists = artists,
-                albums = albums,
-                tracks = tracks,
-                isLoading = isLoading,
-                errorMessage = errorMessage,
-                onArtistSelected = { artist ->
-                    selectedArtist = artist
-                    viewMode = "AuthorDetail"
-                },
-                onAlbumSelected = { album ->
-                    selectedAlbum = album
-                    viewMode = "AlbumDetail"
-                },
-                onTrackSelected = onTrackSelected
-            )
         }
     }
 
     // Сохранение состояния при изменениях
     LaunchedEffect(viewMode, selectedArtist, selectedAlbum, searchQuery, sortOption) {
         stateManager.persistState()
+    }
+}
+
+@Composable
+fun TracksList(
+    tracks: List<AudioFile>,
+    title: String,
+    onTrackSelected: (AudioFile) -> Unit
+) {
+    if (tracks.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Нет треков")
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            items(tracks) { track ->
+                TrackCard(track, onTrackSelected)
+            }
+        }
+    }
+}
+
+@Composable
+fun ArtistsList(
+    artists: List<String>,
+    onArtistSelected: (String) -> Unit
+) {
+    if (artists.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Нет исполнителей")
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item {
+                Text(
+                    text = "Исполнители (${artists.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            items(artists) { artist ->
+                ArtistCard(artist, onArtistSelected)
+            }
+        }
+    }
+}
+
+@Composable
+fun AlbumsList(
+    albums: List<String>,
+    onAlbumSelected: (String) -> Unit
+) {
+    if (albums.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Нет альбомов")
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item {
+                Text(
+                    text = "Альбомы (${albums.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            items(albums) { album ->
+                AlbumCard(album, onAlbumSelected)
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchContent(
+    tracks: List<AudioFile>,
+    searchQuery: String,
+    onTrackSelected: (AudioFile) -> Unit
+) {
+    if (searchQuery.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Введите запрос для поиска")
+        }
+    } else if (tracks.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Ничего не найдено по запросу \"$searchQuery\"")
+        }
+    } else {
+        TracksList(
+            tracks = tracks,
+            title = "Результаты поиска (${tracks.size})",
+            onTrackSelected = onTrackSelected
+        )
+    }
+}
+
+@Composable
+fun ArtistCard(
+    artist: String,
+    onArtistSelected: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable { onArtistSelected(artist) },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Text(
+            text = artist,
+            modifier = Modifier.padding(16.dp),
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+fun AlbumCard(
+    album: String,
+    onAlbumSelected: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable { onAlbumSelected(album) },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Text(
+            text = album,
+            modifier = Modifier.padding(16.dp),
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -278,11 +470,17 @@ fun LibraryTopBar(
                     )
                 }
             },
-            navigationIcon = { } // Скрываем стандартную навигационную иконку
+            navigationIcon = { }
         )
     } else {
         TopAppBar(
-            title = { Text(title) },
+            title = {
+                Text(
+                    title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             navigationIcon = {
                 if (showBackButton) {
                     IconButton(onClick = onBackClick) {
@@ -490,190 +688,6 @@ data class LibraryDataState(
     val errorMessage: String?
 )
 
-
-@Composable
-fun NavigationPanel(
-    modifier: Modifier = Modifier,
-    artists: List<String>,
-    albums: List<String>,
-    selectedArtist: String?,
-    selectedAlbum: String?,
-    onArtistSelected: (String) -> Unit,
-    onAlbumSelected: (String) -> Unit
-) {
-    Column(modifier = modifier.padding(8.dp)) {
-        Text(
-            text = "Исполнители",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(8.dp)
-        )
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(artists) { artist ->
-                NavigationItem(
-                    text = artist,
-                    isSelected = artist == selectedArtist,
-                    onClick = { onArtistSelected(artist) }
-                )
-            }
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-        Text(
-            text = "Альбомы",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(8.dp)
-        )
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(albums) { album ->
-                NavigationItem(
-                    text = album,
-                    isSelected = album == selectedAlbum,
-                    onClick = { onAlbumSelected(album) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun NavigationItem(
-    text: String,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            }
-        )
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(16.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun ContentPanel(
-    modifier: Modifier = Modifier,
-    showTiles: Boolean,
-    viewMode: String,
-    artists: List<String>,
-    albums: List<String>,
-    tracks: List<AudioFile>,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onArtistSelected: (String) -> Unit,
-    onAlbumSelected: (String) -> Unit,
-    onTrackSelected: (AudioFile) -> Unit
-) {
-    Column(modifier = modifier) { // Убрали горизонтальный padding
-
-
-        // Плитки исполнителей/альбомов (только в портрете и основном режиме)
-        if (showTiles && viewMode == "All") {
-            if (artists.isNotEmpty()) {
-                Text(
-                    "Исполнители",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                LazyRow(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    items(artists) { artist ->
-                        ArtistAlbumTile(
-                            title = artist,
-                            onClick = { onArtistSelected(artist) }
-                        )
-                    }
-                }
-            }
-
-            if (albums.isNotEmpty()) {
-                Text(
-                    "Альбомы",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                LazyRow(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    items(albums) { album ->
-                        ArtistAlbumTile(
-                            title = album,
-                            onClick = { onAlbumSelected(album) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Список треков
-        when {
-            isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
-            errorMessage != null -> {
-                Text(
-                    text = errorMessage,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-            tracks.isNotEmpty() -> {
-                Text(
-                    "Треки (${tracks.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(tracks) { track ->
-                        TrackCard(track, onTrackSelected)
-                    }
-                }
-            }
-            else -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Библиотека пустая? Возможно в настройка не выбрана папка с музыкой или нету доступных аудиофайлов")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ArtistAlbumTile(
-    title: String,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .padding(end = 8.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = title,
-            modifier = Modifier.padding(16.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
 @Composable
 fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -682,9 +696,8 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .clickable {
-                // Сохраняем состояние воспроизведения перед переходом
                 scope.launch(Dispatchers.IO) {
                     AlsaUtils.savePlaybackState(audio.path, 0, false)
                 }

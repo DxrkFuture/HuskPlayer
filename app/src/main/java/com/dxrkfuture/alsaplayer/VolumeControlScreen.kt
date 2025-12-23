@@ -2,6 +2,7 @@ package com.dxrkfuture.alsaplayer
 
 import android.content.res.Configuration
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,10 @@ fun VolumeControlScreen(
     var volumeControlsError by remember { mutableStateOf<String?>(null) }
     var deviceVolume by remember { mutableFloatStateOf(50f) }
     val configuration = LocalConfiguration.current
+
+    BackHandler {
+        onBack()
+    }
 
     // Загрузка контролов и общей громкости устройства
     LaunchedEffect(currentDevice) {

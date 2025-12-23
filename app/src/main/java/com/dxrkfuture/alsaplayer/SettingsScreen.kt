@@ -1,5 +1,6 @@
 package com.dxrkfuture.alsaplayer
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,13 +32,24 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     onBackToWelcome: () -> Unit,
     onNavigateToMain: () -> Unit,
-    onSettingsSaved: (AppSettings) -> Unit
+    onSettingsSaved: (AppSettings) -> Unit,
+    onBack: () -> Unit
+
 ) {
     var currentScreen by remember { mutableStateOf("main") }
     var savedSettings by remember { mutableStateOf<AppSettings?>(null) }
 
     // Состояния для нижней панели
     var bottomBarContent by remember { mutableStateOf<@Composable (() -> Unit)?>(null) }
+
+    // Обработчик кнопки "Назад" внутри SettingsScreen
+    BackHandler(enabled = currentScreen != "main") {
+        if (currentScreen != "main") {
+            currentScreen = "main"
+        } else {
+            onBack()
+        }
+    }
 
     Scaffold(
         modifier = modifier,

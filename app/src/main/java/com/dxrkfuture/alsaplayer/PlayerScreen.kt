@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,7 +76,8 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
     audioFile: AudioFile?,
     currentDevice: String,
-    onNavigateToVolumeControl: () -> Unit
+    onNavigateToVolumeControl: () -> Unit,
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -102,6 +104,10 @@ fun PlayerScreen(
         onDispose {
             isActive = false
         }
+    }
+
+    BackHandler {
+        onBack()
     }
 
     // Восстановление состояния при запуске
