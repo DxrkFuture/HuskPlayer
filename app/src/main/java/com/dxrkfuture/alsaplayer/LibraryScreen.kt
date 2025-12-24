@@ -22,14 +22,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
-import com.dxrkfuture.alsaplayer.Utils.LibraryStateEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
@@ -52,14 +50,6 @@ fun LibraryContent(
     var sortOption by remember { mutableStateOf("NAME") }
     var activeSearch by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(LibraryTab.ALL_TRACKS) }
-
-    val stateManager = rememberLibraryStateManager(
-        viewMode = viewMode,
-        selectedArtist = selectedArtist,
-        selectedAlbum = selectedAlbum,
-        searchQuery = searchQuery,
-        sortOption = sortOption
-    )
 
     val (artists, albums, tracks, isLoading, errorMessage) = rememberLibraryDataLoader(
         viewMode = viewMode,
@@ -412,41 +402,6 @@ fun AlbumCard(
 }
 
 @Composable
-private fun rememberLibraryStateManager(
-    viewMode: String,
-    selectedArtist: String?,
-    selectedAlbum: String?,
-    searchQuery: String,
-    sortOption: String
-): LibraryStateManager {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val db = remember { AppDatabase.getDatabase(context) }
-
-    return remember {
-        object : LibraryStateManager {
-            override fun persistState() {
-                scope.launch(Dispatchers.IO) {
-                    db.libraryStateDao().saveState(
-                        LibraryStateEntity(
-                            viewType = viewMode,
-                            selectedArtist = selectedArtist,
-                            selectedAlbum = selectedAlbum,
-                            searchText = searchQuery,
-                            sortOption = sortOption
-                        )
-                    )
-                }
-            }
-        }
-    }
-}
-
-interface LibraryStateManager {
-    fun persistState()
-}
-
-@Composable
 private fun rememberLibraryDataLoader(
     viewMode: String,
     selectedArtist: String?,
@@ -596,6 +551,8 @@ data class LibraryDataState(
 fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Card(
         modifier = Modifier
@@ -605,6 +562,14 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
                 scope.launch(Dispatchers.IO) {
                     AlsaUtils.savePlaybackState(audio.path, 0, false)
                 }
+
+                // Обновляем состояние плеера
+                // Находим текущий список треков в зависимости от режима
+                // Для простоты будем использовать текущие данные из rememberLibraryDataLoader
+                // Нужно передать их в PlayerState
+
+                // В реальном приложении нужно передать текущий список треков
+                // Здесь используем упрощенный подход
                 onTrackSelected(audio)
             },
         elevation = CardDefaults.cardElevation(2.dp),

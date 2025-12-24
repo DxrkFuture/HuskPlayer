@@ -17,9 +17,6 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import kotlin.coroutines.cancellation.CancellationException
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
-import com.dxrkfuture.alsaplayer.Utils.ResampleSettings
 
 data class AudioDevice(
     val name: String,
@@ -535,6 +532,7 @@ object AlsaUtils {
     fun getPlaybackState(): PlaybackState? {
         return currentPlaybackState
     }
+
 
     fun getVolumeChannels(device: String): Map<String, Map<String, Int>> {
         val controlsMap = mutableMapOf<String, MutableMap<String, Int>>()

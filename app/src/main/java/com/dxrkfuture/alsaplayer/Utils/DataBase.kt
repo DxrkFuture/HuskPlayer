@@ -17,7 +17,9 @@ data class AudioMetadataEntity(
     val bitsPerSample: Int,
     val format: String,
     val duration: Long,
-    val lastModified: Long
+    val lastModified: Long,
+    @ColumnInfo(name = "track_id", index = true)
+    val trackId: Long = 0 // ID трека для быстрого доступа
 )
 
 @Entity(tableName = "library_state")
@@ -28,10 +30,12 @@ data class LibraryStateEntity(
     val selectedArtist: String? = null,
     val searchText: String? = null,
     val sortOption: String? = null,
-    val lastUpdated: Long = System.currentTimeMillis()
+    val lastUpdated: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "current_track_index")
+    val currentTrackIndex: Int = 0, // Индекс текущего трека в списке
+    @ColumnInfo(name = "current_track_path")
+    val currentTrackPath: String? = null // Путь текущего трека
 )
-
-
 
 @Entity(tableName = "music_folders")
 data class MusicFolder(
@@ -68,7 +72,6 @@ data class ResampleSettingsEntity(
     val formatMap: Map<String, String>
 )
 
-
 // Конвертеры для преобразования Map в JSON и обратно
 class Converters {
     @TypeConverter
@@ -82,7 +85,6 @@ class Converters {
     }
 }
 
-
 @Dao
 interface AudioMetadataDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -94,8 +96,8 @@ interface AudioMetadataDao {
     @Query("DELETE FROM audio_metadata WHERE path NOT IN (:validPaths)")
     suspend fun cleanupOrphanedEntries(validPaths: List<String>)
 
-    @Query("SELECT * FROM audio_metadata")
-    suspend fun getAllAudioFiles(): List<AudioMetadataEntity>
+    @Query("SELECT * FROM audio_metadata ORDER BY title ASC")
+    suspend fun getAllAudioFilesByName(): List<AudioMetadataEntity>
 
     @Query("SELECT DISTINCT artist FROM audio_metadata WHERE artist IS NOT NULL AND artist != ''")
     suspend fun getAllArtists(): List<String>
@@ -109,18 +111,6 @@ interface AudioMetadataDao {
     @Query("SELECT * FROM audio_metadata WHERE album = :album ORDER BY title ASC")
     suspend fun getByAlbum(album: String): List<AudioMetadataEntity>
 
-    @Query("SELECT * FROM audio_metadata ORDER BY title ASC")
-    suspend fun getAllAudioFilesByName(): List<AudioMetadataEntity>
-
-    @Query("SELECT * FROM audio_metadata ORDER BY lastModified DESC")
-    suspend fun getAllAudioFilesByDate(): List<AudioMetadataEntity>
-
-    @Query("SELECT * FROM audio_metadata ORDER BY album ASC")
-    suspend fun getAllAudioFilesByAlbum(): List<AudioMetadataEntity>
-
-    @Query("SELECT * FROM audio_metadata ORDER BY artist ASC")
-    suspend fun getAllAudioFilesByArtist(): List<AudioMetadataEntity>
-
     @Query("""
         SELECT * FROM audio_metadata 
         WHERE title LIKE '%' || :query || '%'
@@ -128,11 +118,36 @@ interface AudioMetadataDao {
            OR album LIKE '%' || :query || '%'
         ORDER BY 
         CASE WHEN :sort = 'NAME' THEN title END ASC,
-        CASE WHEN :sort = 'DATE' THEN lastModified END DESC,
         CASE WHEN :sort = 'ALBUM' THEN album END ASC,
         CASE WHEN :sort = 'ARTIST' THEN artist END ASC
     """)
     suspend fun search(query: String, sort: String): List<AudioMetadataEntity>
+
+    // Добавляем новый метод для получения трека по ID
+    @Query("SELECT * FROM audio_metadata WHERE path = :path")
+    suspend fun getTrackById(path: String): AudioMetadataEntity?
+
+    // Метод для обновления trackId
+    @Query("UPDATE audio_metadata SET track_id = :trackId WHERE path = :path")
+    suspend fun updateTrackId(path: String, trackId: Long)
+
+    // Получение предыдущего трека в списке
+    @Query("""
+        SELECT * FROM audio_metadata 
+        WHERE path != :currentPath 
+        ORDER BY track_id ASC
+        LIMIT 1
+    """)
+    suspend fun getPreviousTrack(currentPath: String): AudioMetadataEntity?
+
+    // Получение следующего трека в списке
+    @Query("""
+        SELECT * FROM audio_metadata 
+        WHERE path != :currentPath 
+        ORDER BY track_id ASC
+        LIMIT 1
+    """)
+    suspend fun getNextTrack(currentPath: String): AudioMetadataEntity?
 }
 
 @Dao
@@ -155,7 +170,6 @@ interface MusicFolderDao {
     @Query("DELETE FROM music_folders WHERE path = :path")
     suspend fun delete(path: String)
 
-    // Добавляем этот метод
     @Query("DELETE FROM music_folders")
     suspend fun deleteAll()
 }
@@ -196,7 +210,7 @@ interface ResampleSettingsDao {
         PlaybackStateEntity::class,
         ResampleSettingsEntity::class
     ],
-    version = 5,
+    version = 6, // Увеличиваем версию из-за изменения схемы
     exportSchema = false
 )
 
@@ -219,7 +233,8 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "alsa_player_db"
-                ).fallbackToDestructiveMigrationFrom() // УДАЛЯЕТ БАЗУ ДАННЫХ ПРИ УСТАНОВКЕ
+                )
+                    .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance

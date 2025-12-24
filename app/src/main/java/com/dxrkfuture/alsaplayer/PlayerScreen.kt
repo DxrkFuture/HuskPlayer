@@ -43,6 +43,12 @@ import kotlin.coroutines.cancellation.CancellationException
 
 private const val TAG = "PlayerScreen"
 
+// Глобальное состояние для хранения текущего списка треков
+object PlayerState {
+    var currentTrackList: List<AudioFile> = emptyList()
+    var currentTrackIndex: Int = 0
+}
+
 @SuppressLint("DefaultLocale")
 @Composable
 fun PlayerContent(
@@ -66,8 +72,13 @@ fun PlayerContent(
     var isProcessingAction by remember { mutableStateOf(false) }
     var isActive by remember { mutableStateOf(true) }
 
-    // состояние для восстановленного аудиофайла
-    var restoredAudioFile by remember { mutableStateOf<AudioFile?>(null) }
+    // Состояние для текущего трека
+    var currentAudioFile by remember { mutableStateOf<AudioFile?>(null) }
+
+    // Состояние для списка треков
+    var trackList by remember { mutableStateOf<List<AudioFile>>(emptyList()) }
+    var currentIndex by remember { mutableStateOf(0) }
+    var isLoadingTracks by remember { mutableStateOf(false) }
 
     val configuration = LocalConfiguration.current
     val orientation = configuration.orientation
@@ -83,47 +94,124 @@ fun PlayerContent(
         onBack()
     }
 
-    // Восстановление состояния при запуске
-    LaunchedEffect(Unit) {
-        if (audioFile == null) {
-            // Пытаемся восстановить из базы данных
-            val playbackState = withContext(Dispatchers.IO) {
-                db.playbackStateDao().getState()
-            }
+    // Инициализация: если передали аудиофайл, устанавливаем его как текущий
+    LaunchedEffect(audioFile) {
+        if (audioFile != null) {
+            currentAudioFile = audioFile
 
-            playbackState?.currentFilePath?.let { path ->
-                val file = File(path)
-                if (file.exists()) {
-                    restoredAudioFile = AudioFile(
-                        name = file.nameWithoutExtension,
-                        path = path,
-                        extension = file.extension,
-                        lastModified = file.lastModified()
-                    )
+            // Если глобальный список пуст, загружаем все треки
+            if (PlayerState.currentTrackList.isEmpty()) {
+                isLoadingTracks = true
+                try {
+                    val allTracks = withContext(Dispatchers.IO) {
+                        db.audioMetadataDao().getAllAudioFilesByName()
+                            .map { entity ->
+                                AudioFile(
+                                    name = entity.title ?: File(entity.path).nameWithoutExtension,
+                                    path = entity.path,
+                                    extension = File(entity.path).extension,
+                                    lastModified = entity.lastModified,
+                                    metadata = buildMap {
+                                        entity.artist?.let { put("artist", it) }
+                                        entity.album?.let { put("album", it) }
+                                        entity.sampleRate?.let { put("sampleRate", it.toString()) }
+                                        entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
+                                    }
+                                )
+                            }
+                    }
+
+                    // Находим индекс текущего трека
+                    val index = allTracks.indexOfFirst { it.path == audioFile.path }
+                    PlayerState.currentTrackList = allTracks
+                    PlayerState.currentTrackIndex = if (index >= 0) index else 0
+
+                    trackList = allTracks
+                    currentIndex = PlayerState.currentTrackIndex
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error loading tracks", e)
+                } finally {
+                    isLoadingTracks = false
                 }
+            } else {
+                // Используем глобальный список
+                trackList = PlayerState.currentTrackList
+                val index = trackList.indexOfFirst { it.path == audioFile.path }
+                currentIndex = if (index >= 0) index else PlayerState.currentTrackIndex
+                PlayerState.currentTrackIndex = currentIndex
             }
         }
     }
 
-    val currentAudioFile = audioFile ?: restoredAudioFile
+    // Загрузка списка треков при запуске, если нет текущего
+    LaunchedEffect(Unit) {
+        if (PlayerState.currentTrackList.isEmpty() && audioFile == null) {
+            isLoadingTracks = true
+            try {
+                val allTracks = withContext(Dispatchers.IO) {
+                    db.audioMetadataDao().getAllAudioFilesByName()
+                        .map { entity ->
+                            AudioFile(
+                                name = entity.title ?: File(entity.path).nameWithoutExtension,
+                                path = entity.path,
+                                extension = File(entity.path).extension,
+                                lastModified = entity.lastModified,
+                                metadata = buildMap {
+                                    entity.artist?.let { put("artist", it) }
+                                    entity.album?.let { put("album", it) }
+                                    entity.sampleRate?.let { put("sampleRate", it.toString()) }
+                                    entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
+                                }
+                            )
+                        }
+                }
 
+                PlayerState.currentTrackList = allTracks
+                trackList = allTracks
+
+                // Если есть сохраненное состояние, пытаемся восстановить
+                val playbackState = db.playbackStateDao().getState()
+                playbackState?.currentFilePath?.let { path ->
+                    trackList.find { it.path == path }?.let { track ->
+                        currentAudioFile = track
+                        currentIndex = trackList.indexOf(track)
+                        PlayerState.currentTrackIndex = currentIndex
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading tracks", e)
+            } finally {
+                isLoadingTracks = false
+            }
+        } else if (PlayerState.currentTrackList.isNotEmpty() && audioFile == null) {
+            // Восстанавливаем из глобального состояния
+            trackList = PlayerState.currentTrackList
+            currentIndex = PlayerState.currentTrackIndex
+            currentAudioFile = trackList.getOrNull(currentIndex)
+        }
+    }
+
+    // Загрузка метаданных текущего трека
     LaunchedEffect(currentAudioFile) {
         if (currentAudioFile != null) {
             isLoadingMetadata = true
             metadataError = null
             try {
                 audioMetadata = withContext(Dispatchers.IO) {
-                    db.audioMetadataDao().getMetadata(currentAudioFile.path)
+                    db.audioMetadataDao().getMetadata(currentAudioFile!!.path)
                 }
                 audioMetadata?.duration?.let {
                     totalDuration = it
                 }
 
-                // Check if this file is currently playing
+                // Проверяем, если этот файл в данный момент воспроизводится
                 val currentState = AlsaUtils.getPlaybackState()
-                if (currentState?.currentFilePath == currentAudioFile.path) {
-                    progress =
+                if (currentState?.currentFilePath == currentAudioFile!!.path) {
+                    progress = if (totalDuration > 0) {
                         (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                 } else {
                     progress = 0f
                 }
@@ -141,18 +229,19 @@ fun PlayerContent(
         }
     }
 
+    // Обновление прогресса воспроизведения
     LaunchedEffect(isPlaying) {
         if (isPlaying && currentAudioFile != null && !isSeeking && totalDuration > 0 && isActive) {
             try {
                 while (isPlaying && !isSeeking && totalDuration > 0 && isActive) {
                     delay(1000)
                     val currentState = AlsaUtils.getPlaybackState()
-                    if (currentState?.currentFilePath == currentAudioFile.path) {
-                        progress =
-                            (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(
-                                0f,
-                                1f
-                            )
+                    if (currentState?.currentFilePath == currentAudioFile!!.path) {
+                        progress = if (totalDuration > 0) {
+                            (currentState.playbackPosition.toFloat() / totalDuration).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                     }
 
                     if (progress >= 0.99f) {
@@ -177,7 +266,7 @@ fun PlayerContent(
                 if (currentAudioFile != null) {
                     if (shouldPlay) {
                         val success = AlsaUtils.playAudioFile(
-                            currentAudioFile,
+                            currentAudioFile!!,
                             currentDevice,
                             newPositionMs,
                             context
@@ -185,35 +274,41 @@ fun PlayerContent(
 
                         withContext(Dispatchers.Main) {
                             if (success) {
-                                progress =
+                                progress = if (totalDuration > 0) {
                                     (newPositionMs.toFloat() / totalDuration).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
                             } else {
-                                Toast.makeText(context, "Ошибка перемотки", Toast.LENGTH_SHORT)
-                                    .show()
+                                Toast.makeText(context, "Ошибка перемотки", Toast.LENGTH_SHORT).show()
                             }
                         }
                     } else {
                         // Если не нужно воспроизводить, просто сохраняем позицию
                         AlsaUtils.savePlaybackState(
-                            currentAudioFile.path,
+                            currentAudioFile!!.path,
                             newPositionMs,
                             false
                         )
                         withContext(Dispatchers.Main) {
-                            progress = (newPositionMs.toFloat() / totalDuration).coerceIn(0f, 1f)
+                            progress = if (totalDuration > 0) {
+                                (newPositionMs.toFloat() / totalDuration).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
                         }
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Seek error", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Ошибка перемотки: ${e.message}", Toast.LENGTH_SHORT)
-                        .show()
+                    Toast.makeText(context, "Ошибка перемотки: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
     }
 
+    // Воспроизведение/пауза
     fun handlePlayPause() {
         if (isProcessingAction) return
 
@@ -227,10 +322,10 @@ fun PlayerContent(
                     }
                 } else {
                     if (currentAudioFile != null) {
-                        Log.d(TAG, "Starting playback for: ${currentAudioFile.path}")
+                        Log.d(TAG, "Starting playback for: ${currentAudioFile!!.path}")
                         val savedState = AlsaUtils.getPlaybackState()
                         val startPosition =
-                            if (savedState?.currentFilePath == currentAudioFile.path) {
+                            if (savedState?.currentFilePath == currentAudioFile!!.path) {
                                 savedState.playbackPosition
                             } else {
                                 0L
@@ -238,7 +333,7 @@ fun PlayerContent(
 
                         val success = withContext(Dispatchers.IO) {
                             AlsaUtils.playAudioFile(
-                                currentAudioFile,
+                                currentAudioFile!!,
                                 currentDevice,
                                 startPosition,
                                 context
@@ -246,11 +341,7 @@ fun PlayerContent(
                         }
 
                         if (!success) {
-                            Toast.makeText(
-                                context,
-                                "Ошибка воспроизведения",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
                         }
                     } else {
                         Toast.makeText(context, "Выберите трек", Toast.LENGTH_SHORT).show()
@@ -267,11 +358,87 @@ fun PlayerContent(
         }
     }
 
-    Box(
-        modifier = modifier.fillMaxSize()
-    ) {
-        if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            // Горизонтальный макет
+    // Переключение на предыдущий трек
+    fun playPreviousTrack() {
+        if (trackList.isEmpty() || currentIndex <= 0) {
+            Toast.makeText(context, "Это первый трек", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val previousIndex = currentIndex - 1
+        if (previousIndex < trackList.size) {
+            val previousTrack = trackList[previousIndex]
+            currentAudioFile = previousTrack
+            currentIndex = previousIndex
+            PlayerState.currentTrackIndex = previousIndex
+
+            // Останавливаем текущее воспроизведение
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    AlsaUtils.stopPlayback()
+                }
+
+                // Даем небольшую задержку для гарантированной остановки
+                delay(100)
+
+                // Воспроизводим предыдущий трек
+                val success = withContext(Dispatchers.IO) {
+                    AlsaUtils.playAudioFile(previousTrack, currentDevice, 0, context)
+                }
+
+                if (!success) {
+                    Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    // Переключение на следующий трек
+    fun playNextTrack() {
+        if (trackList.isEmpty() || currentIndex >= trackList.size - 1) {
+            Toast.makeText(context, "Это последний трек", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val nextIndex = currentIndex + 1
+        if (nextIndex < trackList.size) {
+            val nextTrack = trackList[nextIndex]
+            currentAudioFile = nextTrack
+            currentIndex = nextIndex
+            PlayerState.currentTrackIndex = nextIndex
+
+            // Останавливаем текущее воспроизведение
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    AlsaUtils.stopPlayback()
+                }
+
+                // Даем небольшую задержку для гарантированной остановки
+                delay(100)
+
+                // Воспроизводим следующий трек
+                val success = withContext(Dispatchers.IO) {
+                    AlsaUtils.playAudioFile(nextTrack, currentDevice, 0, context)
+                }
+
+                if (!success) {
+                    Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    // Проверяем доступность кнопок
+    val hasPrevious = trackList.isNotEmpty() && currentIndex > 0
+    val hasNext = trackList.isNotEmpty() && currentIndex < trackList.size - 1
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (isLoadingTracks) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else if (orientation == Configuration.ORIENTATION_LANDSCAPE) { // ... горизонтальный макет
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -353,15 +520,27 @@ fun PlayerContent(
                         )
                     }
 
+                    // Информация о треке
+                    Box(modifier = Modifier.height(40.dp)) {
+                        if (trackList.isNotEmpty()) {
+                            Text(
+                                text = "Трек ${currentIndex + 1} из ${trackList.size}",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+
                     // Полоса прокрутки
                     Slider(
-                        value = progress,
+                        value = if (progress.isNaN()) 0f else progress,
                         onValueChange = { newValue ->
                             isSeeking = true
-                            progress = newValue
+                            progress = if (newValue.isNaN()) 0f else newValue
                         },
                         onValueChangeFinished = {
-                            val newPositionMs = (progress * totalDuration).toLong()
+                            val safeProgress = if (progress.isNaN()) 0f else progress
+                            val newPositionMs = (safeProgress * totalDuration).toLong()
                             scope.launch {
                                 try {
                                     if (currentAudioFile != null) {
@@ -380,8 +559,9 @@ fun PlayerContent(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = formatTime(((progress * totalDuration / 1000f).toLong())))
-                        Text(text = formatTime((totalDuration / 1000f).toLong()))
+                        val currentTimeMs = if (progress.isNaN()) 0L else (progress * totalDuration).toLong()
+                        Text(text = formatTime(currentTimeMs / 1000))
+                        Text(text = formatTime(totalDuration / 1000))
                     }
 
                     Spacer(modifier = Modifier.height(24.dp))
@@ -394,15 +574,14 @@ fun PlayerContent(
                     ) {
                         // Кнопка предыдущего трека
                         IconButton(
-                            onClick = {
-                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                            }
+                            onClick = { playPreviousTrack() },
+                            enabled = hasPrevious
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipPrevious,
                                 contentDescription = "Предыдущий трек",
                                 modifier = Modifier.size(36.dp),
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = if (hasPrevious) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                             )
                         }
 
@@ -416,7 +595,7 @@ fun PlayerContent(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = Color.White
                             ),
-                            enabled = !isProcessingAction
+                            enabled = !isProcessingAction && currentAudioFile != null
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -427,15 +606,14 @@ fun PlayerContent(
 
                         // Кнопка следующего трека
                         IconButton(
-                            onClick = {
-                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                            }
+                            onClick = { playNextTrack() },
+                            enabled = hasNext
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipNext,
                                 contentDescription = "Следующий трек",
                                 modifier = Modifier.size(36.dp),
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = if (hasNext) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                             )
                         }
                     }
@@ -461,6 +639,17 @@ fun PlayerContent(
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center
                     )
+                }
+
+                // Информация о треке
+                Box(modifier = Modifier.height(30.dp)) {
+                    if (trackList.isNotEmpty()) {
+                        Text(
+                            text = "Трек ${currentIndex + 1} из ${trackList.size}",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
                 }
 
                 // Исполнитель с фиксированной высотой
@@ -511,18 +700,19 @@ fun PlayerContent(
 
                 // Полоса прокрутки
                 Slider(
-                    value = progress,
+                    value = if (progress.isNaN()) 0f else progress,
                     onValueChange = { newValue ->
                         isSeeking = true
-                        progress = newValue
+                        progress = if (newValue.isNaN()) 0f else newValue
                     },
                     onValueChangeFinished = {
-                        val newPositionMs = (progress * totalDuration).toLong()
+                        val safeProgress = if (progress.isNaN()) 0f else progress
+                        val newPositionMs = (safeProgress * totalDuration).toLong()
                         scope.launch {
                             try {
                                 if (currentAudioFile != null) {
                                     AlsaUtils.savePlaybackState(
-                                        currentAudioFile.path,
+                                        currentAudioFile!!.path,
                                         newPositionMs,
                                         isPlaying
                                     )
@@ -544,12 +734,13 @@ fun PlayerContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val currentTimeMs = if (progress.isNaN()) 0L else (progress * totalDuration).toLong()
                     Text(
-                        text = formatTime((progress * totalDuration / 1000f).toLong()),
+                        text = formatTime(currentTimeMs / 1000),
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )
                     Text(
-                        text = formatTime((totalDuration / 1000f).toLong()),
+                        text = formatTime(totalDuration / 1000),
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )
                 }
@@ -564,15 +755,14 @@ fun PlayerContent(
                 ) {
                     // Кнопка предыдущего трека
                     IconButton(
-                        onClick = {
-                            Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                        }
+                        onClick = { playPreviousTrack() },
+                        enabled = hasPrevious
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
                             contentDescription = "Предыдущий трек",
                             modifier = Modifier.size(36.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = if (hasPrevious) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         )
                     }
 
@@ -586,7 +776,7 @@ fun PlayerContent(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = Color.White
                         ),
-                        enabled = !isProcessingAction
+                        enabled = !isProcessingAction && currentAudioFile != null
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -597,15 +787,14 @@ fun PlayerContent(
 
                     // Кнопка следующего трека
                     IconButton(
-                        onClick = {
-                            Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
-                        }
+                        onClick = { playNextTrack() },
+                        enabled = hasNext
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
                             contentDescription = "Следующий трек",
                             modifier = Modifier.size(36.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = if (hasNext) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         )
                     }
                 }
@@ -698,8 +887,6 @@ fun FormatInfo(
         Spacer(modifier = Modifier.size(50.dp))
     }
 }
-
-// Функции formatTime и channelText остаются без изменений
 
 // Функция для форматирования времени в MM:SS
 @SuppressLint("DefaultLocale")
