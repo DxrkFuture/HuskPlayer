@@ -50,9 +50,7 @@ object AlsaUtils {
     private const val TAG = "AlsaUtils"
     private lateinit var database: AppDatabase
     private val playbackMutex = Mutex()
-    private val stopMutex = Mutex()
     private var currentPlaybackState: PlaybackState? = null
-    private var currentPlaybackJob: Job? = null
     private var _isPlaying = mutableStateOf(false)
     val isPlaying: State<Boolean> get() = _isPlaying
 
@@ -117,15 +115,6 @@ object AlsaUtils {
             Log.e(TAG, "Error getting audio devices", e)
         }
         return@withContext devices
-    }
-
-    private fun validateMusicFolder(path: String): Boolean {
-        return try {
-            val dir = File(path)
-            dir.exists() && dir.isDirectory && dir.canRead()
-        } catch (e: Exception) {
-            false
-        }
     }
 
     suspend fun getAudioFiles(musicFolder: String): List<AudioFile> = withContext(Dispatchers.IO) {
@@ -355,18 +344,6 @@ object AlsaUtils {
             }
         }
     }
-
-    // Загрузка состояния воспроизведения из базы
-    suspend fun loadPlaybackStateFromDatabase(): PlaybackStateEntity? {
-        return if (::database.isInitialized) {
-            withContext(Dispatchers.IO) {
-                database.playbackStateDao().getState()
-            }
-        } else {
-            null
-        }
-    }
-
 
 
     suspend fun playAudioFile(

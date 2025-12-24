@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
+import androidx.compose.ui.res.stringResource
 
 private const val TAG = "PlayerScreen"
 
@@ -83,6 +84,14 @@ fun PlayerContent(
     val configuration = LocalConfiguration.current
     val orientation = configuration.orientation
     val coverSize: Dp = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 180.dp else 250.dp
+
+    // Выносим все строки для Toast в переменные
+    val seekErrorMessage = stringResource(R.string.player_seek_error) // Ошибка перемотки
+    val playbackErrorMessage = stringResource(R.string.player_playback_error) // Ошибка воспроизведения
+    val selectTrackMessage = stringResource(R.string.player_select_track) // Выберите трек
+    val firstTrackMessage = stringResource(R.string.player_first_track) // Это первый трек
+    val lastTrackMessage = stringResource(R.string.player_last_track) // Это последний трек
+    val equalizerMessage = stringResource(R.string.equalizer_comming_soon) // Потом придумаю
 
     DisposableEffect(Unit) {
         onDispose {
@@ -216,7 +225,9 @@ fun PlayerContent(
                     progress = 0f
                 }
             } catch (e: Exception) {
-                metadataError = "Ошибка загрузки метаданных: ${e.message}"
+                withContext(Dispatchers.Main) {
+                    metadataError = context.getString(R.string.player_metadata_error, e.message ?: "") // Ошибка загрузки метаданных: ...
+                }
                 e.printStackTrace()
             } finally {
                 isLoadingMetadata = false
@@ -280,7 +291,7 @@ fun PlayerContent(
                                     0f
                                 }
                             } else {
-                                Toast.makeText(context, "Ошибка перемотки", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, seekErrorMessage, Toast.LENGTH_SHORT).show()
                             }
                         }
                     } else {
@@ -302,7 +313,7 @@ fun PlayerContent(
             } catch (e: Exception) {
                 Log.e(TAG, "Seek error", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Ошибка перемотки: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "$seekErrorMessage: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -341,16 +352,16 @@ fun PlayerContent(
                         }
 
                         if (!success) {
-                            Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, playbackErrorMessage, Toast.LENGTH_SHORT).show()
                         }
                     } else {
-                        Toast.makeText(context, "Выберите трек", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, selectTrackMessage, Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error in handlePlayPause", e)
                 if (e !is CancellationException) {
-                    Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "$playbackErrorMessage: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             } finally {
                 isProcessingAction = false
@@ -361,7 +372,7 @@ fun PlayerContent(
     // Переключение на предыдущий трек
     fun playPreviousTrack() {
         if (trackList.isEmpty() || currentIndex <= 0) {
-            Toast.makeText(context, "Это первый трек", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, firstTrackMessage, Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -387,7 +398,7 @@ fun PlayerContent(
                 }
 
                 if (!success) {
-                    Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, playbackErrorMessage, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -396,7 +407,7 @@ fun PlayerContent(
     // Переключение на следующий трек
     fun playNextTrack() {
         if (trackList.isEmpty() || currentIndex >= trackList.size - 1) {
-            Toast.makeText(context, "Это последний трек", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, lastTrackMessage, Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -422,7 +433,7 @@ fun PlayerContent(
                 }
 
                 if (!success) {
-                    Toast.makeText(context, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, playbackErrorMessage, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -477,7 +488,7 @@ fun PlayerContent(
                         IconButton(onClick = onNavigateToVolumeControl) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Громкость",
+                                contentDescription = stringResource(R.string.player_volume), // Громкость
                                 modifier = Modifier.size(36.dp),
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
@@ -488,12 +499,12 @@ fun PlayerContent(
 
                         IconButton(
                             onClick = {
-                                Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, equalizerMessage, Toast.LENGTH_SHORT).show()
                             }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Equalizer,
-                                contentDescription = "Эквалайзер",
+                                contentDescription = stringResource(R.string.player_equalizer), // Эквалайзер
                                 modifier = Modifier.size(36.dp),
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
@@ -511,7 +522,7 @@ fun PlayerContent(
                     // Название трека с фиксированной высотой
                     Box(modifier = Modifier.height(60.dp)) {
                         Text(
-                            text = currentAudioFile?.name ?: "Нет трека",
+                            text = audioMetadata?.title ?: currentAudioFile?.name ?: stringResource(R.string.player_no_track), // Нет трека
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                             maxLines = 2,
@@ -524,7 +535,7 @@ fun PlayerContent(
                     Box(modifier = Modifier.height(40.dp)) {
                         if (trackList.isNotEmpty()) {
                             Text(
-                                text = "Трек ${currentIndex + 1} из ${trackList.size}",
+                                text = stringResource(R.string.player_track_counter, currentIndex + 1, trackList.size), // Трек 1 из 10
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                             )
@@ -579,7 +590,7 @@ fun PlayerContent(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipPrevious,
-                                contentDescription = "Предыдущий трек",
+                                contentDescription = stringResource(R.string.player_previous_track), // Предыдущий трек
                                 modifier = Modifier.size(36.dp),
                                 tint = if (hasPrevious) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                             )
@@ -599,7 +610,7 @@ fun PlayerContent(
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Пауза" else "Играть",
+                                contentDescription = if (isPlaying) stringResource(R.string.player_pause) else stringResource(R.string.player_play), // Пауза / Играть
                                 modifier = Modifier.size(36.dp)
                             )
                         }
@@ -611,7 +622,7 @@ fun PlayerContent(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipNext,
-                                contentDescription = "Следующий трек",
+                                contentDescription = stringResource(R.string.player_next_track), // Следующий трек
                                 modifier = Modifier.size(36.dp),
                                 tint = if (hasNext) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                             )
@@ -630,7 +641,7 @@ fun PlayerContent(
                 // Название трека с фиксированной высотой
                 Box(modifier = Modifier.height(60.dp)) {
                     Text(
-                        text = audioMetadata?.title ?: currentAudioFile?.name ?: "Нет трека",
+                        text = audioMetadata?.title ?: currentAudioFile?.name ?: stringResource(R.string.player_no_track), // Нет трека
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp,
                         maxLines = 2,
@@ -645,7 +656,7 @@ fun PlayerContent(
                 Box(modifier = Modifier.height(30.dp)) {
                     if (trackList.isNotEmpty()) {
                         Text(
-                            text = "Трек ${currentIndex + 1} из ${trackList.size}",
+                            text = stringResource(R.string.player_track_counter, currentIndex + 1, trackList.size), // Трек 1 из 10
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         )
@@ -760,7 +771,7 @@ fun PlayerContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Предыдущий трек",
+                            contentDescription = stringResource(R.string.player_previous_track), // Предыдущий трек
                             modifier = Modifier.size(36.dp),
                             tint = if (hasPrevious) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         )
@@ -780,7 +791,7 @@ fun PlayerContent(
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Пауза" else "Играть",
+                            contentDescription = if (isPlaying) stringResource(R.string.player_pause) else stringResource(R.string.player_play), // Пауза / Играть
                             modifier = Modifier.size(36.dp)
                         )
                     }
@@ -792,7 +803,7 @@ fun PlayerContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Следующий трек",
+                            contentDescription = stringResource(R.string.player_next_track), // Следующий трек
                             modifier = Modifier.size(36.dp),
                             tint = if (hasNext) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         )
@@ -813,7 +824,7 @@ fun PlayerContent(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Громкость",
+                            contentDescription = stringResource(R.string.player_volume), // Громкость
                             modifier = Modifier.size(36.dp),
                             tint = MaterialTheme.colorScheme.onSurface
                         )
@@ -825,12 +836,12 @@ fun PlayerContent(
                     // Кнопка эквалайзера
                     IconButton(
                         onClick = {
-                            Toast.makeText(context, "Потом придумаю", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, equalizerMessage, Toast.LENGTH_SHORT).show()
                         }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Equalizer,
-                            contentDescription = "Эквалайзер",
+                            contentDescription = stringResource(R.string.player_equalizer), // Эквалайзер
                             modifier = Modifier.size(36.dp),
                             tint = MaterialTheme.colorScheme.onSurface
                         )
@@ -898,14 +909,11 @@ private fun formatTime(seconds: Long): String {
 }
 
 // Функция для правильного склонения слова "канал"
+@Composable
 private fun channelText(channels: Int): String {
     return when (channels) {
-        1 -> "моно"
-        2 -> "стерео"
-        else -> {
-            if (channels % 10 == 1 && channels % 100 != 11) "$channels канал"
-            else if (channels % 10 in 2..4 && channels % 100 !in 12..14) "$channels канала"
-            else "$channels каналов"
-        }
+        1 -> stringResource(R.string.audio_mono) // моно
+        2 -> stringResource(R.string.audio_stereo) // стерео
+        else -> stringResource(R.string.audio_channels, channels) // N каналов
     }
 }

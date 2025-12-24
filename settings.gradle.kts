@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Alsa Player"
+rootProject.name = "ALSA Player"
 include(":app")

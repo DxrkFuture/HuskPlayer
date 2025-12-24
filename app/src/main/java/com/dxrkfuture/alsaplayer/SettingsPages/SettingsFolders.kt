@@ -16,33 +16,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dxrkfuture.alsaplayer.R
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
@@ -110,13 +96,17 @@ fun SettingsFolders(
                             delay(10)
                         }
                     } catch (e: Exception) {
-                        errorMessage = "Ошибка сканирования $folder: ${e.message}"
+                        errorMessage = context.getString(R.string.folder_scan_error, folder, e.message ?: "")
                     }
                 }
 
-                Toast.makeText(context, "Найдено $totalScannedFiles файлов", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.folder_scan_complete, totalScannedFiles),
+                    Toast.LENGTH_SHORT
+                ).show()
             } catch (e: Exception) {
-                errorMessage = "Ошибка: ${e.message}"
+                errorMessage = context.getString(R.string.general_error, e.message ?: "")
             } finally {
                 isScanning = false
             }
@@ -133,7 +123,7 @@ fun SettingsFolders(
                 }
                 musicFolders = folders
             } catch (e: Exception) {
-                errorMessage = "Ошибка загрузки настроек: ${e.message}"
+                errorMessage = context.getString(R.string.settings_load_error, e.message ?: "")
             }
         }
     }
@@ -149,7 +139,7 @@ fun SettingsFolders(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                text = "Настройки папок",
+                text = stringResource(R.string.settings_folders_title),
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -163,7 +153,7 @@ fun SettingsFolders(
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Text(
-                        text = "Папки с музыкой",
+                        text = stringResource(R.string.music_folders),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 16.dp)
@@ -176,7 +166,7 @@ fun SettingsFolders(
                         OutlinedTextField(
                             value = newMusicFolder,
                             onValueChange = { newMusicFolder = it },
-                            label = { Text("Путь к папке с музыкой") },
+                            label = { Text(stringResource(R.string.folder_path_hint)) },
                             modifier = Modifier.weight(1f)
                         )
 
@@ -189,7 +179,7 @@ fun SettingsFolders(
                                 }
                             }
                         ) {
-                            Text("Добавить")
+                            Text(stringResource(R.string.add))
                         }
                     }
 
@@ -198,7 +188,7 @@ fun SettingsFolders(
                     // Список выбранных папок
                     if (musicFolders.isNotEmpty()) {
                         Text(
-                            text = "Выбранные папки:",
+                            text = stringResource(R.string.selected_folders),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(bottom = 8.dp)
@@ -231,7 +221,7 @@ fun SettingsFolders(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = "Удалить"
+                                            contentDescription = stringResource(R.string.remove)
                                         )
                                     }
                                 }
@@ -245,7 +235,7 @@ fun SettingsFolders(
                     if (isScanning) {
                         Column {
                             Text(
-                                text = "Сканирование... Найдено $totalScannedFiles файлов",
+                                text = context.getString(R.string.scanning_progress, totalScannedFiles),
                                 fontSize = 14.sp
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -272,7 +262,7 @@ fun SettingsFolders(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text("Сканировать папки")
+                            Text(stringResource(R.string.scan_folders))
                         }
                     }
                 }
@@ -296,7 +286,7 @@ fun SettingsFolders(
                     modifier = Modifier.weight(1f),
                     enabled = !isSaving
                 ) {
-                    Text("Назад")
+                    Text(stringResource(R.string.back))
                 }
 
                 Button(
@@ -319,7 +309,7 @@ fun SettingsFolders(
                                     }
                                 }
                             } catch (e: Exception) {
-                                // Обработка ошибок
+                                errorMessage = context.getString(R.string.save_error, e.message ?: "")
                             } finally {
                                 isSaving = false
                             }
@@ -333,7 +323,7 @@ fun SettingsFolders(
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text("Сохранить")
+                        Text(stringResource(R.string.save))
                     }
                 }
             }

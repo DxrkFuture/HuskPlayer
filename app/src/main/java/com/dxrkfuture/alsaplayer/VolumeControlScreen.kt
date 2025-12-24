@@ -3,33 +3,17 @@ package com.dxrkfuture.alsaplayer
 import android.content.res.Configuration
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +36,19 @@ fun VolumeControlScreen(
     var deviceVolume by remember { mutableFloatStateOf(50f) }
     val configuration = LocalConfiguration.current
 
+    // Загружаем строковые ресурсы
+    val volumeControlTitle = stringResource(R.string.volume_control_title)
+    val volumeDeviceVolume = stringResource(R.string.volume_device_volume)
+    val backText = stringResource(R.string.back)
+    val volumeControlsNotFound = stringResource(R.string.volume_controls_not_found)
+    val volumeDeviceNotSelected = stringResource(R.string.volume_device_not_selected)
+    val volumeLoadingError = stringResource(R.string.volume_loading_error)
+    val volumeChangeError = stringResource(R.string.volume_change_error)
+    val volumeError = stringResource(R.string.volume_error)
+
+    // Шаблон для уровня громкости
+    val volumeLevelTemplate = stringResource(R.string.volume_level)
+
     BackHandler {
         onBack()
     }
@@ -73,15 +70,15 @@ fun VolumeControlScreen(
                 }
                 deviceVolume = volume.toFloat()
 
-                println("Loaded volume controls: ${volumeControls.size}")
             } catch (e: Exception) {
-                volumeControlsError = "Ошибка загрузки: ${e.message}"
+                // Используем context.getString для получения строки с параметрами
+                volumeControlsError = context.getString(R.string.volume_loading_error, e.message ?: "")
                 e.printStackTrace()
             } finally {
                 isLoadingControls = false
             }
         } else {
-            volumeControlsError = "Устройство не выбрано"
+            volumeControlsError = volumeDeviceNotSelected
         }
     }
 
@@ -97,12 +94,9 @@ fun VolumeControlScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(onClick = onBack) {
-                    Text("Назад")
-                }
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
-                    "Настройки громкости",
+                    text = volumeControlTitle,
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp
                 )
@@ -124,7 +118,7 @@ fun VolumeControlScreen(
                             modifier = Modifier.padding(16.dp)
                         ) {
                             Text(
-                                "Общая громкость устройства",
+                                text = volumeDeviceVolume,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
@@ -145,14 +139,14 @@ fun VolumeControlScreen(
                                             if (!success) {
                                                 Toast.makeText(
                                                     context,
-                                                    "Не удалось изменить громкость",
+                                                    volumeChangeError,
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
                                         } catch (e: Exception) {
                                             Toast.makeText(
                                                 context,
-                                                "Ошибка: ${e.message}",
+                                                context.getString(R.string.volume_error, e.message ?: ""),
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -162,7 +156,9 @@ fun VolumeControlScreen(
                                 modifier = Modifier.padding(top = 8.dp)
                             )
 
-                            Text("Уровень: ${deviceVolume.toInt()}%")
+                            Text(
+                                text = volumeLevelTemplate.format(deviceVolume.toInt())
+                            )
                         }
                     }
                 }
@@ -171,7 +167,7 @@ fun VolumeControlScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     if (volumeControlsError != null) {
                         Text(
-                            volumeControlsError!!,
+                            text = volumeControlsError!!,
                             color = Color.Red,
                             modifier = Modifier.padding(8.dp)
                         )
@@ -181,15 +177,15 @@ fun VolumeControlScreen(
 
                         volumeControls.isEmpty() ->
                             Text(
-                                "Контролы не найдены",
+                                text = volumeControlsNotFound,
                                 color = Color.Gray,
                                 modifier = Modifier.padding(8.dp)
                             )
 
                         else ->
                             VolumeControlsSection(
-                                volumeControls,
-                                currentDevice,
+                                volumeControls = volumeControls,
+                                currentDevice = currentDevice,
                                 modifier = Modifier.fillMaxWidth()
                             )
                     }
@@ -203,17 +199,15 @@ fun VolumeControlScreen(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Кнопка возврата
             Button(
                 onClick = onBack,
-                modifier = Modifier
-                    .align(Alignment.Start)
+                modifier = Modifier.align(Alignment.Start)
             ) {
-                Text("Назад")
+                Text(text = backText)
             }
 
             Text(
-                "Настройки громкости",
+                text = volumeControlTitle,
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp,
                 modifier = Modifier.padding(bottom = 16.dp)
@@ -231,7 +225,7 @@ fun VolumeControlScreen(
                         .padding(16.dp)
                 ) {
                     Text(
-                        "Общая громкость устройства",
+                        text = volumeDeviceVolume,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
@@ -252,14 +246,14 @@ fun VolumeControlScreen(
                                     if (!success) {
                                         Toast.makeText(
                                             context,
-                                            "Не удалось изменить громкость",
+                                            volumeChangeError,
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
                                 } catch (e: Exception) {
                                     Toast.makeText(
                                         context,
-                                        "Ошибка: ${e.message}",
+                                        context.getString(R.string.volume_error, e.message ?: ""),
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -270,29 +264,33 @@ fun VolumeControlScreen(
                     )
 
                     Text(
-                        "Уровень: ${deviceVolume.toInt()}%",
+                        text = volumeLevelTemplate.format(deviceVolume.toInt()),
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
                 }
             }
 
             if (volumeControlsError != null) {
-                Text(volumeControlsError!!, color = Color.Red, modifier = Modifier.padding(8.dp))
+                Text(
+                    text = volumeControlsError!!,
+                    color = Color.Red,
+                    modifier = Modifier.padding(8.dp)
+                )
             } else when {
                 isLoadingControls ->
                     CircularProgressIndicator(Modifier.padding(16.dp))
 
                 volumeControls.isEmpty() ->
                     Text(
-                        "Контролы не найдены",
+                        text = volumeControlsNotFound,
                         color = Color.Gray,
                         modifier = Modifier.padding(8.dp)
                     )
 
                 else ->
                     VolumeControlsSection(
-                        volumeControls,
-                        currentDevice,
+                        volumeControls = volumeControls,
+                        currentDevice = currentDevice,
                         modifier = Modifier.fillMaxWidth()
                     )
             }
@@ -309,11 +307,14 @@ fun VolumeControlsSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    LazyColumn(modifier) {
+    // Загружаем строку для ошибки
+    val volumeChangeError = stringResource(R.string.volume_change_error)
+
+    LazyColumn(modifier = modifier) {
         volumeControls.forEach { (controlName, channels) ->
             item {
                 Text(
-                    controlName,
+                    text = controlName,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
@@ -323,8 +324,8 @@ fun VolumeControlsSection(
                 var currentVol by remember(controlName, channelName) {
                     mutableFloatStateOf(volume.toFloat())
                 }
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text("$channelName: ${currentVol.toInt()}%")
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text(text = "$channelName: ${currentVol.toInt()}%")
                     Slider(
                         value = currentVol,
                         onValueChange = { currentVol = it },
@@ -342,7 +343,7 @@ fun VolumeControlsSection(
                                     currentVol = volume.toFloat()
                                     Toast.makeText(
                                         context,
-                                        "Не удалось изменить громкость",
+                                        volumeChangeError,
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }

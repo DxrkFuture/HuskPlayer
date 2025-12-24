@@ -10,25 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,10 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dxrkfuture.alsaplayer.R
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
@@ -76,17 +67,22 @@ fun ResampleSettingItem(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = title, fontWeight = FontWeight.Medium)
+            Text(
+                text = title,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = currentValue,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(end = 8.dp)
+                    modifier = Modifier.padding(end = 8.dp),
+                    fontSize = 14.sp
                 )
                 Icon(
                     imageVector = Icons.Default.ArrowDropDown,
-                    contentDescription = "Выбрать значение"
+                    contentDescription = stringResource(R.string.select_value)
                 )
             }
         }
@@ -97,7 +93,12 @@ fun ResampleSettingItem(
         ) {
             options.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text(text = option) },
+                    text = {
+                        Text(
+                            text = option,
+                            fontSize = 14.sp
+                        )
+                    },
                     onClick = {
                         onValueChanged(option)
                         expanded = false
@@ -108,7 +109,6 @@ fun ResampleSettingItem(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsPlayback(
     onBack: () -> Unit,
@@ -137,7 +137,7 @@ fun SettingsPlayback(
                 audioDevices = AlsaUtils.getAudioDevices()
                 selectedDevice = audioDevices.firstOrNull { it.id == selectedDeviceId }
             } catch (e: Exception) {
-                errorMessage = "Ошибка: ${e.message?.take(50)}..."
+                errorMessage = context.getString(R.string.devices_load_error, e.message?.take(50) ?: "")
             } finally {
                 isLoadingDevices = false
                 isRefreshing = false
@@ -167,7 +167,7 @@ fun SettingsPlayback(
 
                 loadDevices()
             } catch (e: Exception) {
-                errorMessage = "Ошибка загрузки настроек: ${e.message}"
+                errorMessage = context.getString(R.string.settings_load_error, e.message ?: "")
             }
         }
     }
@@ -183,7 +183,7 @@ fun SettingsPlayback(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                text = "Настройки воспроизведения",
+                text = stringResource(R.string.settings_playback_title),
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -196,7 +196,7 @@ fun SettingsPlayback(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Аудио устройство",
+                        text = stringResource(R.string.audio_device),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -207,7 +207,10 @@ fun SettingsPlayback(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(text = "Доступные устройства", fontSize = 14.sp)
+                        Text(
+                            text = stringResource(R.string.available_devices),
+                            fontSize = 14.sp
+                        )
                         IconButton(onClick = { loadDevices() }) {
                             if (isRefreshing) {
                                 CircularProgressIndicator(
@@ -217,7 +220,7 @@ fun SettingsPlayback(
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Обновить",
+                                    contentDescription = stringResource(R.string.refresh),
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -234,11 +237,14 @@ fun SettingsPlayback(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp
                             )
-                            Text("Поиск устройств...", fontSize = 14.sp)
+                            Text(
+                                text = stringResource(R.string.searching_devices),
+                                fontSize = 14.sp
+                            )
                         }
                     } else if (audioDevices.isEmpty()) {
                         Text(
-                            text = "Аудио устройства не найдены",
+                            text = stringResource(R.string.no_audio_devices_found),
                             fontSize = 14.sp,
                             color = Color.Red,
                             modifier = Modifier.padding(vertical = 16.dp)
@@ -250,7 +256,7 @@ fun SettingsPlayback(
                                 .height(200.dp) // Ограничиваем высоту
                                 .fillMaxWidth()
                         ) {
-                            androidx.compose.foundation.lazy.LazyColumn(
+                            LazyColumn(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(audioDevices) { device ->
@@ -315,14 +321,14 @@ fun SettingsPlayback(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Передискретизация",
+                        text = stringResource(R.string.resampling),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
 
                     Text(
-                        text = "Частота дискретизации",
+                        text = stringResource(R.string.sample_rate),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -332,9 +338,15 @@ fun SettingsPlayback(
                             title = key,
                             currentValue = value,
                             options = listOf(
-                                "Оригинал", "44.1 кГц", "48 кГц",
-                                "88.2 кГц", "96 кГц", "176.4 кГц",
-                                "192 кГц", "352.8 кГц", "384 кГц"
+                                stringResource(R.string.original),
+                                "44.1 кГц",
+                                "48 кГц",
+                                "88.2 кГц",
+                                "96 кГц",
+                                "176.4 кГц",
+                                "192 кГц",
+                                "352.8 кГц",
+                                "384 кГц"
                             ),
                             onValueChanged = { newValue ->
                                 val newMap = resampleSettings.sampleRateMap.toMutableMap()
@@ -347,7 +359,7 @@ fun SettingsPlayback(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "Битность",
+                        text = stringResource(R.string.bit_depth),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -356,7 +368,12 @@ fun SettingsPlayback(
                         ResampleSettingItem(
                             title = key,
                             currentValue = value,
-                            options = listOf("Оригинал", "16 бит", "24 бит", "32 бит"),
+                            options = listOf(
+                                stringResource(R.string.original),
+                                "16 бит",
+                                "24 бит",
+                                "32 бит"
+                            ),
                             onValueChanged = { newValue ->
                                 val newMap = resampleSettings.bitDepthMap.toMutableMap()
                                 newMap[key] = newValue
@@ -368,7 +385,7 @@ fun SettingsPlayback(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "Формат",
+                        text = stringResource(R.string.format),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -377,7 +394,13 @@ fun SettingsPlayback(
                         ResampleSettingItem(
                             title = key,
                             currentValue = value,
-                            options = listOf("Оригинал", "S16_LE", "S24_LE", "S24_3LE", "S32_LE"),
+                            options = listOf(
+                                stringResource(R.string.original),
+                                "S16_LE",
+                                "S24_LE",
+                                "S24_3LE",
+                                "S32_LE"
+                            ),
                             onValueChanged = { newValue ->
                                 val newMap = resampleSettings.formatMap.toMutableMap()
                                 newMap[key] = newValue
@@ -406,7 +429,7 @@ fun SettingsPlayback(
                     modifier = Modifier.weight(1f),
                     enabled = !isSaving
                 ) {
-                    Text("Назад")
+                    Text(stringResource(R.string.back))
                 }
 
                 Button(
@@ -432,7 +455,8 @@ fun SettingsPlayback(
 
                                     withContext(Dispatchers.Main) { onSave(newSettings) }
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                errorMessage = context.getString(R.string.save_error, e.message ?: "")
                             } finally {
                                 isSaving = false
                             }
@@ -446,7 +470,7 @@ fun SettingsPlayback(
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text("Сохранить")
+                        Text(stringResource(R.string.save))
                     }
                 }
             }

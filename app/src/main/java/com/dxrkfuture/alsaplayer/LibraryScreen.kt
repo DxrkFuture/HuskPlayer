@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -17,9 +16,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
-import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 
 enum class LibraryTab {
     ALL_TRACKS, ARTISTS, ALBUMS
@@ -50,6 +50,18 @@ fun LibraryContent(
     var sortOption by remember { mutableStateOf("NAME") }
     var activeSearch by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(LibraryTab.ALL_TRACKS) }
+
+    // Строки ресурсов для библиотеки
+    val allTracksText = stringResource(R.string.library_all_tracks)
+    val artistsText = stringResource(R.string.library_artists)
+    val albumsText = stringResource(R.string.library_albums)
+    val searchText = stringResource(R.string.library_search)
+    val enterQueryText = stringResource(R.string.library_enter_query)
+    val noResultsText = stringResource(R.string.library_no_results)
+    val searchResultsText = stringResource(R.string.library_search_results)
+    val allTracksCountText = stringResource(R.string.library_all_tracks_count)
+    val artistText = stringResource(R.string.library_artist)
+    val albumText = stringResource(R.string.library_album)
 
     val (artists, albums, tracks, isLoading, errorMessage) = rememberLibraryDataLoader(
         viewMode = viewMode,
@@ -120,21 +132,21 @@ fun LibraryContent(
                         onClick = { selectedTab = LibraryTab.ALL_TRACKS },
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
                     ) {
-                        Text("Все треки")
+                        Text(allTracksText)
                     }
                     SegmentedButton(
                         selected = selectedTab == LibraryTab.ARTISTS,
                         onClick = { selectedTab = LibraryTab.ARTISTS },
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
                     ) {
-                        Text("Исполнители")
+                        Text(artistsText)
                     }
                     SegmentedButton(
                         selected = selectedTab == LibraryTab.ALBUMS,
                         onClick = { selectedTab = LibraryTab.ALBUMS },
                         shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
                     ) {
-                        Text("Альбомы")
+                        Text(albumsText)
                     }
                 }
             }
@@ -159,28 +171,28 @@ fun LibraryContent(
                     when (viewMode) {
                         "AuthorDetail" -> TracksList(
                             tracks = tracks,
-                            title = selectedArtist ?: "Исполнитель",
+                            title = selectedArtist ?: artistText,
                             onTrackSelected = onTrackSelected
                         )
                         "AlbumDetail" -> TracksList(
                             tracks = tracks,
-                            title = selectedAlbum ?: "Альбом",
+                            title = selectedAlbum ?: albumText,
                             onTrackSelected = onTrackSelected
                         )
                         "Search" -> {
                             // Показываем результаты поиска
                             if (searchQuery.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("Введите запрос для поиска")
+                                    Text(enterQueryText)
                                 }
                             } else if (tracks.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("Ничего не найдено по запросу \"$searchQuery\"")
+                                    Text(noResultsText.format(searchQuery))
                                 }
                             } else {
                                 TracksList(
                                     tracks = tracks,
-                                    title = "Результаты поиска (${tracks.size})",
+                                    title = searchResultsText.format(tracks.size),
                                     onTrackSelected = onTrackSelected
                                 )
                             }
@@ -189,7 +201,7 @@ fun LibraryContent(
                             when (selectedTab) {
                                 LibraryTab.ALL_TRACKS -> TracksList(
                                     tracks = tracks,
-                                    title = "Все треки (${tracks.size})",
+                                    title = allTracksCountText.format(tracks.size),
                                     onTrackSelected = onTrackSelected
                                 )
                                 LibraryTab.ARTISTS -> ArtistsList(
@@ -228,7 +240,7 @@ fun LibraryContent(
                         searchQuery = ""
                     }
                 ) {
-                    Icon(Icons.Default.Search, "Поиск")
+                    Icon(Icons.Default.Search, searchText)
                 }
             }
         }
@@ -241,6 +253,11 @@ fun SearchBar(
     onSearchQueryChanged: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    // Строки ресурсов для поиска
+    val searchHint = stringResource(R.string.library_search_hint)
+    val clearText = stringResource(R.string.library_clear)
+    val closeSearchText = stringResource(R.string.library_close_search)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -251,7 +268,7 @@ fun SearchBar(
             value = searchQuery,
             onValueChange = onSearchQueryChanged,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("Поиск треков...") },
+            placeholder = { Text(searchHint) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
@@ -260,14 +277,14 @@ fun SearchBar(
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchQueryChanged("") }) {
-                        Icon(Icons.Default.Close, "Очистить")
+                        Icon(Icons.Default.Close, clearText)
                     }
                 }
             }
         )
 
         IconButton(onClick = onClose) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть поиск")
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, closeSearchText)
         }
     }
 }
@@ -278,9 +295,12 @@ fun TracksList(
     title: String,
     onTrackSelected: (AudioFile) -> Unit
 ) {
+    // Строки ресурсов для списка треков
+    val noTracksText = stringResource(R.string.library_no_tracks)
+
     if (tracks.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Нет треков")
+            Text(noTracksText)
         }
     } else {
         LazyColumn(
@@ -306,9 +326,13 @@ fun ArtistsList(
     artists: List<String>,
     onArtistSelected: (String) -> Unit
 ) {
+    // Строки ресурсов для списка исполнителей
+    val noArtistsText = stringResource(R.string.library_no_artists)
+    val artistsCountText = stringResource(R.string.library_artists_count)
+
     if (artists.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Нет исполнителей")
+            Text(noArtistsText)
         }
     } else {
         LazyColumn(
@@ -317,7 +341,7 @@ fun ArtistsList(
         ) {
             item {
                 Text(
-                    text = "Исполнители (${artists.size})",
+                    text = artistsCountText.format(artists.size),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
@@ -334,9 +358,13 @@ fun AlbumsList(
     albums: List<String>,
     onAlbumSelected: (String) -> Unit
 ) {
+    // Строки ресурсов для списка альбомов
+    val noAlbumsText = stringResource(R.string.library_no_albums)
+    val albumsCountText = stringResource(R.string.library_albums_count)
+
     if (albums.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Нет альбомов")
+            Text(noAlbumsText)
         }
     } else {
         LazyColumn(
@@ -345,7 +373,7 @@ fun AlbumsList(
         ) {
             item {
                 Text(
-                    text = "Альбомы (${albums.size})",
+                    text = albumsCountText.format(albums.size),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
@@ -418,6 +446,9 @@ private fun rememberLibraryDataLoader(
     var tracks by remember { mutableStateOf(emptyList<AudioFile>()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    // Загружаем строку ресурса вне LaunchedEffect
+    val loadErrorTemplate = stringResource(R.string.library_load_error)
 
     LaunchedEffect(viewMode, selectedArtist, selectedAlbum, searchQuery, sortOption) {
         scope.launch {
@@ -519,7 +550,8 @@ private fun rememberLibraryDataLoader(
                     }
                 }
             } catch (e: Exception) {
-                errorMessage = "Ошибка загрузки: ${e.message}"
+                // Используем ранее загруженный шаблон
+                errorMessage = loadErrorTemplate.format(e.message ?: "")
             } finally {
                 isLoading = false
             }
@@ -553,6 +585,9 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    // Строки ресурсов для карточки трека
+    val unknownArtistText = stringResource(R.string.library_unknown_artist)
 
     Card(
         modifier = Modifier
@@ -593,7 +628,7 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
             ) {
                 // Исполнитель
                 Text(
-                    text = audio.metadata["artist"] ?: "Неизвестный исполнитель",
+                    text = audio.metadata["artist"] ?: unknownArtistText,
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                     maxLines = 1,
@@ -624,56 +659,6 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                 )
             }
-        }
-    }
-}
-
-@Composable
-fun SortSelector(
-    onSortSelected: (String) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Box(modifier = Modifier.wrapContentSize(Alignment.TopStart)) {
-        IconButton(onClick = { expanded = true }) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Sort,
-                contentDescription = "Sort options"
-            )
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            DropdownMenuItem(
-                text = { Text("По названию") },
-                onClick = {
-                    onSortSelected("NAME")
-                    expanded = false
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("По дате") },
-                onClick = {
-                    onSortSelected("DATE")
-                    expanded = false
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("По альбому") },
-                onClick = {
-                    onSortSelected("ALBUM")
-                    expanded = false
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("По исполнителю") },
-                onClick = {
-                    onSortSelected("ARTIST")
-                    expanded = false
-                }
-            )
         }
     }
 }

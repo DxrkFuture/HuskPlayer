@@ -8,14 +8,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +24,7 @@ import com.dxrkfuture.alsaplayer.Utils.AppSettings
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
 import com.dxrkfuture.alsaplayer.ui.theme.AlsaPlayerTheme
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.stringResource
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,11 +65,11 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 
     // Состояние для двойного нажатия "Назад" для выхода
     var backPressTime by remember { mutableLongStateOf(0L) }
-    var showExitToast by remember { mutableStateOf(false) }
-    var exitToastMessage by remember { mutableStateOf("") }
 
     // Состояния для настроек
     var settings by remember { mutableStateOf<AppSettings?>(null) }
+
+    val exitMessage = stringResource(R.string.exit_confirm_message)
 
     // Загрузка настроек из базы данных
     LaunchedEffect(Unit) {
@@ -82,8 +80,6 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
     fun navigateTo(screen: Screen) {
         navigationStack.add(currentScreen)
         currentScreen = screen
-        // Сбрасываем состояние двойного нажатия при навигации
-        showExitToast = false
     }
 
     // Функция для возврата назад
@@ -91,22 +87,17 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
         if (navigationStack.isNotEmpty()) {
             val lastIndex = navigationStack.size - 1
             currentScreen = navigationStack.removeAt(lastIndex)
-            // Сбрасываем состояние двойного нажатия при возврате
-            showExitToast = false
         } else {
             // Если стек пуст, проверяем двойное нажатие для выхода
             val currentTime = System.currentTimeMillis()
             if (currentTime - backPressTime > 2000) {
                 // Первое нажатие - показываем сообщение
-                exitToastMessage = "Нажмите ещё раз для выхода из приложения"
-                showExitToast = true
+                Toast.makeText(
+                    context,
+                    exitMessage,
+                    Toast.LENGTH_SHORT
+                ).show()
                 backPressTime = currentTime
-
-                // Автоматически скрываем сообщение через 2 секунды
-                scope.launch {
-                    kotlinx.coroutines.delay(2000)
-                    showExitToast = false
-                }
             } else {
                 // Второе нажатие в течение 2 секунд - выходим
                 (context as? ComponentActivity)?.finish()
@@ -156,13 +147,6 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
         }
     }
 
-    // Показываем Toast при необходимости
-    if (showExitToast) {
-        LaunchedEffect(showExitToast) {
-            Toast.makeText(context, exitToastMessage, Toast.LENGTH_SHORT).show()
-        }
-    }
-
     // Определяем ширину drawer в зависимости от ориентации
     val drawerWidth: Dp = if (isLandscape) {
         (configuration.screenWidthDp * 0.3).dp // 30% ширины экрана
@@ -207,8 +191,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                                 scope.launch {
                                     drawerState.close()
                                 }
-                            },
-                            drawerState = drawerState
+                            }
                         )
                     }
                 },
@@ -222,9 +205,9 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                         TopAppBar(
                             title = {
                                 when (currentScreen) {
-                                    Screen.LIBRARY -> Text("Библиотека")
-                                    Screen.PLAYER -> Text("Плеер")
-                                    Screen.SETTINGS -> Text("Настройки")
+                                    Screen.LIBRARY -> Text(stringResource(R.string.navigation_library)) // Библиотека
+                                    Screen.PLAYER -> Text(stringResource(R.string.navigation_player)) // Плеер
+                                    Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings)) // Настройки
                                     else -> Text("")
                                 }
                             },
@@ -232,7 +215,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                                 IconButton(onClick = { toggleMenu() }) {
                                     Icon(
                                         imageVector = Icons.Default.Menu,
-                                        contentDescription = "Меню"
+                                        contentDescription = stringResource(R.string.menu) // Меню
                                     )
                                 }
                             }
@@ -292,8 +275,7 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 fun NavigationDrawerContent(
     currentScreen: Screen,
     onItemSelected: (Screen) -> Unit,
-    onClose: () -> Unit,
-    drawerState: DrawerState
+    onClose: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -302,7 +284,7 @@ fun NavigationDrawerContent(
     ) {
         // Заголовок панели навигации
         Text(
-            text = "Alsa Player",
+            text = stringResource(R.string.app_name), // ALSA Player / ALSA Плеер
             style = MaterialTheme.typography.headlineSmall,
             modifier = Modifier.padding(vertical = 16.dp)
         )
@@ -311,7 +293,7 @@ fun NavigationDrawerContent(
 
         // Пункты навигации
         NavigationDrawerItem(
-            label = { Text("Библиотека") },
+            label = { Text(stringResource(R.string.navigation_library)) }, // Библиотека
             selected = currentScreen == Screen.LIBRARY,
             onClick = {
                 onItemSelected(Screen.LIBRARY)
@@ -321,7 +303,7 @@ fun NavigationDrawerContent(
         )
 
         NavigationDrawerItem(
-            label = { Text("Плеер") },
+            label = { Text(stringResource(R.string.navigation_player)) }, // Плеер
             selected = currentScreen == Screen.PLAYER,
             onClick = {
                 onItemSelected(Screen.PLAYER)
@@ -331,7 +313,7 @@ fun NavigationDrawerContent(
         )
 
         NavigationDrawerItem(
-            label = { Text("Настройки") },
+            label = { Text(stringResource(R.string.navigation_settings)) }, // Настройки
             selected = currentScreen == Screen.SETTINGS,
             onClick = {
                 onItemSelected(Screen.SETTINGS)
@@ -344,7 +326,7 @@ fun NavigationDrawerContent(
 
         // Информация о приложении
         Text(
-            text = "Версия 1.4.0",
+            text = stringResource(R.string.app_version), // Версия 1.4.1
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             modifier = Modifier.padding(vertical = 16.dp)

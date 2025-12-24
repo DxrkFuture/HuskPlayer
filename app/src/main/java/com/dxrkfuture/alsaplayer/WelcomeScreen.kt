@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -27,10 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
-
 
 sealed class RootCheckResult {
     data object NoRoot : RootCheckResult()
@@ -54,6 +52,22 @@ fun WelcomeScreen(
     var hasSettings by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    // Загружаем строковые ресурсы
+    val welcomeTitle = stringResource(R.string.welcome_title)
+    val welcomeSubtitle = stringResource(R.string.welcome_subtitle)
+    val checkingSystemText = stringResource(R.string.welcome_checking_system)
+    val rootNotGrantedText = stringResource(R.string.welcome_root_not_granted)
+    val appCannotWorkWithoutRoot = stringResource(R.string.welcome_app_cannot_work_without_root)
+    val missingSystemComponents = stringResource(R.string.welcome_missing_system_components)
+    val installComponents = stringResource(R.string.welcome_install_components_in_system_bin)
+    val rootDetectedText = stringResource(R.string.welcome_root_detected)
+    val configurePlayerText = stringResource(R.string.welcome_configure_player)
+    val systemReadyText = stringResource(R.string.welcome_system_ready)
+    val configureText = stringResource(R.string.welcome_configure)
+    val continueText = stringResource(R.string.welcome_continue)
+    val settingsText = stringResource(R.string.welcome_settings)
+    val errorTemplate = stringResource(R.string.welcome_error)
+    val missingBinariesTemplate = stringResource(R.string.welcome_missing_binaries)
 
     fun checkExecutable(executable: String): Boolean {
         return try {
@@ -92,11 +106,11 @@ fun WelcomeScreen(
             when (result) {
                 is RootCheckResult.NoRoot -> {
                     hasRootAccess = false
-                    errorMessage = "Root доступ не получен!"
+                    errorMessage = rootNotGrantedText
                 }
                 is RootCheckResult.MissingBinaries -> {
                     hasRootAccess = true
-                    errorMessage = "Отсутствуют: ${result.missing.joinToString()}"
+                    errorMessage = context.getString(R.string.welcome_missing_binaries, result.missing.joinToString())
                 }
                 is RootCheckResult.NeedSettings -> {
                     hasRootAccess = true
@@ -111,7 +125,7 @@ fun WelcomeScreen(
                 }
             }
         } catch (e: Exception) {
-            errorMessage = "Ошибка: ${e.message}"
+            errorMessage = context.getString(R.string.welcome_error, e.message ?: "")
         } finally {
             isLoading = false
         }
@@ -127,27 +141,54 @@ fun WelcomeScreen(
             modifier = Modifier.padding(24.dp)
         ) {
             Text(
-                text = "Добро пожаловать в Alsa Player",
+                text = welcomeTitle,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            Text(
+                text = welcomeSubtitle,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                 modifier = Modifier.padding(bottom = 32.dp)
             )
 
             if (isLoading) {
                 CircularProgressIndicator(modifier = Modifier.padding(16.dp))
                 Text(
-                    text = "Проверка системы...",
+                    text = checkingSystemText,
                     fontSize = 16.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                 )
             } else {
                 when {
-                    !hasRootAccess -> RootError(errorMessage)
-                    missingBinaries.isNotEmpty() -> BinariesError(missingBinaries)
-                    !hasSettings -> SettingsPrompt(onNavigateToSettings)
-                    else -> ReadyState(onNavigateToPlayer, onNavigateToSettings)
+                    !hasRootAccess -> RootError(
+                        errorMessage = errorMessage ?: rootNotGrantedText,
+                        appCannotWorkWithoutRoot = appCannotWorkWithoutRoot
+                    )
+                    errorMessage != null && errorMessage!!.contains("Отсутствуют") ->
+                        BinariesError(
+                            errorMessage = errorMessage ?: missingSystemComponents,
+                            installComponents = installComponents
+                        )
+                    !hasSettings -> SettingsPrompt(
+                        rootDetectedText = rootDetectedText,
+                        configurePlayerText = configurePlayerText,
+                        configureText = configureText,
+                        onNavigate = onNavigateToSettings
+                    )
+                    else -> ReadyState(
+                        systemReadyText = systemReadyText,
+                        continueText = continueText,
+                        settingsText = settingsText,
+                        onPlay = onNavigateToPlayer,
+                        onSettings = onNavigateToSettings
+                    )
                 }
             }
         }
@@ -189,10 +230,13 @@ private suspend fun checkRootAccess(): Boolean = withContext(Dispatchers.IO) {
 }
 
 @Composable
-private fun RootError(error: String?) {
+private fun RootError(
+    errorMessage: String,
+    appCannotWorkWithoutRoot: String
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = error ?: "Root доступ не получен!",
+            text = errorMessage,
             fontSize = 18.sp,
             fontWeight = FontWeight.Medium,
             color = Color.Red,
@@ -200,7 +244,7 @@ private fun RootError(error: String?) {
             modifier = Modifier.padding(bottom = 16.dp)
         )
         Text(
-            text = "Приложение не может работать без root прав",
+            text = appCannotWorkWithoutRoot,
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             textAlign = TextAlign.Center
@@ -209,27 +253,22 @@ private fun RootError(error: String?) {
 }
 
 @Composable
-private fun BinariesError(missing: Set<String>) {
+private fun BinariesError(
+    errorMessage: String,
+    installComponents: String
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = "Отсутствуют системные компоненты",
+            text = errorMessage,
             fontSize = 18.sp,
             fontWeight = FontWeight.Medium,
-            color = Color.Red,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-
-        Text(
-            text = "Не найдены: ${missing.joinToString()}",
-            fontSize = 16.sp,
             color = Color.Red,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(bottom = 16.dp)
         )
 
         Text(
-            text = "Установите необходимые компоненты в /system/bin",
+            text = installComponents,
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             textAlign = TextAlign.Center
@@ -238,10 +277,15 @@ private fun BinariesError(missing: Set<String>) {
 }
 
 @Composable
-private fun SettingsPrompt(onNavigate: () -> Unit) {
+private fun SettingsPrompt(
+    rootDetectedText: String,
+    configurePlayerText: String,
+    configureText: String,
+    onNavigate: () -> Unit
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = "Root права обнаружены",
+            text = rootDetectedText,
             fontSize = 18.sp,
             fontWeight = FontWeight.Medium,
             color = Color(0xFF4CAF50),
@@ -250,7 +294,7 @@ private fun SettingsPrompt(onNavigate: () -> Unit) {
         )
 
         Text(
-            text = "Настройте плеер для начала работы",
+            text = configurePlayerText,
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             textAlign = TextAlign.Center,
@@ -261,16 +305,22 @@ private fun SettingsPrompt(onNavigate: () -> Unit) {
             onClick = onNavigate,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Настроить", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(configureText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
 
 @Composable
-private fun ReadyState(onPlay: () -> Unit, onSettings: () -> Unit) {
+private fun ReadyState(
+    systemReadyText: String,
+    continueText: String,
+    settingsText: String,
+    onPlay: () -> Unit,
+    onSettings: () -> Unit
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = "Система готова к работе",
+            text = systemReadyText,
             fontSize = 18.sp,
             fontWeight = FontWeight.Medium,
             color = Color(0xFF4CAF50),
@@ -283,11 +333,11 @@ private fun ReadyState(onPlay: () -> Unit, onSettings: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Button(onClick = onPlay, modifier = Modifier.fillMaxWidth()) {
-                Text("Продолжить", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(continueText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
 
             Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) {
-                Text("Настройки", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(settingsText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

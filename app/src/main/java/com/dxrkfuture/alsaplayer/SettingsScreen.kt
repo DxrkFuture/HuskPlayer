@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.SettingsPages.SettingsFolders
 import com.dxrkfuture.alsaplayer.SettingsPages.SettingsPlayback
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
+import androidx.compose.ui.res.stringResource
 
 @Composable
 fun SettingsContent(
@@ -92,7 +93,7 @@ fun MainSettingsScreen(
             onClick = onNavigateToPlayback
         ) {
             Text(
-                text = "Воспроизведение",
+                text = stringResource(R.string.settings_playback), // Воспроизведение
                 fontSize = 18.sp,
                 modifier = Modifier.padding(16.dp)
             )
@@ -107,7 +108,7 @@ fun MainSettingsScreen(
             onClick = onNavigateToFolders
         ) {
             Text(
-                text = "Папки с медиа",
+                text = stringResource(R.string.settings_folders), // Папки с медиа
                 fontSize = 18.sp,
                 modifier = Modifier.padding(16.dp)
             )
@@ -119,7 +120,7 @@ fun MainSettingsScreen(
             onClick = onNavigateToMain,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Готово")
+            Text(stringResource(R.string.settings_done)) // Готово
         }
 
         Button(
@@ -127,11 +128,11 @@ fun MainSettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp),
-            colors = ButtonDefaults.buttonColors(
+                colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.secondary
             )
         ) {
-            Text("Вернуться на стартовый экран")
+            Text(stringResource(R.string.settings_back_to_welcome)) // Вернуться на стартовый экран
         }
     }
 }
