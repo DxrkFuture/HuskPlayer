@@ -8,7 +8,8 @@ import com.google.gson.reflect.TypeToken
 
 @Entity(tableName = "audio_metadata")
 data class AudioMetadataEntity(
-    @PrimaryKey val path: String,
+    @PrimaryKey
+    val path: String,
     val title: String? = null,
     val artist: String? = null,
     val album: String? = null,
@@ -20,7 +21,21 @@ data class AudioMetadataEntity(
     val lastModified: Long,
     @ColumnInfo(name = "track_id", index = true)
     val trackId: Long = 0 // ID трека для быстрого доступа
-)
+) {
+    /**
+     * Получить декодированный путь
+     */
+    fun getDecodedPath(): String {
+        return UriUtils.decodeUriPath(this.path)
+    }
+
+    /**
+     * Проверить, является ли путь URI
+     */
+    fun isUriPath(): Boolean {
+        return path.startsWith("content://") || path.startsWith("file://")
+    }
+}
 
 @Entity(tableName = "library_state")
 data class LibraryStateEntity(
@@ -47,7 +62,8 @@ data class AppSettings(
     @PrimaryKey val id: Int = 0,
     val deviceId: String,
     val musicFolder: String,
-    val lastPlayedFile: String
+    val lastPlayedFile: String,
+    val debug: Boolean = false
 )
 
 @Entity(tableName = "playback_state")
@@ -181,6 +197,14 @@ interface AppSettingsDao {
 
     @Query("SELECT * FROM app_settings WHERE id = 0")
     suspend fun getSettings(): AppSettings?
+
+    // Метод для получения только флага отладки
+    @Query("SELECT debug FROM app_settings WHERE id = 0")
+    suspend fun getDebugFlag(): Boolean?
+
+    // Метод для обновления только флага отладки
+    @Query("UPDATE app_settings SET debug = :debug WHERE id = 0")
+    suspend fun updateDebugFlag(debug: Boolean)
 }
 
 @Dao
@@ -210,7 +234,7 @@ interface ResampleSettingsDao {
         PlaybackStateEntity::class,
         ResampleSettingsEntity::class
     ],
-    version = 6, // Увеличиваем версию из-за изменения схемы
+    version = 7,
     exportSchema = false
 )
 

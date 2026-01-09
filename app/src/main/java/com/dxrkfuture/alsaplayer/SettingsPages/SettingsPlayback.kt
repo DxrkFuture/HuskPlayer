@@ -2,6 +2,7 @@ package com.dxrkfuture.alsaplayer.SettingsPages
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -109,6 +111,7 @@ fun ResampleSettingItem(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsPlayback(
     onBack: () -> Unit,
@@ -173,21 +176,35 @@ fun SettingsPlayback(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.settings_playback_title),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowBack,
+                            contentDescription = stringResource(R.string.back)
+                        )
+                    }
+                }
+            )
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .padding(innerPadding)
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = stringResource(R.string.settings_playback_title),
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
 
             // --- Аудио устройство ---
             Card(
@@ -250,16 +267,19 @@ fun SettingsPlayback(
                             modifier = Modifier.padding(vertical = 16.dp)
                         )
                     } else {
-                        // Ограничиваем высоту списка и добавляем внутренний скролл
-                        androidx.compose.foundation.layout.Box(
+                        // ВАЖНО: Используем Box с фиксированной высотой и ВНУТРЕННИМ скроллом
+                        Box(
                             modifier = Modifier
-                                .height(200.dp) // Ограничиваем высоту
+                                .height(200.dp) // Фиксированная высота
                                 .fillMaxWidth()
                         ) {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize()
+                            val scrollState = rememberScrollState()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scrollState) // Внутренний скролл
                             ) {
-                                items(audioDevices) { device ->
+                                audioDevices.forEach { device ->
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -419,6 +439,8 @@ fun SettingsPlayback(
                 )
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+
             // Кнопки управления
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -474,6 +496,8 @@ fun SettingsPlayback(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
