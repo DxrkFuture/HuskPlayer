@@ -101,19 +101,60 @@
     <string name="settings_done">Done</string>
     <string name="settings_back_to_welcome">Back to Welcome Screen</string>
 
+    <!-- Samplerates -->
+    <string name="samplerate_low_441">Less than 44.1 kHz</string>
+    <string name="samplerate_441">44.1 kHz</string>
+    <string name="samplerate_48">48 kHz</string>
+    <string name="samplerate_882">88.2 kHz</string>
+    <string name="samplerate_96">96 kHz</string>
+    <string name="samplerate_1764">176.4 kHz</string>
+    <string name="samplerate_192">192 kHz</string>
+    <string name="samplerate_3528">352.8 kHz</string>
+    <string name="samplerate_384">384 kHz</string>
+    <string name="samplerate_original">Original</string>
+    <!-- Bitdepths -->
+    <string name="bitdepth_16">16 bit</string>
+    <string name="bitdepth_24">24 bit</string>
+    <string name="bitdepth_32">32 bit</string>
+    <string name="bitdepth_original">Original</string>
+
+
     <!-- Folder settings -->
     <string name="music_folders">Music Folders</string>
-    <string name="folder_path_hint">Path to music folder</string>
-    <string name="add">Add</string>
-    <string name="selected_folders">Selected folders:</string>
-    <string name="scanning_progress">Processed: %1$d of %2$d files</string>
+    <string name="add_folder">Add Folder</string>
+    <string name="music_folder_path">Music folder path</string>
+    <string name="example_folder_path">Example: /storage/emulated/0/Music</string>
+    <string name="folder">Folder</string>
+    <string name="path_examples">Path examples:\n• /storage/emulated/0/Music\n• /sdcard/Music\n• /data/media/0/Music</string>
+    <string name="added_folders_count">Added folders (%d)</string>
+    <string name="folder_already_added">This folder is already added</string>
+    <string name="storage_permission_required">Storage permissions are required</string>
     <string name="scan_folders">Scan Folders</string>
-    <string name="folder_scan_error">Error scanning %1$s: %2$s</string>
-    <string name="folder_scan_complete">Found %1$d files</string>
-    <string name="settings_load_error">Error loading settings: %1$s</string>
     <string name="scanning">Scanning…</string>
-    <string name="choose_folder">Select folder</string>
-    <string name="folder_selection_hint">Click the button below to select a folder with music</string>
+    <string name="folder_progress">Folder %1$d of %2$d</string>
+    <string name="files_progress">Files: %1$d of %2$d</string>
+    <string name="scanning_folder">Scanning folder…</string>
+    <string name="scan_percentage">%d%%</string>
+    <string name="starting_scan_of_folders">Starting scan of %d folders</string>
+    <string name="saved_folder_to_db">Saved folder to DB: %s</string>
+    <string name="scanning_folder_progress">Scanning folder %1$d/%2$d: %3$s</string>
+    <string name="folder_scan_completed">Folder scan completed: %s</string>
+    <string name="error_scanning_folder">Error scanning folder %1$s: %2$s</string>
+    <string name="error_scanning_folder_log">Error scanning folder %s</string>
+    <string name="scan_completed_with_files">Scan completed. Found %d files</string>
+    <string name="scan_completed">Scan completed</string>
+    <string name="scan_completed_successfully">Scan completed successfully. Processed %d files</string>
+    <string name="critical_scan_error">Scan error: %s</string>
+    <string name="critical_error_in_scan">Critical error in scanMusicFolders</string>
+    <string name="loaded_folders_from_database">Loaded %d folders from database</string>
+    <string name="error_loading_folders">Error loading folders: %s</string>
+    <string name="error_loading_folders_log">Error loading folders from database</string>
+    <string name="added_folder">Added folder: %s</string>
+    <string name="removed_folder">Removed folder: %s</string>
+    <string name="settings_saved_successfully">Settings saved successfully</string>
+    <string name="settings_load_error">Settings load error: %s</string>
+    <string name="error_saving">Error saving: %s</string>
+    <string name="error_saving_settings">Error saving settings</string>
 
     <!-- Playback settings -->
     <string name="audio_device">Audio Device</string>
@@ -130,6 +171,10 @@
     <string name="devices_load_error">Error: %1$s…</string>
     <string name="general_error">Error: %1$s</string>
     <string name="save_error">Save error: %1$s</string>
+    <string name="buffer_settings">Buffer Settings</string>
+    <string name="buffer_size_label">Buffer Size</string>
+    <string name="buffer_size_hint">Enter buffer size (512–65536)</string>
+    <string name="buffer_size_description">Thread queue size for FFmpeg (512–65536). Higher values can prevent underruns but increase latency.</string>
 
     <!-- Common -->
     <string name="back">Back</string>

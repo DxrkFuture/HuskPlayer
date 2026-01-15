@@ -1,44 +1,37 @@
 package com.dxrkfuture.alsaplayer.SettingsPages
 
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.DocumentsContract
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.documentfile.provider.DocumentFile
 import com.dxrkfuture.alsaplayer.R
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
 import com.dxrkfuture.alsaplayer.Utils.MusicFolder
 import com.dxrkfuture.alsaplayer.Utils.PermissionUtils
-import com.dxrkfuture.alsaplayer.Utils.UriUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,8 +49,10 @@ fun SettingsFolders(
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     var musicFolders by remember { mutableStateOf<List<String>>(emptyList()) }
+    var newFolderPath by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(false) }
     var scanProgress by remember { mutableStateOf(0) }
     var currentFolderProcessed by remember { mutableStateOf(0) }
@@ -67,54 +62,37 @@ fun SettingsFolders(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    // Launcher для выбора папки (ACTION_OPEN_DOCUMENT_TREE)
-    val openDocumentTreeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            try {
-                // Получаем постоянные права доступа к папке
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+    // Получаем ВСЕ строки заранее в композабл контексте
+    val musicFoldersTitle = stringResource(R.string.music_folders)
+    val backText = stringResource(R.string.back)
+    val addFolderText = stringResource(R.string.add_folder)
+    val musicFolderPathLabel = stringResource(R.string.music_folder_path)
+    val exampleFolderPathPlaceholder = stringResource(R.string.example_folder_path)
+    val folderIconDesc = stringResource(R.string.folder)
+    val pathExamples = stringResource(R.string.path_examples)
+    val removeIconDesc = stringResource(R.string.remove)
+    val scanFoldersText = stringResource(R.string.scan_folders)
+    val scanningText = stringResource(R.string.scanning)
+    val saveText = stringResource(R.string.save)
+    val scanningFolderText = stringResource(R.string.scanning_folder)
 
-                // Пытаемся преобразовать URI в реальный путь
-                val realPath = UriUtils.getRealPathFromUri(context, uri)
+    // Получаем строки ошибок заранее
+    val storagePermissionRequired = stringResource(R.string.storage_permission_required)
+    val folderAlreadyAdded = stringResource(R.string.folder_already_added)
+    val errorSaving = stringResource(R.string.error_saving)
+    val errorLoadingFolders = stringResource(R.string.error_loading_folders)
+    val scanCompleted = stringResource(R.string.scan_completed)
 
-                val folderPath = if (realPath != null) {
-                    realPath
-                } else {
-                    // Если не удалось преобразовать, сохраняем URI как строку
-                    uri.toString()
-                }
-
-                // Декодируем URL-кодированные символы
-                val decodedPath = UriUtils.decodeUriPath(folderPath)
-
-                // Добавляем папку в список, если её ещё нет
-                if (!musicFolders.contains(decodedPath)) {
-                    musicFolders = musicFolders + decodedPath
-                    totalFolders = musicFolders.size
-                    logDebug("Added folder: $decodedPath")
-
-                    // Показываем сообщение об успешном добавлении
-                    Toast.makeText(
-                        context,
-                        "Папка добавлена: ${getFolderNameFromPath(decodedPath)}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            } catch (e: Exception) {
-                logError("Error processing selected folder", e)
-                errorMessage = "Ошибка при выборе папки: ${e.message}"
-            }
-        }
-    }
-
-    // Функция для сканирования папок с прогрессом (без изменений)
+    // Функция для сканирования папок
     fun scanMusicFolders() {
         scope.launch {
+            // Проверяем разрешения перед сканированием
+            if (!PermissionUtils.checkReadStoragePermissions(context)) {
+                errorMessage = storagePermissionRequired
+                isScanning = false
+                return@launch
+            }
+
             isScanning = true
             scanProgress = 0
             currentFolderProcessed = 0
@@ -123,10 +101,13 @@ fun SettingsFolders(
             totalFolders = musicFolders.size
             errorMessage = null
 
+            var totalFilesProcessed = 0
+            val errorToastMessages = mutableListOf<String>()
+
             try {
                 logInfo("Starting scan of ${musicFolders.size} folders")
 
-                // Сначала сохраняем папки
+                // Сохраняем все папки в базу данных
                 withContext(Dispatchers.IO) {
                     db.musicFolderDao().deleteAll()
                     musicFolders.forEach { folder ->
@@ -135,64 +116,77 @@ fun SettingsFolders(
                     }
                 }
 
-                // Сканируем каждую папку последовательно
-                for ((folderIndex, folder) in musicFolders.withIndex()) {
+                // Сканируем каждую папку
+                for ((folderIndex, folderUri) in musicFolders.withIndex()) {
                     currentFolderIndex = folderIndex + 1
-                    logInfo("Scanning folder $currentFolderIndex/$totalFolders: $folder")
+                    logInfo("Scanning folder $currentFolderIndex/$totalFolders: $folderUri")
 
                     try {
-                        // Сканируем библиотеку с прогрессом
-                        AlsaUtils.scanMusicLibraryWithProgress(folder) { current, total ->
+                        // Сканируем папку с прогрессом
+                        AlsaUtils.scanMusicLibraryWithProgress(folderUri) { current, total ->
                             currentFolderProcessed = current
                             currentFolderTotal = total
+                            totalFilesProcessed = current
 
-                            // Правильный расчет прогресса для нескольких папок
-                            if (totalFolders > 0 && total > 0) {
-                                val completedFoldersProgress = (folderIndex * 100) / totalFolders
-                                val currentFolderProgress = ((current * 100) / total) / totalFolders
-                                scanProgress = completedFoldersProgress + currentFolderProgress
-                            } else if (totalFolders == 1 && total > 0) {
-                                scanProgress = (current * 100) / total
-                            } else if (total == 0) {
-                                scanProgress = ((folderIndex + 1) * 100) / totalFolders
+                            // Расчет прогресса
+                            if (totalFolders > 0) {
+                                val folderWeight = 100.0 / totalFolders
+                                val folderProgress = if (total > 0) {
+                                    (current.toDouble() / total) * folderWeight
+                                } else {
+                                    folderWeight
+                                }
+
+                                val completedFoldersProgress = folderIndex * folderWeight
+                                scanProgress = (completedFoldersProgress + folderProgress).toInt()
                             }
 
                             if (scanProgress > 100) scanProgress = 100
                         }
 
-                        logDebug("Folder scan completed: $folder")
+                        logDebug("Folder scan completed: $folderUri")
 
                     } catch (e: Exception) {
-                        val errorMsg = context.getString(
-                            R.string.folder_scan_error,
-                            getFolderNameFromPath(folder),
-                            e.message ?: "Unknown error"
+                        // Используем context.resources для получения строк с параметрами
+                        val errorMsg = context.resources.getString(
+                            R.string.error_scanning_folder,
+                            folderUri,
+                            e.message ?: ""
                         )
+                        errorToastMessages.add(errorMsg)
                         errorMessage = errorMsg
-                        logError("Error scanning folder $folder", e)
+                        logError("Error scanning folder $folderUri", e)
 
-                        if (folderIndex < musicFolders.size - 1) {
-                            Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
-                        }
+                        // Продолжаем сканирование других папок
+                        continue
                     }
                 }
 
                 // Завершаем прогресс
                 scanProgress = 100
 
-                val finalToastMsg = if (currentFolderProcessed > 0) {
-                    context.getString(R.string.folder_scan_complete, currentFolderProcessed)
+                // Показываем ошибки, если есть
+                errorToastMessages.forEach { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+
+                // Показываем финальное сообщение
+                val finalToastMsg = if (totalFilesProcessed > 0) {
+                    context.resources.getString(
+                        R.string.scan_completed_with_files,
+                        totalFilesProcessed
+                    )
                 } else {
-                    "Сканирование завершено"
+                    scanCompleted
                 }
 
                 Toast.makeText(context, finalToastMsg, Toast.LENGTH_SHORT).show()
-                logInfo("Scan completed successfully. Processed $currentFolderProcessed files")
+                logInfo("Scan completed successfully. Processed $totalFilesProcessed files")
 
             } catch (e: Exception) {
-                val errorMsg = context.getString(
-                    R.string.general_error,
-                    e.message ?: "Unknown error"
+                val errorMsg = context.resources.getString(
+                    R.string.critical_scan_error,
+                    e.message ?: ""
                 )
                 errorMessage = errorMsg
                 logError("Critical error in scanMusicFolders", e)
@@ -204,7 +198,7 @@ fun SettingsFolders(
         }
     }
 
-    // Загрузка настроек из базы данных
+    // Загрузка сохраненных папок
     LaunchedEffect(Unit) {
         scope.launch {
             try {
@@ -215,7 +209,10 @@ fun SettingsFolders(
                 totalFolders = folders.size
                 logDebug("Loaded ${folders.size} folders from database")
             } catch (e: Exception) {
-                errorMessage = context.getString(R.string.settings_load_error, e.message ?: "")
+                errorMessage = context.resources.getString(
+                    R.string.error_loading_folders,
+                    e.message ?: ""
+                )
                 logError("Error loading folders from database", e)
             }
         }
@@ -227,7 +224,7 @@ fun SettingsFolders(
             TopAppBar(
                 title = {
                     Text(
-                        text = stringResource(R.string.settings_folders_title),
+                        text = musicFoldersTitle,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -236,7 +233,7 @@ fun SettingsFolders(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
+                            contentDescription = backText
                         )
                     }
                 }
@@ -259,58 +256,75 @@ fun SettingsFolders(
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.music_folders),
+                        text = addFolderText,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
 
-                    // Заголовок для выбора папки
-                    Text(
-                        text = "Выберите папку с музыкой",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-
-                    // Кнопка выбора папки
-                    Button(
-                        onClick = {
-                            // Проверяем разрешения для Android 10 и ниже
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                                if (!PermissionUtils.checkLogWritePermissions(context)) {
-                                    // Запрашиваем разрешения
-                                    errorMessage = "Необходимо предоставить разрешения на доступ к хранилищу"
-                                    return@Button
+                    // Поле для ввода пути к папке
+                    OutlinedTextField(
+                        value = newFolderPath,
+                        onValueChange = { newFolderPath = it },
+                        label = { Text(musicFolderPathLabel) },
+                        placeholder = { Text(exampleFolderPathPlaceholder) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Folder, contentDescription = folderIconDesc)
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (newFolderPath.isNotBlank()) {
+                                    if (!musicFolders.contains(newFolderPath)) {
+                                        musicFolders = musicFolders + newFolderPath
+                                        totalFolders = musicFolders.size
+                                        newFolderPath = ""
+                                        focusManager.clearFocus()
+                                        logDebug("Added folder: ${musicFolders.last()}")
+                                    } else {
+                                        errorMessage = folderAlreadyAdded
+                                    }
                                 }
                             }
-                            openDocumentTreeLauncher.launch(null)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !isScanning
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Выбрать папку")
-                    }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Text(
-                        text = "Системный диалог выбора папки откроется для выбора директории с музыкой",
+                        text = pathExamples,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                         modifier = Modifier.padding(top = 8.dp)
                     )
 
+                    Button(
+                        onClick = {
+                            if (newFolderPath.isNotBlank()) {
+                                if (!musicFolders.contains(newFolderPath)) {
+                                    musicFolders = musicFolders + newFolderPath
+                                    totalFolders = musicFolders.size
+                                    newFolderPath = ""
+                                    focusManager.clearFocus()
+                                } else {
+                                    errorMessage = folderAlreadyAdded
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        enabled = newFolderPath.isNotBlank() && !isScanning
+                    ) {
+                        Text(addFolderText)
+                    }
+
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Список выбранных папок
+                    // Список добавленных папок
                     if (musicFolders.isNotEmpty()) {
+                        // Для строк с параметрами внутри композабл функции используем stringResource
                         Text(
-                            text = stringResource(R.string.selected_folders),
+                            text = stringResource(R.string.added_folders_count, musicFolders.size),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(bottom = 8.dp)
@@ -321,13 +335,8 @@ fun SettingsFolders(
                                 .height(150.dp)
                                 .fillMaxWidth()
                         ) {
-                            val scrollState = rememberScrollState()
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(scrollState)
-                            ) {
-                                musicFolders.forEach { folder ->
+                            LazyColumn {
+                                items(musicFolders) { folder ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -336,7 +345,7 @@ fun SettingsFolders(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = getFolderNameFromPath(folder),
+                                                text = folder.substringAfterLast('/').ifEmpty { folder },
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -361,7 +370,7 @@ fun SettingsFolders(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Close,
-                                                contentDescription = stringResource(R.string.remove)
+                                                contentDescription = removeIconDesc
                                             )
                                         }
                                     }
@@ -373,12 +382,16 @@ fun SettingsFolders(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Прогресс сканирования (без изменений)
+                    // Прогресс сканирования
                     if (isScanning) {
                         Column {
                             if (totalFolders > 1) {
                                 Text(
-                                    text = "Папка $currentFolderIndex из $totalFolders",
+                                    text = stringResource(
+                                        R.string.folder_progress,
+                                        currentFolderIndex,
+                                        totalFolders
+                                    ),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -390,14 +403,18 @@ fun SettingsFolders(
                             ) {
                                 Text(
                                     text = if (currentFolderTotal > 0) {
-                                        "Файлов: $currentFolderProcessed из $currentFolderTotal"
+                                        stringResource(
+                                            R.string.files_progress,
+                                            currentFolderProcessed,
+                                            currentFolderTotal
+                                        )
                                     } else {
-                                        "Сканирование папки..."
+                                        scanningFolderText
                                     },
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    text = "$scanProgress%",
+                                    text = stringResource(R.string.scan_percentage, scanProgress),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -427,16 +444,16 @@ fun SettingsFolders(
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
-                                Text(stringResource(R.string.scanning))
+                                Text(scanningText)
                             }
                         } else {
-                            Text(stringResource(R.string.scan_folders))
+                            Text(scanFoldersText)
                         }
                     }
                 }
             }
 
-            // Область ошибок
+            // Сообщения об ошибках
             errorMessage?.let { error ->
                 Text(
                     text = error,
@@ -455,7 +472,7 @@ fun SettingsFolders(
                     modifier = Modifier.weight(1f),
                     enabled = !isSaving
                 ) {
-                    Text(stringResource(R.string.back))
+                    Text(backText)
                 }
 
                 Button(
@@ -464,12 +481,10 @@ fun SettingsFolders(
                             isSaving = true
                             try {
                                 if (musicFolders.isNotEmpty()) {
-                                    // Сохраняем все папки (они уже преобразованы в пути)
+                                    // Сохраняем все папки
                                     db.musicFolderDao().deleteAll()
                                     musicFolders.forEach { folder ->
-                                        // Убедимся, что путь декодирован
-                                        val decodedFolder = UriUtils.decodeUriPath(folder)
-                                        db.musicFolderDao().insert(MusicFolder(decodedFolder))
+                                        db.musicFolderDao().insert(MusicFolder(folder))
                                     }
 
                                     withContext(Dispatchers.Main) {
@@ -482,7 +497,10 @@ fun SettingsFolders(
                                     logInfo("Settings saved successfully")
                                 }
                             } catch (e: Exception) {
-                                errorMessage = context.getString(R.string.save_error, e.message ?: "")
+                                errorMessage = context.resources.getString(
+                                    R.string.error_saving,
+                                    e.message ?: ""
+                                )
                                 logError("Error saving settings", e)
                             } finally {
                                 isSaving = false
@@ -497,94 +515,10 @@ fun SettingsFolders(
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text(stringResource(R.string.save))
+                        Text(saveText)
                     }
                 }
             }
         }
     }
-}
-
-// Вспомогательная функция для получения имени папки
-private fun getFolderNameFromPath(path: String): String {
-    return try {
-        // Декодируем URL-кодированные символы
-        val decodedPath = UriUtils.decodeUriPath(path)
-
-        if (decodedPath.contains("/")) {
-            decodedPath.substringAfterLast("/").ifEmpty { decodedPath }
-        } else {
-            decodedPath
-        }
-    } catch (e: Exception) {
-        path
-    }
-}
-
-// Вспомогательные функции
-@SuppressLint("Range")
-private fun getRealPathFromUri(context: Context, uri: Uri): String? {
-    return try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Для Android 10+ используем ContentResolver
-            val cursor = context.contentResolver.query(uri, null, null, null, null)
-            cursor?.use {
-                if (it.moveToFirst()) {
-                    val displayName = it.getString(it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME))
-                    displayName
-                } else {
-                    null
-                }
-            } ?: uri.path
-        } else {
-            // Для старых версий
-            when {
-                DocumentsContract.isDocumentUri(context, uri) -> {
-                    if (isExternalStorageDocument(uri)) {
-                        val docId = DocumentsContract.getDocumentId(uri)
-                        val split = docId.split(":").toTypedArray()
-                        val type = split[0]
-                        if ("primary".equals(type, ignoreCase = true)) {
-                            Environment.getExternalStorageDirectory().toString() + "/" + split[1]
-                        } else {
-                            // Не primary storage
-                            null
-                        }
-                    } else null
-                }
-                "content".equals(uri.scheme, ignoreCase = true) -> {
-                    // Возвращаем путь из MediaStore
-                    getDataColumn(context, uri, null, null)
-                }
-                "file".equals(uri.scheme, ignoreCase = true) -> {
-                    uri.path
-                }
-                else -> null
-            }
-        }
-    } catch (e: Exception) {
-        null
-    }
-}
-
-private fun getDataColumn(context: Context, uri: Uri, selection: String?, selectionArgs: Array<String>?): String? {
-    val column = "_data"
-    val projection = arrayOf(column)
-
-    return try {
-        context.contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val columnIndex = cursor.getColumnIndexOrThrow(column)
-                cursor.getString(columnIndex)
-            } else {
-                null
-            }
-        }
-    } catch (e: Exception) {
-        null
-    }
-}
-
-private fun isExternalStorageDocument(uri: Uri): Boolean {
-    return "com.android.externalstorage.documents" == uri.authority
 }

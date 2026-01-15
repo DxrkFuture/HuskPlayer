@@ -1,19 +1,10 @@
 package com.dxrkfuture.alsaplayer.SettingsPages
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -33,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,8 +33,10 @@ import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
 import com.dxrkfuture.alsaplayer.Utils.AudioDevice
+import com.dxrkfuture.alsaplayer.Utils.BitDepthConverter
 import com.dxrkfuture.alsaplayer.Utils.ResampleSettings
 import com.dxrkfuture.alsaplayer.Utils.ResampleSettingsEntity
+import com.dxrkfuture.alsaplayer.Utils.SampleRateConverter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,9 +121,13 @@ fun SettingsPlayback(
     var audioDevices by remember { mutableStateOf<List<AudioDevice>>(emptyList()) }
     var isLoadingDevices by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
-    var resampleSettings by remember { mutableStateOf(ResampleSettings()) }
+    // Инициализируем с помощью getDefault()
+    var resampleSettings by remember {
+        mutableStateOf(ResampleSettings.getDefault(context))
+    }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var bufferSize by remember { mutableStateOf("1024") } // Добавляем состояние для размера буфера
 
     // загрузка устройств
     fun loadDevices() {
@@ -155,7 +153,10 @@ fun SettingsPlayback(
                 val settings = withContext(Dispatchers.IO) {
                     db.appSettingsDao().getSettings()
                 }
-                settings?.let { selectedDeviceId = it.deviceId }
+                settings?.let {
+                    selectedDeviceId = it.deviceId
+                    bufferSize = it.bufferSize.toString() // Загружаем размер буфера
+                }
 
                 val resampleSettingsEntity = withContext(Dispatchers.IO) {
                     db.resampleSettingsDao().getSettings()
@@ -334,6 +335,48 @@ fun SettingsPlayback(
                 }
             }
 
+            // --- Настройки буферизации ---
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.buffer_settings),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    )
+
+                    Text(
+                        text = stringResource(R.string.buffer_size_label),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = bufferSize,
+                        onValueChange = { newValue ->
+                            // Разрешаем только цифры
+                            if (newValue.all { it.isDigit() }) {
+                                bufferSize = newValue
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.buffer_size_hint)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+
+                    Text(
+                        text = stringResource(R.string.buffer_size_description),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+
             // --- Передискретизация ---
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -356,19 +399,20 @@ fun SettingsPlayback(
                     resampleSettings.sampleRateMap.forEach { (key, value) ->
                         ResampleSettingItem(
                             title = key,
-                            currentValue = value,
+                            currentValue = SampleRateConverter.valueToString(context, value), // Используем конвертер
                             options = listOf(
                                 stringResource(R.string.original),
-                                "44.1 кГц",
-                                "48 кГц",
-                                "88.2 кГц",
-                                "96 кГц",
-                                "176.4 кГц",
-                                "192 кГц",
-                                "352.8 кГц",
-                                "384 кГц"
+                                stringResource(R.string.samplerate_441),
+                                stringResource(R.string.samplerate_48),
+                                stringResource(R.string.samplerate_882),
+                                stringResource(R.string.samplerate_96),
+                                stringResource(R.string.samplerate_1764),
+                                stringResource(R.string.samplerate_192),
+                                stringResource(R.string.samplerate_3528),
+                                stringResource(R.string.samplerate_384)
                             ),
-                            onValueChanged = { newValue ->
+                            onValueChanged = { newValueStr ->
+                                val newValue = SampleRateConverter.stringToValue(context, newValueStr)
                                 val newMap = resampleSettings.sampleRateMap.toMutableMap()
                                 newMap[key] = newValue
                                 resampleSettings = resampleSettings.copy(sampleRateMap = newMap)
@@ -387,14 +431,15 @@ fun SettingsPlayback(
                     resampleSettings.bitDepthMap.forEach { (key, value) ->
                         ResampleSettingItem(
                             title = key,
-                            currentValue = value,
+                            currentValue = BitDepthConverter.valueToString(context, value), // Используем конвертер
                             options = listOf(
                                 stringResource(R.string.original),
-                                "16 бит",
-                                "24 бит",
-                                "32 бит"
+                                stringResource(R.string.bitdepth_16),
+                                stringResource(R.string.bitdepth_24),
+                                stringResource(R.string.bitdepth_32)
                             ),
-                            onValueChanged = { newValue ->
+                            onValueChanged = { newValueStr ->
+                                val newValue = BitDepthConverter.stringToValue(context, newValueStr)
                                 val newMap = resampleSettings.bitDepthMap.toMutableMap()
                                 newMap[key] = newValue
                                 resampleSettings = resampleSettings.copy(bitDepthMap = newMap)
@@ -454,16 +499,25 @@ fun SettingsPlayback(
                     Text(stringResource(R.string.back))
                 }
 
+                // Сохранение настроек
                 Button(
                     onClick = {
                         scope.launch(Dispatchers.IO) {
                             isSaving = true
                             try {
                                 if (selectedDeviceId.isNotEmpty()) {
+                                    // Преобразуем размер буфера в число, с проверкой
+                                    val bufferSizeInt = try {
+                                        bufferSize.toInt().coerceIn(512, 65536)
+                                    } catch (e: NumberFormatException) {
+                                        1024 // Значение по умолчанию при ошибке
+                                    }
+
                                     val newSettings = AppSettings(
                                         deviceId = selectedDeviceId,
                                         musicFolder = "",
-                                        lastPlayedFile = ""
+                                        lastPlayedFile = "",
+                                        bufferSize = bufferSizeInt // Сохраняем размер буфера
                                     )
                                     db.appSettingsDao().saveSettings(newSettings)
 
@@ -475,7 +529,16 @@ fun SettingsPlayback(
                                     )
                                     db.resampleSettingsDao().saveSettings(resampleSettingsEntity)
 
-                                    withContext(Dispatchers.Main) { onSave(newSettings) }
+                                    withContext(Dispatchers.Main) {
+                                        onSave(newSettings)
+                                    }
+
+                                    // Показать сообщение об успешном сохранении
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    errorMessage = "Please select an audio device"
                                 }
                             } catch (e: Exception) {
                                 errorMessage = context.getString(R.string.save_error, e.message ?: "")
@@ -484,7 +547,8 @@ fun SettingsPlayback(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    enabled = !isSaving && selectedDeviceId.isNotEmpty() // Включаем кнопку только если выбрано устройство
                 ) {
                     if (isSaving) {
                         CircularProgressIndicator(

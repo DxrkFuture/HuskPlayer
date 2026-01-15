@@ -1,12 +1,18 @@
 package com.dxrkfuture.alsaplayer
 
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
@@ -35,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.DebugModule
+import com.dxrkfuture.alsaplayer.Utils.PermissionUtils
 import com.dxrkfuture.alsaplayer.Utils.logDebug
 import com.dxrkfuture.alsaplayer.Utils.logError
 import com.dxrkfuture.alsaplayer.Utils.logInfo
@@ -42,6 +49,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions.entries.all { it.value }
+        logDebug("Permissions granted: $granted")
+    }
+
+    private val requestManageStorageLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        logDebug("MANAGE_EXTERNAL_STORAGE permission result")
+        checkPermissions()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +74,10 @@ class MainActivity : ComponentActivity() {
 
         // Инициализируем базу данных AlsaUtils
         AlsaUtils.initDatabase(applicationContext)
+
+        // Запрашиваем разрешения при запуске
+        checkPermissions()
+
         logInfo("Application started")
         enableEdgeToEdge()
         setContent {
@@ -63,6 +89,28 @@ class MainActivity : ComponentActivity() {
                     AlsaPlayerApp()
                 }
             }
+        }
+    }
+
+    private fun checkPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                // Запрашиваем MANAGE_EXTERNAL_STORAGE через системные настройки
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                intent.data = Uri.parse("package:$packageName")
+                requestManageStorageLauncher.launch(intent)
+            } else {
+                requestOtherPermissions()
+            }
+        } else {
+            requestOtherPermissions()
+        }
+    }
+
+    private fun requestOtherPermissions() {
+        val permissions = PermissionUtils.getRequiredPermissions()
+        if (permissions.isNotEmpty()) {
+            requestPermissionLauncher.launch(permissions)
         }
     }
 }

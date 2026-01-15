@@ -21,21 +21,7 @@ data class AudioMetadataEntity(
     val lastModified: Long,
     @ColumnInfo(name = "track_id", index = true)
     val trackId: Long = 0 // ID трека для быстрого доступа
-) {
-    /**
-     * Получить декодированный путь
-     */
-    fun getDecodedPath(): String {
-        return UriUtils.decodeUriPath(this.path)
-    }
-
-    /**
-     * Проверить, является ли путь URI
-     */
-    fun isUriPath(): Boolean {
-        return path.startsWith("content://") || path.startsWith("file://")
-    }
-}
+)
 
 @Entity(tableName = "library_state")
 data class LibraryStateEntity(
@@ -63,7 +49,9 @@ data class AppSettings(
     val deviceId: String,
     val musicFolder: String,
     val lastPlayedFile: String,
-    val debug: Boolean = false
+    val debug: Boolean = false,
+    @ColumnInfo(name = "buffer_size") // Добавляем новое поле для размера буфера
+    val bufferSize: Int = 1024 // Значение по умолчанию
 )
 
 @Entity(tableName = "playback_state")
@@ -79,16 +67,16 @@ data class PlaybackStateEntity(
 data class ResampleSettingsEntity(
     @PrimaryKey val id: Int = 0,
     @ColumnInfo(name = "sample_rate_map")
-    val sampleRateMap: Map<String, String>,
+    val sampleRateMap: Map<String, Int>, // Изменено с String на Int
 
     @ColumnInfo(name = "bit_depth_map")
-    val bitDepthMap: Map<String, String>,
+    val bitDepthMap: Map<String, Int>, // Изменено с String на Int
 
     @ColumnInfo(name = "format_map")
     val formatMap: Map<String, String>
 )
 
-// Конвертеры для преобразования Map в JSON и обратно
+// Добавляем конвертеры для Map<String, Int>
 class Converters {
     @TypeConverter
     fun fromStringMap(map: Map<String, String>): String {
@@ -98,6 +86,16 @@ class Converters {
     @TypeConverter
     fun toStringMap(json: String): Map<String, String> {
         return Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+    }
+
+    @TypeConverter
+    fun fromIntMap(map: Map<String, Int>): String {
+        return Gson().toJson(map)
+    }
+
+    @TypeConverter
+    fun toIntMap(json: String): Map<String, Int> {
+        return Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
     }
 }
 
@@ -205,6 +203,14 @@ interface AppSettingsDao {
     // Метод для обновления только флага отладки
     @Query("UPDATE app_settings SET debug = :debug WHERE id = 0")
     suspend fun updateDebugFlag(debug: Boolean)
+
+    // Метод для получения размера буфера
+    @Query("SELECT buffer_size FROM app_settings WHERE id = 0")
+    suspend fun getBufferSize(): Int?
+
+    // Метод для обновления размера буфера
+    @Query("UPDATE app_settings SET buffer_size = :bufferSize WHERE id = 0")
+    suspend fun updateBufferSize(bufferSize: Int)
 }
 
 @Dao
@@ -234,7 +240,7 @@ interface ResampleSettingsDao {
         PlaybackStateEntity::class,
         ResampleSettingsEntity::class
     ],
-    version = 7,
+    version = 9, // Увеличиваем версию базы
     exportSchema = false
 )
 

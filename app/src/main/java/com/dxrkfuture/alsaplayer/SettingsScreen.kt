@@ -253,7 +253,7 @@ fun MainSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Отладка",
+                                text = stringResource(R.string.settings_debug),
                                 fontSize = 16.sp
                             )
 

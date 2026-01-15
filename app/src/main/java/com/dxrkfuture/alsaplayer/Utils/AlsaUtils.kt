@@ -1,12 +1,14 @@
 package com.dxrkfuture.alsaplayer.Utils
 
 import android.content.Context
-import android.net.Uri
+import android.content.Intent
 import android.os.Build
-import androidx.documentfile.provider.DocumentFile
+import com.dxrkfuture.alsaplayer.R
+import com.dxrkfuture.alsaplayer.services.PlaybackService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,7 +44,6 @@ data class AudioFormat(
     val format: String
 )
 
-// Структура для сохранения состояния воспроизведения
 data class PlaybackState(
     val currentFilePath: String,
     val playbackPosition: Long,
@@ -52,7 +53,7 @@ data class PlaybackState(
 object AlsaUtils {
     private const val TAG = "AlsaUtils"
     private lateinit var database: AppDatabase
-    private lateinit var appContext: Context // Добавляем контекст
+    private lateinit var appContext: Context
 
     // Для управления воспроизведением
     private var ffmpegProcess: Process? = null
@@ -66,9 +67,12 @@ object AlsaUtils {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    // Собственный scope для операций воспроизведения
+    private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     // Инициализация базы данных
     fun initDatabase(context: Context) {
-        appContext = context.applicationContext // Сохраняем контекст
+        appContext = context.applicationContext
         database = AppDatabase.getDatabase(context.applicationContext)
     }
 
@@ -129,57 +133,34 @@ object AlsaUtils {
         val supportedExtensions = setOf("mp3", "wav", "dsf", "flac", "ogg", "m4a", "aac")
 
         try {
-            // Обрабатываем путь через UriUtils
-            val processedPath = UriUtils.processAudioFilePath(appContext, musicFolder)
-            val folderToScan = processedPath.filePath
+            logDebug("Getting audio files from path: $musicFolder")
 
-            logDebug("Processing folder: $musicFolder -> $folderToScan (isUri: ${processedPath.isUri})")
+            val folder = File(musicFolder)
+            if (folder.exists() && folder.isDirectory) {
+                logDebug("Folder exists and is directory: $musicFolder")
 
-            // Проверяем, является ли путь URI
-            if (processedPath.isUri && processedPath.uri != null) {
-                // Используем DocumentFile для доступа через Storage Access Framework
-                logDebug("Using DocumentFile API for URI: ${processedPath.uri}")
-                audioFiles.addAll(getAudioFilesFromDocumentUri(processedPath.uri, supportedExtensions))
+                // Получаем список файлов
+                val files = folder.listFiles()
+                logDebug("Number of items in folder: ${files?.size ?: 0}")
+
+                audioFiles.addAll(getAudioFilesFromPath(musicFolder, supportedExtensions))
             } else {
-                // Используем стандартный File API
-                logDebug("Using File API for path: $folderToScan")
-                audioFiles.addAll(getAudioFilesFromPath(folderToScan, supportedExtensions))
+                logError("Folder does not exist or is not a directory: $musicFolder")
+                logDebug("Folder exists: ${folder.exists()}, isDirectory: ${folder.isDirectory}")
             }
 
             // Очистка неиспользуемых записей в базе данных
-            database.audioMetadataDao().cleanupOrphanedEntries(
-                audioFiles.map { it.path }
-            )
-            logDebug("Valid audio files: ${audioFiles.size}")
+            if (audioFiles.isNotEmpty()) {
+                database.audioMetadataDao().cleanupOrphanedEntries(
+                    audioFiles.map { it.path }
+                )
+            }
+            logDebug("Valid audio files found: ${audioFiles.size}")
         } catch (e: Exception) {
             logError("Error in getAudioFiles", e)
         }
 
         return@withContext audioFiles.sortedBy { it.name.lowercase() }
-    }
-
-
-    private suspend fun getAudioFilesFromDocumentUri(
-        uri: Uri,
-        supportedExtensions: Set<String>
-    ): List<AudioFile> {
-        val audioFiles = mutableListOf<AudioFile>()
-
-        try {
-            if (!::appContext.isInitialized) {
-                logError("AppContext not initialized in AlsaUtils")
-                return emptyList()
-            }
-
-            val documentFile = DocumentFile.fromTreeUri(appContext, uri)
-            if (documentFile != null && documentFile.isDirectory) {
-                scanDocumentDirectory(documentFile, supportedExtensions, audioFiles)
-            }
-        } catch (e: Exception) {
-            logError("Error scanning document directory", e)
-        }
-
-        return audioFiles
     }
 
     private suspend fun getAudioFilesFromPath(
@@ -189,19 +170,9 @@ object AlsaUtils {
         val audioFiles = mutableListOf<AudioFile>()
 
         try {
-            // Проверяем разрешения для Android 9 и ниже
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                val folder = File(musicFolder)
-                if (folder.exists() && folder.isDirectory) {
-                    scanFileDirectory(folder, supportedExtensions, audioFiles)
-                } else {
-                    logError("Folder does not exist or is not a directory: $musicFolder")
-                }
-            } else {
-                // Для Android 10+ используем стандартный API с разрешениями
-                logDebug("Using standard file access for Android 10+")
-                scanFileDirectory(File(musicFolder), supportedExtensions, audioFiles)
-            }
+            logDebug("Scanning directory: $musicFolder")
+            scanFileDirectory(File(musicFolder), supportedExtensions, audioFiles)
+            logDebug("Found ${audioFiles.size} audio files in $musicFolder")
         } catch (e: SecurityException) {
             logError("Permission denied for folder: $musicFolder", e)
         } catch (e: Exception) {
@@ -209,61 +180,6 @@ object AlsaUtils {
         }
 
         return audioFiles
-    }
-
-    private fun scanDocumentDirectory(
-        directory: DocumentFile,
-        supportedExtensions: Set<String>,
-        audioFiles: MutableList<AudioFile>
-    ) {
-        try {
-            val files = directory.listFiles()
-
-            for (file in files) {
-                if (file.isDirectory) {
-                    // Рекурсивно сканируем подпапки
-                    scanDocumentDirectory(file, supportedExtensions, audioFiles)
-                } else {
-                    val fileName = file.name ?: continue
-                    val extension = fileName.substringAfterLast('.', "").lowercase()
-
-                    if (extension in supportedExtensions) {
-                        // Преобразуем URI файла в путь
-                        val filePath = getFilePathFromDocumentFile(file)
-
-                        audioFiles.add(
-                            AudioFile(
-                                name = fileName.substringBeforeLast('.'),
-                                path = filePath, // Сохраняем преобразованный путь
-                                extension = extension,
-                                lastModified = file.lastModified()
-                            )
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            logError("Error scanning document directory: ${directory.uri}", e)
-        }
-    }
-
-    /**
-     * Преобразовать DocumentFile в файловый путь
-     */
-    private fun getFilePathFromDocumentFile(documentFile: DocumentFile): String {
-        return try {
-            // Пытаемся получить реальный путь из URI
-            val realPath = UriUtils.getRealPathFromUri(appContext, documentFile.uri)
-            if (realPath != null) {
-                realPath
-            } else {
-                // Если не удалось преобразовать, сохраняем URI
-                documentFile.uri.toString()
-            }
-        } catch (e: Exception) {
-            logError("Error getting file path from DocumentFile", e)
-            documentFile.uri.toString()
-        }
     }
 
     private fun scanFileDirectory(
@@ -274,15 +190,21 @@ object AlsaUtils {
         try {
             val files = directory.listFiles() ?: return
 
+            logDebug("Directory ${directory.path} contains ${files.size} items")
+
             for (file in files) {
                 if (file.isDirectory) {
+                    logDebug("Entering subdirectory: ${file.path}")
                     // Рекурсивно сканируем подпапки
                     scanFileDirectory(file, supportedExtensions, audioFiles)
                 } else {
                     val fileName = file.name
                     val extension = fileName.substringAfterLast('.', "").lowercase()
 
+                    logDebug("Found file: $fileName, extension: $extension")
+
                     if (extension in supportedExtensions) {
+                        logDebug("Adding audio file: $fileName")
                         audioFiles.add(
                             AudioFile(
                                 name = fileName.substringBeforeLast('.'),
@@ -291,6 +213,8 @@ object AlsaUtils {
                                 lastModified = file.lastModified()
                             )
                         )
+                    } else {
+                        logDebug("File extension $extension not in supported extensions")
                     }
                 }
             }
@@ -376,26 +300,29 @@ object AlsaUtils {
         onProgress: (current: Int, total: Int) -> Unit
     ) = withContext(Dispatchers.IO) {
         try {
-            logDebug("Starting scan with progress for folder: $musicFolder")
+            logDebug("Starting scan for folder: $musicFolder")
 
-            // Получаем список всех аудиофайлов
             val audioFiles = getAudioFiles(musicFolder)
             val totalFiles = audioFiles.size
 
-            logDebug("Found $totalFiles files to process")
+            logDebug("Found $totalFiles files to process in $musicFolder")
+
+            if (totalFiles == 0) {
+                logDebug("No audio files found in $musicFolder")
+                onProgress(0, 0)
+                return@withContext
+            }
 
             // Обрабатываем каждый файл с обновлением прогресса
             audioFiles.forEachIndexed { index, audioFile ->
                 try {
-                    // Обновляем прогресс перед обработкой каждого файла
-                    withContext(Dispatchers.Main) {
-                        onProgress(index, totalFiles)
-                    }
+                    // Обновляем прогресс
+                    onProgress(index + 1, totalFiles)
 
                     // Получаем или создаем метаданные
                     getOrCreateMetadata(audioFile)
 
-                    // Логируем прогресс каждые 10 файлов
+                    // Логируем прогресс
                     if ((index + 1) % 10 == 0 || index == totalFiles - 1) {
                         logDebug("Processed ${index + 1}/$totalFiles files")
                     }
@@ -405,14 +332,12 @@ object AlsaUtils {
             }
 
             // Завершаем прогресс
-            withContext(Dispatchers.Main) {
-                onProgress(totalFiles, totalFiles)
-            }
-
-            logDebug("Music library scanned successfully. $totalFiles files processed.")
+            onProgress(totalFiles, totalFiles)
+            logDebug("Folder scan completed. $totalFiles files processed.")
 
         } catch (e: Exception) {
             logError("Error scanning music library with progress", e)
+            throw e
         }
     }
 
@@ -429,7 +354,8 @@ object AlsaUtils {
                     formatMap = entity.formatMap
                 )
             } else {
-                ResampleSettings()
+                // Используем настройки по умолчанию с контекстом
+                ResampleSettings.getDefault(context)
             }
         }
     }
@@ -464,49 +390,76 @@ object AlsaUtils {
             }
         } catch (e: CancellationException) {
             logDebug("setPlayingState cancelled")
-            // Игнорируем отмену, так как композиция уже уничтожена
         } catch (e: Exception) {
             logError("Error in setPlayingState", e)
         }
     }
 
     // Вспомогательная функция для определения ключа частоты дискретизации
-    private fun getSampleRateKey(sampleRate: Int): String {
-        return when {
-            sampleRate < 44100 -> "Менее 44.1 кГц"
-            sampleRate == 44100 -> "44.1 кГц"
-            sampleRate == 48000 -> "48 кГц"
-            sampleRate == 88200 -> "88.2 кГц"
-            sampleRate == 96000 -> "96 кГц"
-            sampleRate == 176400 -> "176.4 кГц"
-            sampleRate == 192000 -> "192 кГц"
-            sampleRate == 352800 -> "352.8 кГц"
-            sampleRate == 384000 -> "384 кГц"
-            else -> "Оригинал"
+    fun getSampleRateKey(context: Context, sampleRate: Int): String {
+        return when (sampleRate) {
+            44100 -> context.getString(R.string.samplerate_441)
+            48000 -> context.getString(R.string.samplerate_48)
+            88200 -> context.getString(R.string.samplerate_882)
+            96000 -> context.getString(R.string.samplerate_96)
+            176400 -> context.getString(R.string.samplerate_1764)
+            192000 -> context.getString(R.string.samplerate_192)
+            352800 -> context.getString(R.string.samplerate_3528)
+            384000 -> context.getString(R.string.samplerate_384)
+            else -> if (sampleRate < 44100) {
+                context.getString(R.string.samplerate_low_441)
+            } else {
+                // Для других частот используем ближайшую категорию
+                when {
+                    sampleRate < 48000 -> context.getString(R.string.samplerate_441)
+                    sampleRate < 88200 -> context.getString(R.string.samplerate_48)
+                    sampleRate < 96000 -> context.getString(R.string.samplerate_882)
+                    sampleRate < 176400 -> context.getString(R.string.samplerate_96)
+                    sampleRate < 192000 -> context.getString(R.string.samplerate_1764)
+                    sampleRate < 352800 -> context.getString(R.string.samplerate_192)
+                    sampleRate < 384000 -> context.getString(R.string.samplerate_3528)
+                    else -> context.getString(R.string.samplerate_384)
+                }
+            }
         }
     }
 
     // Сохранение состояния воспроизведения в базу
-    private suspend fun savePlaybackStateToDatabase(filePath: String?, position: Long, isPlaying: Boolean) {
+    private suspend fun savePlaybackStateToDatabase(
+        filePath: String?,
+        position: Long,
+        isPlaying: Boolean
+    ) = withContext(Dispatchers.IO) {
         try {
             if (::database.isInitialized) {
-                withContext(Dispatchers.IO) {
-                    val state = PlaybackStateEntity(
-                        id = 0,
-                        currentFilePath = filePath,
-                        playbackPosition = position,
-                        isPlaying = isPlaying,
-                        lastUpdated = System.currentTimeMillis()
-                    )
+                val state = PlaybackStateEntity(
+                    id = 0,
+                    currentFilePath = filePath,
+                    playbackPosition = position,
+                    isPlaying = isPlaying,
+                    lastUpdated = System.currentTimeMillis()
+                )
 
-                    database.playbackStateDao().saveState(state)
-                    logDebug("Saved playback state to DB: $state")
-                }
+                database.playbackStateDao().saveState(state)
+                logDebug("Successfully saved playback state to DB: $state")
             } else {
                 logError("Database not initialized in savePlaybackStateToDatabase")
             }
         } catch (e: Exception) {
             logError("Failed to save playback state to DB", e)
+            throw e
+        }
+    }
+
+    suspend fun getBufferSize(context: Context): Int = withContext(Dispatchers.IO) {
+        try {
+            if (!::database.isInitialized) {
+                initDatabase(context)
+            }
+            return@withContext database.appSettingsDao().getBufferSize() ?: 1024
+        } catch (e: Exception) {
+            logError("Error getting buffer size", e)
+            return@withContext 1024
         }
     }
 
@@ -515,138 +468,183 @@ object AlsaUtils {
         deviceId: String,
         startPositionMs: Long = 0,
         context: Context
-    ): Boolean = withContext(Dispatchers.IO) {
-        playbackMutex.withLock {
-            try {
-                logDebug("Calling stopPlayback from playAudioFile")
-                stopPlayback()
-                delay(150)
+    ): Boolean = playbackMutex.withLock {
+        try {
+            logDebug("File: ${audioFile.name}, Device: $deviceId, Position: ${startPositionMs}ms")
 
-                val metadata = getOrCreateMetadata(audioFile)
-                val resampleSettings = getResampleSettings(context)
+            // Запускаем сервис
+            val serviceIntent = Intent(context, PlaybackService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
 
-                // Применяем настройки передискретизации
-                val targetSampleRate = resampleSettings.sampleRateMap[getSampleRateKey(metadata.sampleRate)]
-                    ?: metadata.sampleRate.toString()
+            // Даем время сервису запуститься
+            delay(100)
 
-                val targetFormat = resampleSettings.formatMap[metadata.format]
-                    ?: metadata.format
+            // Останавливаем предыдущее воспроизведение
+            logDebug("Stopping previous playback...")
+            stopPlaybackInternal()
+            delay(150)
 
-                // Преобразуем целевые значения
-                val actualSampleRate = if (targetSampleRate == "Оригинал") {
-                    metadata.sampleRate
-                } else {
-                    targetSampleRate.replace(" кГц", "").toFloat().toInt() * 1000
-                }
+            val metadata = getOrCreateMetadata(audioFile)
+            val resampleSettings = getResampleSettings(context)
+            val bufferSize = getBufferSize(context) // Получаем размер буфера из настроек
 
-                val actualFormat = if (targetFormat == "Оригинал") {
-                    metadata.format
-                } else {
-                    targetFormat
-                }
+            // Получаем ключ для текущей частоты дискретизации
+            val sampleRateKey = getSampleRateKey(context, metadata.sampleRate)
 
-                val seekParam = if (startPositionMs > 0) {
-                    val seconds = startPositionMs / 1000.0
-                    arrayOf("-ss", seconds.toString())
-                } else {
-                    emptyArray()
-                }
+            // Получаем числовое значение из настроек (0 = оригинальная)
+            val targetSampleRate = resampleSettings.sampleRateMap[sampleRateKey] ?: 0
 
-                val path = audioFile.path
-                val ffmpegFormat = when (actualFormat) {
-                    "S16_LE" -> "s16le"
-                    "S24_LE" -> "s24le"
-                    "S24_3LE" -> "s24le"
-                    "S32_LE" -> "s32le"
-                    else -> "s16le"
-                }
+            // Используем целевую частоту или оригинальную
+            val actualSampleRate = if (targetSampleRate == 0) {
+                metadata.sampleRate
+            } else {
+                targetSampleRate
+            }
 
-                // СОХРАНЯЕМ СОСТОЯНИЕ ДО ЗАПУСКА FFMPEG
-                savePlaybackStateToDatabase(audioFile.path, startPositionMs, true)
-                currentPlaybackState = PlaybackState(
-                    audioFile.path,
-                    startPositionMs,
-                    true
-                )
+            // Получаем целевую битность (0 = оригинальная)
+            val bitsPerSampleKey = getBitDepthKey(context, metadata.bitsPerSample)
+            val targetBitDepth = resampleSettings.bitDepthMap[bitsPerSampleKey] ?: 0
+            val actualBitDepth = if (targetBitDepth == 0) {
+                metadata.bitsPerSample
+            } else {
+                targetBitDepth
+            }
 
-                logDebug("Saved playback state before starting ffmpeg")
+            // Получаем целевой формат
+            val targetFormatStr = resampleSettings.formatMap[metadata.format]
+                ?: context.getString(R.string.samplerate_original)
 
-                // Собираем команду как массив аргументов
-                val cmdArgs = mutableListOf<String>().apply {
-                    add("su")
-                    add("-c")
+            val actualFormat = if (targetFormatStr == context.getString(R.string.samplerate_original)) {
+                metadata.format
+            } else {
+                targetFormatStr
+            }
 
-                    // Собираем команду ffmpeg с экранированием
-                    val ffmpegCmd = StringBuilder()
-                    ffmpegCmd.append("ffmpeg -v 0 ")
+            // СОХРАНЯЕМ СОСТОЯНИЕ ДО ЗАПУСКА
+            currentPlaybackState = PlaybackState(
+                audioFile.path,
+                startPositionMs,
+                true
+            )
 
-                    if (startPositionMs > 0) {
-                        ffmpegCmd.append("-ss ").append(startPositionMs / 1000.0).append(" ")
-                    }
+            // Сохраняем в базу в основном потоке с блокировкой
+            savePlaybackStateToDatabase(audioFile.path, startPositionMs, true)
 
-                    ffmpegCmd.append("-re -i ")
-                    ffmpegCmd.append("'").append(path.replace("'", "'\"'\"'")).append("' ")
-                    ffmpegCmd.append("-c:a pcm_").append(ffmpegFormat).append(" ")
-                    ffmpegCmd.append("-ar ").append(actualSampleRate).append(" ")
-                    ffmpegCmd.append("-ac ").append(metadata.channels).append(" ")
-                    ffmpegCmd.append("-f alsa ")
-                    ffmpegCmd.append("'").append(deviceId.replace("'", "'\"'\"'")).append("'")
+            // Собираем команду FFmpeg
+            val ffmpegCmd = StringBuilder()
+            ffmpegCmd.append("chrt -f 99 ffmpeg -v 0 ") // Добавляем chrt для real-time приоритета
 
-                    add(ffmpegCmd.toString())
-                }
+            if (startPositionMs > 0) {
+                val seconds = startPositionMs / 1000.0
+                ffmpegCmd.append("-ss ").append(seconds).append(" ")
+            }
 
-                logDebug("Executing: ${cmdArgs.joinToString(" ")}")
+            ffmpegCmd.append("-re -i ")
+            ffmpegCmd.append("'").append(audioFile.path.replace("'", "'\"'\"'")).append("' ")
 
-                val processBuilder = ProcessBuilder(cmdArgs)
-                processBuilder.redirectErrorStream(true)
-                ffmpegProcess = processBuilder.start()
+            // Преобразуем формат для FFmpeg
+            val ffmpegFormat = when (actualFormat) {
+                "S16_LE" -> "s16le"
+                "S24_LE" -> "s24le"
+                "S24_3LE" -> "s24le"
+                "S32_LE" -> "s32le"
+                else -> "s16le"
+            }
 
-                // Мониторинг процесса
-                CoroutineScope(Dispatchers.IO).launch {
-                    ffmpegProcess?.inputStream?.bufferedReader()?.useLines { lines ->
-                        lines.forEach { line ->
-                            logDebug("[FFmpegOutput] $line")
+            ffmpegCmd.append("-c:a pcm_").append(ffmpegFormat).append(" ")
+            ffmpegCmd.append("-ar ").append(actualSampleRate).append(" ")
+            ffmpegCmd.append("-ac ").append(metadata.channels).append(" ")
+            ffmpegCmd.append("-thread_queue_size ").append(bufferSize).append(" ") // Используем размер буфера из настроек
+            ffmpegCmd.append("-f alsa ")
+            ffmpegCmd.append("'").append(deviceId.replace("'", "'\"'\"'")).append("'")
+
+            val cmdArgs = listOf("su", "-c", ffmpegCmd.toString())
+            logDebug("FFmpeg command: $ffmpegCmd")
+
+            // Запускаем процесс в отдельном scope
+            playbackScope.launch {
+                try {
+                    val processBuilder = ProcessBuilder(cmdArgs)
+                    processBuilder.redirectErrorStream(true)
+                    ffmpegProcess = processBuilder.start()
+
+                    // Читаем вывод процесса
+                    CoroutineScope(Dispatchers.IO).launch {
+                        ffmpegProcess?.inputStream?.bufferedReader()?.useLines { lines ->
+                            lines.forEach { line ->
+                                logDebug("[FFmpegOutput] $line")
+                            }
                         }
                     }
+
+                    // Ждем завершения процесса
+                    val exitCode = ffmpegProcess?.waitFor() ?: -1
+                    logDebug("FFmpeg process exited with code: $exitCode")
+
+                    if (exitCode != 0) {
+                        logError("FFmpeg process failed with exit code: $exitCode")
+                        // Если процесс завершился с ошибкой, обновляем состояние
+                        setPlayingState(false)
+                        currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
+                        savePlaybackStateToDatabase(audioFile.path, startPositionMs, false)
+                    }
+                } catch (e: Exception) {
+                    logError("Error in FFmpeg process", e)
+                    setPlayingState(false)
+                    currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
+                    savePlaybackStateToDatabase(audioFile.path, startPositionMs, false)
                 }
+            }
 
-                playbackStartTime = System.currentTimeMillis()
-                playbackStartPosition = startPositionMs
+            playbackStartTime = System.currentTimeMillis()
+            playbackStartPosition = startPositionMs
 
-                // Обновление позиции воспроизведения
-                playbackUpdateJob?.cancel()
-                playbackUpdateJob = CoroutineScope(Dispatchers.Default).launch {
-                    while (isActive && ffmpegProcess?.isAlive == true) {
-                        delay(1000)
+            // Запускаем обновление позиции
+            playbackUpdateJob?.cancel()
+            playbackUpdateJob = playbackScope.launch {
+                while (isActive) {
+                    delay(1000)
+                    if (ffmpegProcess?.isAlive == true) {
                         val currentTime = System.currentTimeMillis()
                         val elapsed = currentTime - playbackStartTime
                         val currentPosition = playbackStartPosition + elapsed
                         currentPlaybackState = currentPlaybackState?.copy(
                             playbackPosition = currentPosition
                         )
+                    } else {
+                        // Процесс завершился
+                        setPlayingState(false)
+                        break
                     }
                 }
-
-                setPlayingState(true)
-                currentPlaybackState = PlaybackState(
-                    audioFile.path,
-                    startPositionMs,
-                    true
-                )
-
-                // Сохраняем состояние еще раз после успешного запуска
-                withContext(Dispatchers.IO) {
-                    savePlaybackStateToDatabase(audioFile.path, startPositionMs, true)
-                }
-                logDebug("Playback started successfully")
-                true
-
-            } catch (e: Exception) {
-                logError("Error starting playback", e)
-                false
             }
+
+            setPlayingState(true)
+            logDebug("Playback started successfully")
+            return@withLock true
+
+        } catch (e: Exception) {
+            logError("Error starting playback", e)
+            setPlayingState(false)
+            currentPlaybackState = null
+            savePlaybackStateToDatabase(null, 0, false)
+            return@withLock false
         }
     }
+
+    // Вспомогательная функция для определения ключа битности
+    fun getBitDepthKey(context: Context, bitDepth: Int): String {
+        return when (bitDepth) {
+            16 -> context.getString(R.string.bitdepth_16)
+            24 -> context.getString(R.string.bitdepth_24)
+            32 -> context.getString(R.string.bitdepth_32)
+            else -> context.getString(R.string.bitdepth_16)
+        }
+        }
 
     suspend fun cleanupOldPlaybackState() = withContext(Dispatchers.IO) {
         try {
@@ -672,60 +670,86 @@ object AlsaUtils {
         }
     }
 
-    suspend fun stopPlayback(): Boolean = withContext(Dispatchers.IO) {
+    // Внутренняя функция остановки
+    private suspend fun stopPlaybackInternal(): Boolean {
         try {
-            // Останавливаем обновление позиции
+            logDebug("=== STOPPING PLAYBACK INTERNAL ===")
+
+            // Отменяем обновление позиции
             playbackUpdateJob?.cancel()
             playbackUpdateJob = null
 
-            // Останавливаем процессы
+            // Убиваем процессы
             val processes = listOf("ffmpeg", "aplay")
             var killed = false
 
             for (proc in processes) {
                 try {
-                    // проверяем есть ли процесс
-                    val checkProcess = ProcessBuilder("su", "-c", "pgrep -x $proc")
+                    // Проверяем, есть ли процесс
+                    val checkCmd = arrayOf("su", "-c", "pgrep -x $proc")
+                    val checkProcess = ProcessBuilder(*checkCmd)
                         .redirectErrorStream(true).start()
                     val exitCode = checkProcess.waitFor()
 
                     if (exitCode == 0) {
-                        // если найден — убиваем
-                        val killProcess = ProcessBuilder("su", "-c", "pkill -9 $proc")
+                        // Если найден — убиваем
+                        val killCmd = arrayOf("su", "-c", "pkill -9 $proc")
+                        val killProcess = ProcessBuilder(*killCmd)
                             .redirectErrorStream(true).start()
                         killProcess.waitFor()
-                        logDebug("Процесс $proc убит через pkill -9")
+                        logDebug("Killed process: $proc")
                         killed = true
                     } else {
-                        logDebug("Процесс $proc не найден")
+                        logDebug("Process not found: $proc")
                     }
                 } catch (e: Exception) {
-                    logError("Ошибка при обработке $proc: ${e.message}")
+                    logError("Error stopping $proc: ${e.message}")
                 }
             }
 
-            // ВАЖНО: сохраняем состояние ВСЕГДА, даже если не нашли процессы
+            // Убиваем наш ffmpeg процесс, если он еще жив
+            ffmpegProcess?.destroy()
+            ffmpegProcess = null
+
+            // Обновляем состояние
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
 
-            // Сохраняем последнее известное состояние
-            currentPlaybackState?.let {
-                savePlaybackStateToDatabase(it.currentFilePath, it.playbackPosition, false)
-                logDebug("Saved stopped playback state: ${it.currentFilePath}")
-            }
-
-            // Если state был null, все равно сохраняем stopped state
-            if (currentPlaybackState == null) {
-                savePlaybackStateToDatabase(null, 0, false)
-            }
-
-            return@withContext killed
+            return killed
         } catch (e: Exception) {
-            logError("stopPlayback ошибка: ${e.message}")
-            return@withContext false
+            logError("Error in stopPlaybackInternal", e)
+            return false
         }
     }
 
+    suspend fun stopPlayback(): Boolean = withContext(Dispatchers.IO) {
+        playbackMutex.withLock {
+            try {
+                logDebug("=== STOP PLAYBACK (PUBLIC) ===")
+
+                // Останавливаем сервис
+                val stopIntent = Intent(appContext, PlaybackService::class.java).apply {
+                    action = PlaybackService.ACTION_STOP
+                }
+                appContext.startService(stopIntent)
+
+                // Останавливаем внутренние процессы
+                val stopped = stopPlaybackInternal()
+
+                // Сохраняем состояние
+                currentPlaybackState?.let {
+                    savePlaybackStateToDatabase(it.currentFilePath, it.playbackPosition, false)
+                } ?: run {
+                    savePlaybackStateToDatabase(null, 0, false)
+                }
+
+                return@withLock stopped
+            } catch (e: Exception) {
+                logError("stopPlayback error: ${e.message}")
+                return@withLock false
+            }
+        }
+    }
 
     // Сохранение состояния воспроизведения
     fun savePlaybackState(filePath: String, position: Long, isPlaying: Boolean) {
