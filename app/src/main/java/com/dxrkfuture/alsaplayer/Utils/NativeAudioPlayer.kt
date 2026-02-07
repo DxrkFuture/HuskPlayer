@@ -63,6 +63,17 @@ class NativeAudioPlayer {
 
         @JvmStatic
         private external fun nativeGetUsbSupportedFormats(handle: Long): Array<String>?
+
+        // Добавляем JNI функции для USB управления громкостью
+        @JvmStatic
+        private external fun nativeSetUsbVolume(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean
+
+        @JvmStatic
+        private external fun nativeGetUsbVolume(handle: Long, controlName: String, channel: String): Int
+
+        @JvmStatic
+        private external fun nativeGetUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>>
+
     }
 
     // ALSA режим
@@ -125,12 +136,12 @@ class NativeAudioPlayer {
         sampleRate: Int,
         channels: Int,
         bitDepth: Int
-    ): Boolean {
+    ): Long {
         // Получаем разрешение на устройство через UsbAudioManager
         val connection = UsbAudioManager.openDevice(usbDevice)
         if (connection == null) {
             UsbAudioManager.requestPermission(usbDevice, context)
-            return false
+            return 0L
         }
 
         usbConnection = connection
@@ -180,7 +191,7 @@ class NativeAudioPlayer {
             bitDepth
         )
 
-        return usbHandle != 0L
+        return usbHandle
     }
 
     fun writeToUsbDevice(audioData: ByteArray): Boolean {
@@ -202,6 +213,24 @@ class NativeAudioPlayer {
         }
         usbConnection?.close()
         usbConnection = null
+    }
+
+    fun setUsbVolume(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean {
+        return if (handle != 0L) {
+            nativeSetUsbVolume(handle, controlName, channel, volumePercent)
+        } else false
+    }
+
+    fun getUsbVolume(handle: Long, controlName: String, channel: String): Int {
+        return if (handle != 0L) {
+            nativeGetUsbVolume(handle, controlName, channel)
+        } else 0
+    }
+
+    fun getUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>> {
+        return if (handle != 0L) {
+            nativeGetUsbVolumeChannels(handle) ?: emptyMap()
+        } else emptyMap()
     }
 
     private fun copyFfmpegLibs(context: Context) {

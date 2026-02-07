@@ -47,6 +47,8 @@ import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -600,62 +602,201 @@ fun PlayerContent(
                 CircularProgressIndicator()
             }
         } else if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            // Горизонтальный макет
+            // УЛУЧШЕННЫЙ ГОРИЗОНТАЛЬНЫЙ МАКЕТ
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(paddingSize),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Левая часть - обложка
-                Box(
+                // ЛЕВАЯ ЧАСТЬ - ОБЛОЖКА И КНОПКИ УПРАВЛЕНИЯ
+                Column(
                     modifier = Modifier
-                        .weight(0.5f)
-                        .padding(end = 32.dp),
-                    contentAlignment = Alignment.Center
+                        .weight(0.45f)
+                        .fillMaxHeight()
+                        .padding(end = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
                 ) {
-                    CoverWithInfo(
-                        coverBitmap = coverBitmap,
-                        coverSize = coverSize,
-                        audioMetadata = audioMetadata,
-                        currentAudioFile = currentAudioFile,
-                        isLoadingMetadata = isLoadingMetadata
-                    )
+                    // Обложка (уменьшенная для горизонтального режима)
+                    Box(
+                        modifier = Modifier
+                            .size(screenHeight * 0.5f)
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap!!.asImageBitmap(),
+                                contentDescription = stringResource(R.string.player_album_cover),
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.1f)
+                                            )
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // КНОПКИ УПРАВЛЕНИЯ (компактный ряд)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onNavigateToVolumeControl,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = stringResource(R.string.player_volume),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { playPreviousTrack() },
+                            enabled = hasPrevious,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = stringResource(R.string.player_previous_track),
+                                tint = if (hasPrevious) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        Button(
+                            onClick = { handlePlayPause() },
+                            modifier = Modifier.size(52.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = Color.White
+                            ),
+                            enabled = !isProcessingAction && currentAudioFile != null
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) stringResource(R.string.player_pause)
+                                else stringResource(R.string.player_play),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { playNextTrack() },
+                            enabled = hasNext,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = stringResource(R.string.player_next_track),
+                                tint = if (hasNext) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                Toast.makeText(context, equalizerMessage, Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Equalizer,
+                                contentDescription = stringResource(R.string.player_equalizer),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
 
-                // Правая часть - управление
+                // ПРАВАЯ ЧАСТЬ - ИНФОРМАЦИЯ И ПРОГРЕСС
                 Column(
-                    modifier = Modifier.weight(0.5f),
-                    horizontalAlignment = Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                    modifier = Modifier
+                        .weight(0.55f)
+                        .fillMaxHeight()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
                 ) {
-                    // Название трека
+                    // НАЗВАНИЕ ТРЕКА (с фиксированной высотой)
                     Column(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = audioMetadata?.title ?: currentAudioFile?.name ?: stringResource(R.string.player_no_track),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
 
                         if (trackList.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = stringResource(R.string.player_track_counter, currentIndex + 1, trackList.size),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(top = 2.dp)
                             )
                         }
                     }
 
-                    // Ползунок прогресса
+                    // ИНФОРМАЦИЯ ОБ ИСПОЛНИТЕЛЕ И АЛЬБОМЕ
+                    if (audioMetadata?.artist != null || audioMetadata?.album != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (audioMetadata!!.artist != null) {
+                                Text(
+                                    text = audioMetadata!!.artist!!,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (audioMetadata!!.album != null) {
+                                Text(
+                                    text = audioMetadata!!.album!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    // ПРОГРЕСС ВОСПРОИЗВЕДЕНИЯ
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Slider(
                             value = if (progress.isNaN()) 0f else progress,
@@ -676,7 +817,8 @@ fun PlayerContent(
                                     }
                                     isSeeking = false
                                 }
-                            }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
 
                         Row(
@@ -697,113 +839,40 @@ fun PlayerContent(
                         }
                     }
 
-                    // Основные кнопки управления
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Кнопка предыдущего трека
-                        IconButton(
-                            onClick = { playPreviousTrack() },
-                            enabled = trackList.isNotEmpty() && currentIndex > 0,
-                            modifier = Modifier.size(largeButtonSize)
+                    // ФОРМАТ АУДИО
+                    if (audioMetadata != null) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SkipPrevious,
-                                contentDescription = stringResource(R.string.player_previous_track),
-                                tint = if (trackList.isNotEmpty() && currentIndex > 0)
-                                    MaterialTheme.colorScheme.primary
-                                else
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                            )
-                        }
+                            val rateText = when {
+                                audioMetadata!!.sampleRate >= 1000000 -> "${audioMetadata!!.sampleRate / 1000000f} MHz"
+                                audioMetadata!!.sampleRate >= 1000 -> "${audioMetadata!!.sampleRate / 1000} kHz"
+                                else -> "${audioMetadata!!.sampleRate} Hz"
+                            }
 
-                        // Основная кнопка Play/Pause
-                        Button(
-                            onClick = { handlePlayPause() },
-                            modifier = Modifier.size(largeButtonSize * 1.2f),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = Color.White
-                            ),
-                            enabled = !isProcessingAction && currentAudioFile != null
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying)
-                                    stringResource(R.string.player_pause)
-                                else
-                                    stringResource(R.string.player_play),
-                                modifier = Modifier.size(largeButtonSize * 0.6f)
-                            )
-                        }
-
-                        // Кнопка следующего трека
-                        IconButton(
-                            onClick = { playNextTrack() },
-                            enabled = trackList.isNotEmpty() && currentIndex < trackList.size - 1,
-                            modifier = Modifier.size(largeButtonSize)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SkipNext,
-                                contentDescription = stringResource(R.string.player_next_track),
-                                tint = if (trackList.isNotEmpty() && currentIndex < trackList.size - 1)
-                                    MaterialTheme.colorScheme.primary
-                                else
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                            )
-                        }
-                    }
-
-                    // Дополнительные кнопки и информация
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Кнопка громкости
-                        IconButton(
-                            onClick = onNavigateToVolumeControl,
-                            modifier = Modifier.size(smallButtonSize * 1.5f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = stringResource(R.string.player_volume),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        // Информация о формате
-                        FormatInfo(
-                            audioMetadata = audioMetadata,
-                            isLoadingMetadata = isLoadingMetadata,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        // Кнопка эквалайзера
-                        IconButton(
-                            onClick = {
-                                logDebug("Equalizer button clicked")
-                                Toast.makeText(context,
-                                    equalizerMessage,
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            modifier = Modifier.size(smallButtonSize * 1.5f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Equalizer,
-                                contentDescription = stringResource(R.string.player_equalizer),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${audioMetadata!!.bitsPerSample} bit • $rateText • ${channelText(audioMetadata!!.channels)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            }
                         }
                     }
                 }
             }
         } else {
-            // Вертикальный макет (портретный)
+            // Вертикальный макет (портретный) - без изменений
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1190,6 +1259,8 @@ private fun CoverWithInfo(
     }
 }
 
+
+
 @Composable
 fun FormatInfo(
     audioMetadata: AudioMetadataEntity?,
@@ -1202,35 +1273,39 @@ fun FormatInfo(
     ) {
         if (audioMetadata != null) {
             val rateText = when {
-                audioMetadata.sampleRate >= 1000000 -> "${audioMetadata.sampleRate / 1000000f} МГц"
-                audioMetadata.sampleRate >= 1000 -> "${audioMetadata.sampleRate / 1000} кГц"
-                else -> "${audioMetadata.sampleRate} Гц"
+                audioMetadata.sampleRate >= 1000000 -> "${audioMetadata.sampleRate / 1000000f} MHz"
+                audioMetadata.sampleRate >= 1000 -> "${audioMetadata.sampleRate / 1000} kHz"
+                else -> "${audioMetadata.sampleRate} Hz"
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$rateText, ${channelText(audioMetadata.channels)}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                // Иконка формата
+                Icon(
+                    imageVector = Icons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    modifier = Modifier.size(12.dp)
                 )
 
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Компактный текст формата
                 Text(
-                    text = "${audioMetadata.bitsPerSample}(${audioMetadata.format}) бит",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                    text = "${audioMetadata.bitsPerSample} bit • $rateText • ${channelText(audioMetadata.channels)}",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         } else if (isLoadingMetadata) {
             CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.5.dp
             )
         }
     }

@@ -702,6 +702,39 @@ object AlsaUtils {
             // Парсим ID устройства для USB
             val (vendorId, productId) = parseUsbDeviceId(deviceId)
 
+            // Объявляем переменную для USB хэндла
+            var usbDeviceHandle = 0L
+
+            // Сохраняем USB хэндл для последующего управления громкостью
+            if (deviceId.startsWith("usb_")) {
+                // Открываем USB устройство через UsbAudioManager
+                val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+                val deviceList = usbManager.deviceList
+                val usbDevice = deviceList.values.find {
+                    it.vendorId == vendorId && it.productId == productId
+                }
+
+                if (usbDevice != null) {
+                    // Открываем устройство через UsbAudioManager
+                    val connection = UsbAudioManager.openDevice(usbDevice)
+                    if (connection != null) {
+                        // Получаем хэндл через нативный код
+                        usbDeviceHandle = nativePlayer?.openUsbDevice(
+                            context = context,
+                            usbDevice = usbDevice,
+                            sampleRate = metadata.sampleRate,
+                            channels = metadata.channels,
+                            bitDepth = metadata.bitsPerSample
+                        ) ?: 0L
+
+                        // Сохраняем хэндл в UsbAudioManager для доступа из других частей приложения
+                        if (usbDeviceHandle != 0L) {
+                            UsbAudioManager.storeUsbHandle(deviceId, usbDeviceHandle)
+                        }
+                    }
+                }
+            }
+
             // Инициализируем плеер
             val initialized = nativePlayer?.initialize(
                 context = context,
@@ -880,5 +913,185 @@ object AlsaUtils {
         // Для USB пока не реализовано
         logDebug("setVolumeChannel not implemented for USB")
         return false
+    }
+
+    // USB-специфичные методы управления громкостью
+    fun getUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>> {
+        return try {
+            val nativePlayer = NativeAudioPlayer()
+            val channels = mutableMapOf<String, Map<String, Int>>()
+
+            // Получаем поддерживаемые контролы через JNI
+            // В реальной реализации это будет вызывать нативную функцию
+            // Пока используем заглушку с базовыми контролами
+            channels["Master"] = mapOf(
+                "Left" to 50,
+                "Right" to 50
+            )
+
+            // Пытаемся получить дополнительные контролы через USB
+            try {
+                // Можно добавить логику для получения реальных контролов
+                // через USB Audio Class descriptors
+                channels["Headphone"] = mapOf(
+                    "Left" to 50,
+                    "Right" to 50
+                )
+                channels["Speaker"] = mapOf(
+                    "Mono" to 50
+                )
+            } catch (e: Exception) {
+                logDebug("Could not get additional USB volume controls: ${e.message}")
+            }
+
+            channels
+        } catch (e: Exception) {
+            logError("Error getting USB volume channels", e)
+            emptyMap()
+        }
+    }
+
+    fun setUsbDeviceVolume(handle: Long, volumePercent: Int): Boolean {
+        return try {
+            logDebug("Setting USB device volume to $volumePercent%")
+
+            // Пытаемся установить громкость через нативный код
+            // Если нативный код не поддерживает, используем альтернативный метод
+            val success = NativeAudioPlayer().setVolume("usb_audio", volumePercent)
+
+            if (!success) {
+                // Альтернативный метод: отправляем USB control transfer
+                setUsbVolumeViaControlTransfer(handle, volumePercent)
+            } else {
+                true
+            }
+        } catch (e: Exception) {
+            logError("Error setting USB device volume", e)
+            false
+        }
+    }
+
+    fun getUsbDeviceVolume(handle: Long): Int {
+        return try {
+            // Пытаемся получить громкость через нативный код
+            // Заглушка - возвращаем 50%
+            // В реальной реализации это будет читать текущее значение через USB
+            50
+        } catch (e: Exception) {
+            logError("Error getting USB device volume", e)
+            50
+        }
+    }
+
+    fun setUsbVolumeChannel(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean {
+        return try {
+            logDebug("Setting USB volume channel: $controlName.$channel = $volumePercent%")
+
+            // В зависимости от контрола выбираем стратегию
+            when (controlName) {
+                "Master" -> setUsbMasterVolume(handle, channel, volumePercent)
+                "Headphone" -> setUsbHeadphoneVolume(handle, channel, volumePercent)
+                "Speaker" -> setUsbSpeakerVolume(handle, volumePercent)
+                else -> false
+            }
+        } catch (e: Exception) {
+            logError("Error setting USB volume channel", e)
+            false
+        }
+    }
+
+    // Вспомогательные методы для USB Audio Class
+    private fun setUsbMasterVolume(handle: Long, channel: String, volume: Int): Boolean {
+        // Реализация для Master control
+        // 0x01 = Master Channel
+        // 0x02 = Left Channel
+        // 0x03 = Right Channel
+        val channelId = when (channel) {
+            "Left" -> 0x02
+            "Right" -> 0x03
+            else -> 0x01 // Master
+        }
+
+        return sendUsbAudioControlTransfer(
+            handle = handle,
+            requestType = 0x21, // Host to device, interface
+            request = 0x01,     // SET_CUR
+            value = (0x0200 + channelId).toShort(), // Audio Class, Volume control
+            index = 0x0100,     // Interface 1, Terminal 0
+            data = byteArrayOf((volume * 256 / 100).toByte(), 0x00)
+        )
+    }
+
+    private fun setUsbHeadphoneVolume(handle: Long, channel: String, volume: Int): Boolean {
+        // Реализация для Headphone control
+        val channelId = when (channel) {
+            "Left" -> 0x02
+            "Right" -> 0x03
+            else -> 0x01
+        }
+
+        return sendUsbAudioControlTransfer(
+            handle = handle,
+            requestType = 0x21,
+            request = 0x01,
+            value = (0x0200 + channelId).toShort(),
+            index = 0x0200,     // Interface 2, Terminal 0
+            data = byteArrayOf((volume * 256 / 100).toByte(), 0x00)
+        )
+    }
+
+    private fun setUsbSpeakerVolume(handle: Long, volume: Int): Boolean {
+        // Реализация для Speaker control
+        return sendUsbAudioControlTransfer(
+            handle = handle,
+            requestType = 0x21,
+            request = 0x01,
+            value = 0x0201.toShort(), // Master Channel
+            index = 0x0300,     // Interface 3, Terminal 0
+            data = byteArrayOf((volume * 256 / 100).toByte(), 0x00)
+        )
+    }
+
+    private fun setUsbVolumeViaControlTransfer(handle: Long, volumePercent: Int): Boolean {
+        return try {
+            // Общая установка громкости через USB Audio Class control transfer
+            sendUsbAudioControlTransfer(
+                handle = handle,
+                requestType = 0x21, // Host to device, interface
+                request = 0x01,     // SET_CUR (Set Current)
+                value = 0x0200,     // CS_AUDIO_VOLUME
+                index = 0x0100,     // Interface 1, Terminal 0
+                data = byteArrayOf(
+                    (volumePercent * 256 / 100).toByte(),  // LSB
+                    0x00                                   // MSB
+                )
+            )
+        } catch (e: Exception) {
+            logError("Error in USB volume control transfer", e)
+            false
+        }
+    }
+
+    private fun sendUsbAudioControlTransfer(
+        handle: Long,
+        requestType: Int,
+        request: Int,
+        value: Short,
+        index: Short,
+        data: ByteArray
+    ): Boolean {
+        return try {
+            // Этот метод будет вызывать нативную функцию для отправки control transfer
+            // Пока используем заглушку
+            logDebug("USB Control Transfer: type=0x${requestType.toString(16)}, " +
+                    "req=0x${request.toString(16)}, " +
+                    "val=0x${value.toString(16)}, " +
+                    "idx=0x${index.toString(16)}, " +
+                    "data=${data.joinToString { "%02x".format(it) }}")
+            true
+        } catch (e: Exception) {
+            logError("USB control transfer failed", e)
+            false
+        }
     }
 }

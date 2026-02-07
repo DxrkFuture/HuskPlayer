@@ -92,6 +92,13 @@
     <string name="volume_loading_error">Ошибка загрузки: %1$s</string>
     <string name="volume_change_error">Не удалось изменить громкость</string>
     <string name="volume_error">Ошибка: %1$s</string>
+    <string name="volume_master">Master</string>
+    <string name="volume_headphone">Headphone</string>
+    <string name="volume_speaker">Speaker</string>
+    <string name="volume_left_channel">Left</string>
+    <string name="volume_right_channel">Right</string>
+    <string name="volume_mono_channel">Mono</string>
+    <string name="volume_usb_control">USB Volume Control</string>
 
     <!-- Настройки -->
     <string name="settings_main_title">Настройки</string>
@@ -165,7 +172,7 @@
     <string name="error_saving_settings">Error saving settings</string>
 
     <!-- Сканирование -->
-    <string name="scanning_in_progress">Сканирование...</string>
+    <string name="scanning_in_progress">Сканирование…</string>
     <string name="current_folder">Папка: %s</string>
     <string name="files_processed">Файлов обработано: %d/%d</string>
     <string name="stop_scanning">Остановить</string>

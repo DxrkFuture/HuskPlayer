@@ -12,14 +12,17 @@ public:
     AudioOutput();
     ~AudioOutput();
 
+    // Получение USB дескриптора
+    libusb_device_handle* getUsbHandle() const { return usbHandle_; }
+
+    // Управление громкостью
+    bool setVolume(const std::string& device, int volumePercent);  // Изменено
+    int getVolume(const std::string& device);                      // Изменено
+
     bool open(const AudioOutputConfig& config);
     void close();
     ssize_t write(const uint8_t* data, size_t size);
     bool isOpen() const;
-
-    // Статические методы для управления громкостью
-    static bool setVolume(const std::string& device, int volumePercent);
-    static int getVolume(const std::string& device);
 
 private:
     // libusb
@@ -44,4 +47,17 @@ private:
 
     // Заглушки для методов, которые могут отсутствовать в Android
     libusb_device_handle* wrapSysDevice(intptr_t fd);
+
+    // Текущая громкость
+    int currentVolume_ = 50;
+
+    // Методы для работы с USB Audio Class
+    bool sendUsbControlTransfer(uint8_t requestType, uint8_t request,
+                                uint16_t value, uint16_t index,
+                                uint8_t* data, uint16_t length);
+    bool parseUsbAudioDescriptors();
+
+    // Приватные методы управления USB громкостью
+    bool setVolumeLibUsb(int volumePercent);
+    int getVolumeLibUsb();
 };

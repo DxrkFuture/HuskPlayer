@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ContentCopy
@@ -364,154 +365,84 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
             onBack = { goBack() }
         )
 
-        // Для экранов с Drawer используем PermanentNavigationDrawer для ландшафта
+        // Для всех экранов с Drawer используем ModalNavigationDrawer
         Screen.LIBRARY, Screen.PLAYER, Screen.SETTINGS -> {
-            if (isLandscape) {
-                // В ландшафтном режиме используем постоянный drawer
-                PermanentNavigationDrawer(
-                    drawerContent = {
-                        NavigationDrawerContent(
-                            currentScreen = currentScreen,
-                            onItemSelected = { screen ->
-                                if (currentScreen != screen) {
-                                    navigateTo(screen)
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    NavigationDrawerContent(
+                        currentScreen = currentScreen,
+                        onItemSelected = { screen ->
+                            if (currentScreen != screen) {
+                                navigateWithDrawer(screen)
+                            }
+                        },
+                        onClose = {
+                            scope.launch {
+                                drawerState.close()
+                            }
+                        },
+                        selectedAudioDeviceId = selectedAudioDeviceId,
+                        isDebugMode = isDebugMode,
+                        debugLogPath = debugLogPathDisplay,
+                        debugLogPathFull = debugLogPathFull,
+                        modifier = Modifier.width(drawerWidth)
+                    )
+                },
+                scrimColor = Color.Transparent, // Прозрачный фон вместо затемнения
+                gesturesEnabled = true,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                when (currentScreen) {
+                                    Screen.LIBRARY -> Text(stringResource(R.string.navigation_library))
+                                    Screen.PLAYER -> Text(stringResource(R.string.navigation_player))
+                                    Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings))
+                                    else -> Text("")
                                 }
                             },
-                            onClose = { /* В постоянном drawer нет кнопки закрытия */ },
-                            selectedAudioDeviceId = selectedAudioDeviceId,
-                            isDebugMode = isDebugMode,
-                            debugLogPath = debugLogPathDisplay,
-                            debugLogPathFull = debugLogPathFull,
-                            modifier = Modifier.width(drawerWidth)
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Scaffold(
-                        topBar = {
-                            // В ландшафтном режиме скрываем кнопку меню
-                            TopAppBar(
-                                title = {
-                                    when (currentScreen) {
-                                        Screen.LIBRARY -> Text(stringResource(R.string.navigation_library))
-                                        Screen.PLAYER -> Text(stringResource(R.string.navigation_player))
-                                        Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings))
-                                        else -> Text("")
-                                    }
-                                }
-                            )
-                        }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                        ) {
-                            DisplayContent(
-                                currentScreen = currentScreen,
-                                selectedAudioFile = selectedAudioFile,
-                                selectedAudioDeviceId = selectedAudioDeviceId,
-                                settings = settings,
-                                onTrackSelected = { audioFile ->
-                                    selectedAudioFile = audioFile
-                                    navigateTo(Screen.PLAYER)
-                                    updateSettings(
-                                        AppSettings(
-                                            deviceId = selectedAudioDeviceId ?: "",
-                                            musicFolder = settings?.musicFolder ?: "",
-                                            lastPlayedFile = audioFile.path
-                                        )
+                            navigationIcon = {
+                                IconButton(onClick = { toggleMenu() }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = stringResource(R.string.menu)
                                     )
-                                },
-                                onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
-                                onBack = { goBack() },
-                                onSettingsSaved = { newSettings ->
-                                    updateSettings(newSettings)
-                                },
-                                onLoadSettings = { scope.launch { loadSettings() } }
-                            )
-                        }
+                                }
+                            }
+                        )
                     }
-                }
-            } else {
-                // В портретном режиме используем модальный drawer с прозрачным фоном
-                ModalNavigationDrawer(
-                    drawerState = drawerState,
-                    drawerContent = {
-                        NavigationDrawerContent(
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        DisplayContent(
                             currentScreen = currentScreen,
-                            onItemSelected = { screen ->
-                                if (currentScreen != screen) {
-                                    navigateWithDrawer(screen)
-                                }
-                            },
-                            onClose = {
-                                scope.launch {
-                                    drawerState.close()
-                                }
-                            },
+                            selectedAudioFile = selectedAudioFile,
                             selectedAudioDeviceId = selectedAudioDeviceId,
-                            isDebugMode = isDebugMode,
-                            debugLogPath = debugLogPathDisplay,
-                            debugLogPathFull = debugLogPathFull,
-                            modifier = Modifier.width(drawerWidth)
-                        )
-                    },
-                    scrimColor = Color.Transparent, // Прозрачный фон вместо затемнения
-                    gesturesEnabled = true,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Scaffold(
-                        topBar = {
-                            TopAppBar(
-                                title = {
-                                    when (currentScreen) {
-                                        Screen.LIBRARY -> Text(stringResource(R.string.navigation_library))
-                                        Screen.PLAYER -> Text(stringResource(R.string.navigation_player))
-                                        Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings))
-                                        else -> Text("")
-                                    }
-                                },
-                                navigationIcon = {
-                                    IconButton(onClick = { toggleMenu() }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Menu,
-                                            contentDescription = stringResource(R.string.menu)
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                        ) {
-                            DisplayContent(
-                                currentScreen = currentScreen,
-                                selectedAudioFile = selectedAudioFile,
-                                selectedAudioDeviceId = selectedAudioDeviceId,
-                                settings = settings,
-                                onTrackSelected = { audioFile ->
-                                    selectedAudioFile = audioFile
-                                    navigateTo(Screen.PLAYER)
-                                    updateSettings(
-                                        AppSettings(
-                                            deviceId = selectedAudioDeviceId ?: "",
-                                            musicFolder = settings?.musicFolder ?: "",
-                                            lastPlayedFile = audioFile.path
-                                        )
+                            settings = settings,
+                            onTrackSelected = { audioFile ->
+                                selectedAudioFile = audioFile
+                                navigateTo(Screen.PLAYER)
+                                updateSettings(
+                                    AppSettings(
+                                        deviceId = selectedAudioDeviceId ?: "",
+                                        musicFolder = settings?.musicFolder ?: "",
+                                        lastPlayedFile = audioFile.path
                                     )
-                                },
-                                onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
-                                onBack = { goBack() },
-                                onSettingsSaved = { newSettings ->
-                                    updateSettings(newSettings)
-                                },
-                                onLoadSettings = { scope.launch { loadSettings() } }
-                            )
-                        }
+                                )
+                            },
+                            onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
+                            onBack = { goBack() },
+                            onSettingsSaved = { newSettings ->
+                                updateSettings(newSettings)
+                            },
+                            onLoadSettings = { scope.launch { loadSettings() } }
+                        )
                     }
                 }
             }
@@ -590,235 +521,237 @@ fun NavigationDrawerContent(
         tonalElevation = 16.dp,
         modifier = modifier.fillMaxHeight()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-        ) {
-            // Верхняя часть: заголовок и навигация
+        // Добавляем вертикальную прокрутку
+        androidx.compose.foundation.rememberScrollState().let { scrollState ->
             Column(
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
             ) {
-                // Заголовок приложения
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(top = 16.dp, bottom = 24.dp)
-                        .fillMaxWidth(),
-                    fontWeight = FontWeight.Bold
-                )
-
-                // Пункты навигации
-                NavigationDrawerItem(
-                    label = {
-                        Text(
-                            stringResource(R.string.navigation_library),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp
-                        )
-                    },
-                    selected = currentScreen == Screen.LIBRARY,
-                    onClick = {
-                        onItemSelected(Screen.LIBRARY)
-                        onClose()
-                    },
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.LibraryMusic,
-                            contentDescription = stringResource(R.string.navigation_library),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = {
-                        Text(
-                            stringResource(R.string.navigation_player),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp
-                        )
-                    },
-                    selected = currentScreen == Screen.PLAYER,
-                    onClick = {
-                        onItemSelected(Screen.PLAYER)
-                        onClose()
-                    },
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.PlayCircle,
-                            contentDescription = stringResource(R.string.navigation_player),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = {
-                        Text(
-                            stringResource(R.string.navigation_settings),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp
-                        )
-                    },
-                    selected = currentScreen == Screen.SETTINGS,
-                    onClick = {
-                        onItemSelected(Screen.SETTINGS)
-                        onClose()
-                    },
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = stringResource(R.string.navigation_settings),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                )
-            }
-
-            // Нижняя часть: информационный блок
-            Column(
-                modifier = Modifier.padding(top = 16.dp)
-            ) {
-                // Разделительная линия
-                Divider(
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                    thickness = 1.dp,
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-
-                // Информация об аудиоустройстве (всегда отображается)
-                Column(
-                    modifier = Modifier.padding(bottom = 16.dp)
-                ) {
+                // Верхняя часть: заголовок и навигация
+                Column {
+                    // Заголовок приложения
                     Text(
-                        text = if (selectedAudioDeviceId.isNullOrEmpty()) {
-                            stringResource(R.string.audio_device_not_selected)
-                        } else {
-                            stringResource(R.string.nav_audio_device, selectedAudioDeviceId)
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 16.dp, bottom = 24.dp)
+                            .fillMaxWidth(),
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    // Пункты навигации
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                stringResource(R.string.navigation_library),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 16.sp
+                            )
                         },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (selectedAudioDeviceId.isNullOrEmpty()) {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                        selected = currentScreen == Screen.LIBRARY,
+                        onClick = {
+                            onItemSelected(Screen.LIBRARY)
+                            onClose()
                         },
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedContainerColor = Color.Transparent,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Filled.LibraryMusic,
+                                contentDescription = stringResource(R.string.navigation_library),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    )
+
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                stringResource(R.string.navigation_player),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 16.sp
+                            )
+                        },
+                        selected = currentScreen == Screen.PLAYER,
+                        onClick = {
+                            onItemSelected(Screen.PLAYER)
+                            onClose()
+                        },
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedContainerColor = Color.Transparent,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Filled.PlayCircle,
+                                contentDescription = stringResource(R.string.navigation_player),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    )
+
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                stringResource(R.string.navigation_settings),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 16.sp
+                            )
+                        },
+                        selected = currentScreen == Screen.SETTINGS,
+                        onClick = {
+                            onItemSelected(Screen.SETTINGS)
+                            onClose()
+                        },
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedContainerColor = Color.Transparent,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = stringResource(R.string.navigation_settings),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     )
                 }
 
-                // Информация об отладке (только если включена)
-                if (isDebugMode) {
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Нижняя часть: информационный блок
+                Column {
+                    // Разделительная линия
+                    Divider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    )
+
+                    // Информация об аудиоустройстве (всегда отображается)
                     Column(
                         modifier = Modifier.padding(bottom = 16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(bottom = 8.dp)
+                        Text(
+                            text = if (selectedAudioDeviceId.isNullOrEmpty()) {
+                                stringResource(R.string.audio_device_not_selected)
+                            } else {
+                                stringResource(R.string.nav_audio_device, selectedAudioDeviceId)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selectedAudioDeviceId.isNullOrEmpty()) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Информация об отладке (только если включена)
+                    if (isDebugMode) {
+                        Column(
+                            modifier = Modifier.padding(bottom = 16.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.BugReport,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.debug_mode_on),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.BugReport,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.debug_mode_on),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
 
-                        // Абзац с путем к логам и кнопкой копирования
-                        if (!debugLogPath.isNullOrEmpty()) {
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 24.dp, bottom = 4.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.debug_mode_description, debugLogPath),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            // Абзац с путем к логам и кнопкой копирования
+                            if (!debugLogPath.isNullOrEmpty()) {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 24.dp, bottom = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.debug_mode_description, debugLogPath),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
 
-                                    // Кнопка копирования (копирует полный путь)
-                                    if (!debugLogPathFull.isNullOrEmpty()) {
-                                        IconButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    copyToClipboard(context, debugLogPathFull,
-                                                        copy_success_mess
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.ContentCopy,
-                                                contentDescription = stringResource(R.string.copy_to_clipboard),
-                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        // Кнопка копирования (копирует полный путь)
+                                        if (!debugLogPathFull.isNullOrEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        copyToClipboard(context, debugLogPathFull,
+                                                            copy_success_mess
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.size(24.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContentCopy,
+                                                    contentDescription = stringResource(R.string.copy_to_clipboard),
+                                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+
+                    // Версия приложения
+                    Text(
+                        text = stringResource(R.string.app_version, appVersion),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    // Информация о разработчике
+                    Text(
+                        text = stringResource(R.string.about_developer),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    )
                 }
-
-                // Версия приложения
-                Text(
-                    text = stringResource(R.string.app_version, appVersion),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-
-                // Информация о разработчике
-                Text(
-                    text = stringResource(R.string.about_developer),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
             }
         }
     }

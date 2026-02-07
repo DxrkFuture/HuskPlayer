@@ -194,25 +194,31 @@ Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeSetVolume(
 
     const char* device = env->GetStringUTFChars(jDevice, nullptr);
 
-    // Для USB устройств используем control transfers
-    std::string deviceStr(device);
-    if (deviceStr.find("usb_") == 0 && g_output && g_output->isOpen()) {
-        // TODO: Реализовать USB control transfer для установки громкости
-        LOGD("USB volume control not implemented yet");
-        env->ReleaseStringUTFChars(jDevice, device);
-        return JNI_FALSE;
+    LOGD("nativeSetVolume: device=%s, volume=%d%%", device, volumePercent);
+
+    bool result = false;
+
+    if (g_output && g_output->isOpen()) {
+        // Используем общий метод setVolume
+        result = g_output->setVolume(std::string(device), volumePercent);
     }
 
-    // Для ALSA используем amixer
-    char command[256];
-    snprintf(command, sizeof(command), "amixer set 'Master' %d%%", volumePercent);
-
-    int result = system(command);
+    // Также проверяем USB устройства
+    std::string deviceStr(device);
+    if (deviceStr.find("usb_") == 0) {
+        // Для USB устройств, которые уже открыты
+        for (const auto& [handle, output] : usbOutputs) {
+            if (output && output->isOpen()) {
+                result = output->setVolume(std::string(device), volumePercent);
+                break;
+            }
+        }
+    }
 
     env->ReleaseStringUTFChars(jDevice, device);
-
-    return (result == 0) ? JNI_TRUE : JNI_FALSE;
+    return result ? JNI_TRUE : JNI_FALSE;
 }
+
 
 // USB функции
 extern "C" JNIEXPORT jlong JNICALL
@@ -521,4 +527,208 @@ Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeHasCoverArt(
     env->ReleaseStringUTFChars(jFilePath, filepath);
 
     return coverData.empty() ? JNI_FALSE : JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeSetUsbVolume(
+        JNIEnv* env, jobject thiz,
+        jlong handle, jstring jControlName, jstring jChannel, jint volumePercent) {
+
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) {
+        LOGE("Invalid USB handle: %ld", handle);
+        return JNI_FALSE;
+    }
+
+    const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
+    const char* channel = env->GetStringUTFChars(jChannel, nullptr);
+
+    LOGD("Setting USB volume: control=%s, channel=%s, volume=%d%%",
+         controlName, channel, volumePercent);
+
+    // Преобразуем проценты в 16-битное значение (0-65535)
+    uint16_t volumeValue = (volumePercent * 65535) / 100;
+
+    // Определяем параметры control transfer на основе имени контрола и канала
+    uint8_t requestType = 0x21; // Host to device, interface
+    uint8_t request = 0x01;     // SET_CUR
+    uint16_t value = 0x0200;    // CS_AUDIO_VOLUME (по умолчанию)
+    uint16_t index = 0x0100;    // Interface 1, Terminal 0 (по умолчанию)
+
+    // Настройка параметров в зависимости от контрола
+    if (strcmp(controlName, "Master") == 0) {
+        if (strcmp(channel, "Left") == 0) {
+            value = 0x0202; // Left channel
+        } else if (strcmp(channel, "Right") == 0) {
+            value = 0x0203; // Right channel
+        } else {
+            value = 0x0201; // Master channel
+        }
+    } else if (strcmp(controlName, "Headphone") == 0) {
+        index = 0x0200; // Interface 2
+        if (strcmp(channel, "Left") == 0) {
+            value = 0x0202;
+        } else if (strcmp(channel, "Right") == 0) {
+            value = 0x0203;
+        } else {
+            value = 0x0201;
+        }
+    } else if (strcmp(controlName, "Speaker") == 0) {
+        index = 0x0300; // Interface 3
+        value = 0x0201; // Master channel
+    }
+
+    // Подготавливаем данные (little-endian)
+    uint8_t data[2];
+    data[0] = volumeValue & 0xFF;        // LSB
+    data[1] = (volumeValue >> 8) & 0xFF; // MSB
+
+    // Отправляем control transfer
+    int ret = libusb_control_transfer(
+            it->second->getUsbHandle(),
+            requestType,
+            request,
+            value,
+            index,
+            data,
+            sizeof(data),
+            1000 // timeout ms
+    );
+
+    env->ReleaseStringUTFChars(jControlName, controlName);
+    env->ReleaseStringUTFChars(jChannel, channel);
+
+    if (ret == sizeof(data)) {
+        LOGD("USB volume set successfully");
+        return JNI_TRUE;
+    } else {
+        LOGE("Failed to set USB volume: ret=%d", ret);
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeGetUsbVolume(
+        JNIEnv* env, jobject thiz,
+        jlong handle, jstring jControlName, jstring jChannel) {
+
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) {
+        LOGE("Invalid USB handle: %ld", handle);
+        return 0;
+    }
+
+    const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
+    const char* channel = env->GetStringUTFChars(jChannel, nullptr);
+
+    // Определяем параметры для GET_CUR запроса
+    uint8_t requestType = 0xA1; // Device to host, interface
+    uint8_t request = 0x81;     // GET_CUR
+    uint16_t value = 0x0200;    // CS_AUDIO_VOLUME
+    uint16_t index = 0x0100;    // Interface 1, Terminal 0
+
+    // Аналогично настраиваем параметры как в nativeSetUsbVolume
+    if (strcmp(controlName, "Master") == 0) {
+        if (strcmp(channel, "Left") == 0) {
+            value = 0x0202;
+        } else if (strcmp(channel, "Right") == 0) {
+            value = 0x0203;
+        } else {
+            value = 0x0201;
+        }
+    } else if (strcmp(controlName, "Headphone") == 0) {
+        index = 0x0200;
+        if (strcmp(channel, "Left") == 0) {
+            value = 0x0202;
+        } else if (strcmp(channel, "Right") == 0) {
+            value = 0x0203;
+        } else {
+            value = 0x0201;
+        }
+    } else if (strcmp(controlName, "Speaker") == 0) {
+        index = 0x0300;
+        value = 0x0201;
+    }
+
+    uint8_t data[2];
+    int ret = libusb_control_transfer(
+            it->second->getUsbHandle(),
+            requestType,
+            request,
+            value,
+            index,
+            data,
+            sizeof(data),
+            1000
+    );
+
+    env->ReleaseStringUTFChars(jControlName, controlName);
+    env->ReleaseStringUTFChars(jChannel, channel);
+
+    if (ret == sizeof(data)) {
+        // Преобразуем 16-битное значение в проценты
+        uint16_t volumeValue = data[0] | (data[1] << 8);
+        int volumePercent = (volumeValue * 100) / 65535;
+        LOGD("Got USB volume: %d%%", volumePercent);
+        return volumePercent;
+    } else {
+        LOGE("Failed to get USB volume: ret=%d", ret);
+        return 50; // Возвращаем значение по умолчанию
+    }
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeGetUsbVolumeChannels(
+        JNIEnv* env, jobject thiz, jlong handle) {
+
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) {
+        LOGE("Invalid USB handle: %ld", handle);
+        return nullptr;
+    }
+
+    // Создаем Java HashMap для результата
+    jclass hashMapClass = env->FindClass("java/util/HashMap");
+    jmethodID hashMapInit = env->GetMethodID(hashMapClass, "<init>", "()V");
+    jmethodID hashMapPut = env->GetMethodID(hashMapClass, "put",
+                                            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+
+    jobject result = env->NewObject(hashMapClass, hashMapInit);
+
+    // Получаем список контролов через USB descriptors
+    // Это упрощенная версия - в реальности нужно парсить USB Audio Class descriptors
+
+    // Master control
+    jclass innerMapClass = env->FindClass("java/util/HashMap");
+    jmethodID innerMapInit = env->GetMethodID(innerMapClass, "<init>", "()V");
+    jobject masterChannels = env->NewObject(innerMapClass, innerMapInit);
+
+    // Добавляем каналы Master
+    jstring leftKey = env->NewStringUTF("Left");
+    jstring rightKey = env->NewStringUTF("Right");
+
+    // Получаем текущие значения громкости
+    int leftVolume = Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeGetUsbVolume(
+            env, thiz, handle, env->NewStringUTF("Master"), leftKey);
+    int rightVolume = Java_com_dxrkfuture_alsaplayer_Utils_NativeAudioPlayer_nativeGetUsbVolume(
+            env, thiz, handle, env->NewStringUTF("Master"), rightKey);
+
+    env->CallObjectMethod(masterChannels, hashMapPut, leftKey,
+                          env->NewObject(env->FindClass("java/lang/Integer"),
+                                         env->GetMethodID(env->FindClass("java/lang/Integer"), "<init>", "(I)V"),
+                                         leftVolume));
+
+    env->CallObjectMethod(masterChannels, hashMapPut, rightKey,
+                          env->NewObject(env->FindClass("java/lang/Integer"),
+                                         env->GetMethodID(env->FindClass("java/lang/Integer"), "<init>", "(I)V"),
+                                         rightVolume));
+
+    // Добавляем Master control в результат
+    env->CallObjectMethod(result, hashMapPut,
+                          env->NewStringUTF("Master"), masterChannels);
+
+    // Можно добавить дополнительные контролы (Headphone, Speaker и т.д.)
+    // в зависимости от возможностей устройства
+
+    return result;
 }

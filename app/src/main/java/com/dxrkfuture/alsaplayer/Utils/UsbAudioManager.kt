@@ -7,10 +7,33 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class UsbAudioManager {
     companion object {
         private const val ACTION_USB_PERMISSION = "com.dxrkfuture.alsaplayer.USB_PERMISSION"
+
+        private val usbHandles = mutableMapOf<String, Long>()
+        private val mutex = Mutex()
+
+        suspend fun storeUsbHandle(deviceId: String, handle: Long) {
+            mutex.withLock {
+                usbHandles[deviceId] = handle
+            }
+        }
+
+        suspend fun getUsbHandleForDevice(deviceId: String): Long {
+            return mutex.withLock {
+                usbHandles[deviceId] ?: 0L
+            }
+        }
+
+        suspend fun removeUsbHandle(deviceId: String) {
+            mutex.withLock {
+                usbHandles.remove(deviceId)
+            }
+        }
 
         fun openDevice(usbDevice: UsbDevice): UsbDeviceConnection? {
             val context = AppContext.context ?: return null

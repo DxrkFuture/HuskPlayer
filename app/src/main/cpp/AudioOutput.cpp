@@ -267,12 +267,111 @@ bool AudioOutput::isOpen() const {
     return isOpen_;
 }
 
+// Реализация USB управления громкостью
+bool AudioOutput::setVolumeLibUsb(int volumePercent) {
+    if (!usbHandle_ || !isOpen_) {
+        LOGE("USB device not open");
+        return false;
+    }
+
+    // Для USB Audio Class 1.0/2.0
+    // SET_CUR (0x01) request для Volume Control
+    uint8_t requestType = 0x21; // Host to device, interface
+    uint8_t request = 0x01;     // SET_CUR
+
+    // Master Channel (0x0200) или другие каналы
+    uint16_t value = 0x0200;    // Master Channel
+    uint16_t index = 0x0100;    // Interface 1, Terminal 0
+
+    // Преобразуем проценты в 16-битное значение (0-65535)
+    uint16_t volumeValue = (volumePercent * 65535) / 100;
+
+    // Little-endian данные
+    uint8_t data[2];
+    data[0] = volumeValue & 0xFF;        // LSB
+    data[1] = (volumeValue >> 8) & 0xFF; // MSB
+
+    int ret = libusb_control_transfer(
+            usbHandle_,
+            requestType,
+            request,
+            value,
+            index,
+            data,
+            sizeof(data),
+            1000 // timeout ms
+    );
+
+    if (ret == sizeof(data)) {
+        currentVolume_ = volumePercent;
+        LOGD("USB volume set to %d%% (0x%04X)", volumePercent, volumeValue);
+        return true;
+    } else {
+        LOGE("Failed to set USB volume: %d", ret);
+        return false;
+    }
+}
+
+int AudioOutput::getVolumeLibUsb() {
+    if (!usbHandle_ || !isOpen_) {
+        return 0;
+    }
+
+    uint8_t requestType = 0xA1; // Device to host, interface
+    uint8_t request = 0x81;     // GET_CUR
+    uint16_t value = 0x0200;    // Master Channel
+    uint16_t index = 0x0100;    // Interface 1, Terminal 0
+
+    uint8_t data[2];
+    int ret = libusb_control_transfer(
+            usbHandle_,
+            requestType,
+            request,
+            value,
+            index,
+            data,
+            sizeof(data),
+            1000
+    );
+
+    if (ret == sizeof(data)) {
+        uint16_t volumeValue = data[0] | (data[1] << 8);
+        currentVolume_ = (volumeValue * 100) / 65535;
+        LOGD("Got USB volume: %d%% (0x%04X)", currentVolume_, volumeValue);
+        return currentVolume_;
+    } else {
+        LOGE("Failed to get USB volume: %d", ret);
+        return 50; // Значение по умолчанию
+    }
+}
+
+// Обновленная реализация публичных методов
 bool AudioOutput::setVolume(const std::string& device, int volumePercent) {
-    // TODO: Реализуйте установку громкости через USB control transfer
-    return true;
+    LOGD("AudioOutput::setVolume device=%s, volume=%d%%", device.c_str(), volumePercent);
+
+    switch (currentMode_) {
+        case OutputMode::MODE_LIBUSB:
+            return setVolumeLibUsb(volumePercent);
+        case OutputMode::MODE_TINYALSA:
+            // TODO: Реализовать для TinyALSA
+            LOGE("TinyALSA volume control not implemented");
+            return false;
+        default:
+            LOGE("Unsupported output mode for volume control");
+            return false;
+    }
 }
 
 int AudioOutput::getVolume(const std::string& device) {
-    // TODO: Реализуйте получение громкости через USB control transfer
-    return 50;
+    LOGD("AudioOutput::getVolume device=%s", device.c_str());
+
+    switch (currentMode_) {
+        case OutputMode::MODE_LIBUSB:
+            return getVolumeLibUsb();
+        case OutputMode::MODE_TINYALSA:
+            // TODO: Реализовать для TinyALSA
+            return 50;
+        default:
+            return 50;
+    }
 }
