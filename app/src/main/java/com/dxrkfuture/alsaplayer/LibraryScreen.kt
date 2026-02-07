@@ -2,39 +2,72 @@ package com.dxrkfuture.alsaplayer
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AudioFile
+import com.dxrkfuture.alsaplayer.Utils.CoverFileManager
+import com.dxrkfuture.alsaplayer.Utils.ImageUtils
+import com.dxrkfuture.alsaplayer.Utils.NativeAudioPlayer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.sp
 
 enum class LibraryTab {
     ALL_TRACKS, ARTISTS, ALBUMS
 }
+
+// Кэш для обложек
+val coverCache = mutableMapOf<String, android.graphics.Bitmap?>()
+
+// Кэш для метаданных треков
+val trackMetadataCache = mutableMapOf<String, com.dxrkfuture.alsaplayer.Utils.AudioMetadataEntity?>()
+
+// Состояние для поиска с дебаунсом
+private val searchFlow = MutableStateFlow("")
+
+data class TrackWithCover(
+    val audioFile: AudioFile,
+    val coverBitmap: android.graphics.Bitmap?
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,6 +83,7 @@ fun LibraryContent(
     var sortOption by remember { mutableStateOf("NAME") }
     var activeSearch by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(LibraryTab.ALL_TRACKS) }
+    var selectedTabIndex by remember { mutableIntStateOf(0) }
 
     // Строки ресурсов для библиотеки
     val allTracksText = stringResource(R.string.library_all_tracks)
@@ -63,7 +97,13 @@ fun LibraryContent(
     val artistText = stringResource(R.string.library_artist)
     val albumText = stringResource(R.string.library_album)
 
-    val (artists, albums, tracks, isLoading, errorMessage) = rememberLibraryDataLoader(
+    // Дебаунс для поиска
+    LaunchedEffect(searchQuery) {
+        searchFlow.value = searchQuery
+    }
+
+    // Используем оптимизированный загрузчик данных
+    val (artistsWithCount, albumsWithCount, tracksWithCovers, isLoading, errorMessage) = rememberLibraryDataLoader(
         viewMode = viewMode,
         selectedArtist = selectedArtist,
         selectedAlbum = selectedAlbum,
@@ -77,7 +117,7 @@ fun LibraryContent(
             activeSearch -> {
                 activeSearch = false
                 searchQuery = ""
-                viewMode = "All" // Важно: возвращаемся в основной режим
+                viewMode = "All"
             }
             viewMode != "All" -> {
                 viewMode = "All"
@@ -94,18 +134,26 @@ fun LibraryContent(
     }
 
     Box(
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    )
+                )
+            )
     ) {
         Column(
             modifier = Modifier.fillMaxSize()
         ) {
-            // Панель поиска и сортировки (если нужна)
+            // Панель поиска и сортировки
             if (activeSearch) {
                 SearchBar(
                     searchQuery = searchQuery,
                     onSearchQueryChanged = {
                         searchQuery = it
-                        // Когда вводим текст в поиск, автоматически переключаемся в режим поиска
                         if (it.isNotEmpty()) {
                             viewMode = "Search"
                         } else {
@@ -122,31 +170,68 @@ fun LibraryContent(
 
             // Показываем переключатель вкладок только в основном режиме
             if (viewMode == "All" && !activeSearch) {
-                SingleChoiceSegmentedButtonRow(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(top = 8.dp)
                 ) {
-                    SegmentedButton(
-                        selected = selectedTab == LibraryTab.ALL_TRACKS,
-                        onClick = { selectedTab = LibraryTab.ALL_TRACKS },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
+
+                    // Переключатель вкладок с индикатором
+                    TabRow(
+                        selectedTabIndex = selectedTabIndex,
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        indicator = { tabPositions ->
+                            TabRowDefaults.Indicator(
+                                modifier = Modifier
+                                    .tabIndicatorOffset(tabPositions[selectedTabIndex])
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     ) {
-                        Text(allTracksText)
-                    }
-                    SegmentedButton(
-                        selected = selectedTab == LibraryTab.ARTISTS,
-                        onClick = { selectedTab = LibraryTab.ARTISTS },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
-                    ) {
-                        Text(artistsText)
-                    }
-                    SegmentedButton(
-                        selected = selectedTab == LibraryTab.ALBUMS,
-                        onClick = { selectedTab = LibraryTab.ALBUMS },
-                        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
-                    ) {
-                        Text(albumsText)
+                        listOf(allTracksText, artistsText, albumsText).forEachIndexed { index, title ->
+                            val isSelected = selectedTabIndex == index
+                            val tabColor by animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                animationSpec = tween(durationMillis = 200)
+                            )
+
+                            Tab(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedTabIndex = index
+                                    selectedTab = when (index) {
+                                        0 -> LibraryTab.ALL_TRACKS
+                                        1 -> LibraryTab.ARTISTS
+                                        2 -> LibraryTab.ALBUMS
+                                        else -> LibraryTab.ALL_TRACKS
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = when (index) {
+                                            0 -> Icons.Default.MusicNote
+                                            1 -> Icons.Default.Person
+                                            2 -> Icons.Default.Album
+                                            else -> Icons.Default.MusicNote
+                                        },
+                                        contentDescription = title,
+                                        tint = tabColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = title,
+                                        color = tabColor,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -155,44 +240,97 @@ fun LibraryContent(
             when {
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 3.dp
+                            )
+                            Text(
+                                text = stringResource(R.string.library_loading),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        }
                     }
                 }
                 errorMessage != null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = errorMessage,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(16.dp)
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Error,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = errorMessage,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
                 else -> {
                     when (viewMode) {
                         "AuthorDetail" -> TracksList(
-                            tracks = tracks,
+                            tracksWithCovers = tracksWithCovers,
                             title = selectedArtist ?: artistText,
                             onTrackSelected = onTrackSelected
                         )
                         "AlbumDetail" -> TracksList(
-                            tracks = tracks,
+                            tracksWithCovers = tracksWithCovers,
                             title = selectedAlbum ?: albumText,
                             onTrackSelected = onTrackSelected
                         )
                         "Search" -> {
-                            // Показываем результаты поиска
                             if (searchQuery.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(enterQueryText)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(64.dp)
+                                        )
+                                        Text(
+                                            text = enterQueryText,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                        )
+                                    }
                                 }
-                            } else if (tracks.isEmpty()) {
+                            } else if (tracksWithCovers.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(noResultsText.format(searchQuery))
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SearchOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(64.dp)
+                                        )
+                                        Text(
+                                            text = noResultsText.format(searchQuery),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 24.dp)
+                                        )
+                                    }
                                 }
                             } else {
                                 TracksList(
-                                    tracks = tracks,
-                                    title = searchResultsText.format(tracks.size),
+                                    tracksWithCovers = tracksWithCovers,
+                                    title = searchResultsText.format(tracksWithCovers.size),
                                     onTrackSelected = onTrackSelected
                                 )
                             }
@@ -200,19 +338,19 @@ fun LibraryContent(
                         else -> { // "All"
                             when (selectedTab) {
                                 LibraryTab.ALL_TRACKS -> TracksList(
-                                    tracks = tracks,
-                                    title = allTracksCountText.format(tracks.size),
+                                    tracksWithCovers = tracksWithCovers,
+                                    title = allTracksCountText.format(tracksWithCovers.size),
                                     onTrackSelected = onTrackSelected
                                 )
                                 LibraryTab.ARTISTS -> ArtistsList(
-                                    artists = artists,
+                                    artists = artistsWithCount,
                                     onArtistSelected = { artist ->
                                         selectedArtist = artist
                                         viewMode = "AuthorDetail"
                                     }
                                 )
                                 LibraryTab.ALBUMS -> AlbumsList(
-                                    albums = albums,
+                                    albums = albumsWithCount,
                                     onAlbumSelected = { album ->
                                         selectedAlbum = album
                                         viewMode = "AlbumDetail"
@@ -225,22 +363,30 @@ fun LibraryContent(
             }
         }
 
-        // Кнопка поиска в правом нижнем углу
+        // Кнопка поиска
         if (!activeSearch) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 16.dp, end = 16.dp),
+                    .padding(bottom = 24.dp, end = 24.dp),
                 contentAlignment = Alignment.BottomEnd
             ) {
                 FloatingActionButton(
                     onClick = {
                         activeSearch = true
-                        // При активации поиска устанавливаем пустой запрос
                         searchQuery = ""
-                    }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .shadow(8.dp, CircleShape)
                 ) {
-                    Icon(Icons.Default.Search, searchText)
+                    Icon(
+                        Icons.Default.Search,
+                        searchText,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
         }
@@ -258,64 +404,147 @@ fun SearchBar(
     val clearText = stringResource(R.string.library_clear)
     val closeSearchText = stringResource(R.string.library_close_search)
 
-    Row(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        elevation = CardDefaults.cardElevation(4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        shape = RoundedCornerShape(16.dp)
     ) {
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChanged,
-            modifier = Modifier.weight(1f),
-            placeholder = { Text(searchHint) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = { /* Можно добавить обработку нажатия Enter */ }
-            ),
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChanged("") }) {
-                        Icon(Icons.Default.Close, clearText)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChanged,
+                modifier = Modifier.weight(0.5f),
+                placeholder = {
+                    Text(
+                        text = searchHint,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { /* Можно добавить обработку нажатия Enter */ }
+                ),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent
+                ),
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChanged("") },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                clearText,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                        }
                     }
                 }
-            }
-        )
+            )
 
-        IconButton(onClick = onClose) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, closeSearchText)
+            Spacer(modifier = Modifier.width(12.dp))
+
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    closeSearchText,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }
 
 @Composable
 fun TracksList(
-    tracks: List<AudioFile>,
+    tracksWithCovers: List<TrackWithCover>,
     title: String,
     onTrackSelected: (AudioFile) -> Unit
 ) {
     // Строки ресурсов для списка треков
     val noTracksText = stringResource(R.string.library_no_tracks)
 
-    if (tracks.isEmpty()) {
+    if (tracksWithCovers.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(noTracksText)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MusicOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    modifier = Modifier.size(64.dp)
+                )
+                Text(
+                    text = noTracksText,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
+            }
         }
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
         ) {
             item {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Text(
+                        text = "${tracksWithCovers.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-            items(tracks) { track ->
-                TrackCard(track, onTrackSelected)
+            items(
+                items = tracksWithCovers,
+                key = { it.audioFile.path } // Стабильный ключ для оптимизации
+            ) { trackWithCover ->
+                TrackCard(trackWithCover, onTrackSelected)
             }
         }
     }
@@ -323,7 +552,7 @@ fun TracksList(
 
 @Composable
 fun ArtistsList(
-    artists: List<String>,
+    artists: List<ArtistWithTrackCount>,
     onArtistSelected: (String) -> Unit
 ) {
     // Строки ресурсов для списка исполнителей
@@ -332,18 +561,35 @@ fun ArtistsList(
 
     if (artists.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(noArtistsText)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PersonOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    modifier = Modifier.size(64.dp)
+                )
+                Text(
+                    text = noArtistsText,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
+            }
         }
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 16.dp, horizontal = 16.dp)
         ) {
             item {
                 Text(
                     text = artistsCountText.format(artists.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
             items(artists) { artist ->
@@ -355,7 +601,7 @@ fun ArtistsList(
 
 @Composable
 fun AlbumsList(
-    albums: List<String>,
+    albums: List<AlbumWithTrackCount>,
     onAlbumSelected: (String) -> Unit
 ) {
     // Строки ресурсов для списка альбомов
@@ -364,22 +610,49 @@ fun AlbumsList(
 
     if (albums.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(noAlbumsText)
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            item {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Album,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    modifier = Modifier.size(64.dp)
+                )
                 Text(
-                    text = albumsCountText.format(albums.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    text = noAlbumsText,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 )
             }
-            items(albums) { album ->
-                AlbumCard(album, onAlbumSelected)
+        }
+    } else {
+        val configuration = LocalConfiguration.current
+        val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val columns = if (isLandscape) 3 else 2
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+        ) {
+            Text(
+                text = albumsCountText.format(albums.size),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(albums) { album ->
+                    AlbumCard(album, onAlbumSelected)
+                }
             }
         }
     }
@@ -387,47 +660,172 @@ fun AlbumsList(
 
 @Composable
 fun ArtistCard(
-    artist: String,
+    artist: ArtistWithTrackCount,
     onArtistSelected: (String) -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clickable { onArtistSelected(artist) },
+            .clickable { onArtistSelected(artist.name) },
+        shape = RoundedCornerShape(12.dp),
+        elevation = CardDefaults.cardElevation(2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
-        Text(
-            text = artist,
-            modifier = Modifier.padding(16.dp),
-            fontWeight = FontWeight.Medium
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.secondary
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = artist.name.take(1).uppercase(),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = artist.name,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = stringResource(R.string.library_artist_tracks, artist.trackCount),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
 @Composable
 fun AlbumCard(
-    album: String,
+    album: AlbumWithTrackCount,
     onAlbumSelected: (String) -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clickable { onAlbumSelected(album) },
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
+            .height(200.dp)
+            .clickable { onAlbumSelected(album.name) },
+        shape = RoundedCornerShape(12.dp),
+        elevation = CardDefaults.cardElevation(4.dp)
     ) {
-        Text(
-            text = album,
-            modifier = Modifier.padding(16.dp),
-            fontWeight = FontWeight.Medium
-        )
+        Box(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // Фон с градиентом
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                            )
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Иконка альбома
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            Color.White.copy(alpha = 0.2f),
+                            RoundedCornerShape(8.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Album,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+
+                // Название альбома
+                Column {
+                    Text(
+                        text = album.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = stringResource(R.string.library_album_tracks, album.trackCount),
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                }
+            }
+        }
     }
 }
+
+// Структуры данных для результатов запросов
+data class ArtistWithTrackCount(
+    val name: String,
+    val trackCount: Int
+)
+
+data class AlbumWithTrackCount(
+    val name: String,
+    val trackCount: Int
+)
+
+data class LibraryDataState(
+    val artists: List<ArtistWithTrackCount>,
+    val albums: List<AlbumWithTrackCount>,
+    val tracks: List<TrackWithCover>,
+    val isLoading: Boolean,
+    val errorMessage: String?
+)
 
 @Composable
 private fun rememberLibraryDataLoader(
@@ -441,116 +839,93 @@ private fun rememberLibraryDataLoader(
     val scope = rememberCoroutineScope()
     val db = remember { AppDatabase.getDatabase(context) }
 
-    var artists by remember { mutableStateOf(emptyList<String>()) }
-    var albums by remember { mutableStateOf(emptyList<String>()) }
-    var tracks by remember { mutableStateOf(emptyList<AudioFile>()) }
+    var artists by remember { mutableStateOf(emptyList<ArtistWithTrackCount>()) }
+    var albums by remember { mutableStateOf(emptyList<AlbumWithTrackCount>()) }
+    var tracksWithCovers by remember { mutableStateOf(emptyList<TrackWithCover>()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Загружаем строку ресурса вне LaunchedEffect
     val loadErrorTemplate = stringResource(R.string.library_load_error)
 
-    LaunchedEffect(viewMode, selectedArtist, selectedAlbum, searchQuery, sortOption) {
+    LaunchedEffect(viewMode, selectedArtist, selectedAlbum, sortOption) {
+        // Дебаунс для поиска
+        kotlinx.coroutines.delay(300)
+
         scope.launch {
             isLoading = true
+            errorMessage = null
             try {
                 when (viewMode) {
-                    "AuthorDetail" -> selectedArtist?.let { artist ->
-                        tracks = withContext(Dispatchers.IO) {
-                            db.audioMetadataDao().getByArtist(artist)
-                                .map { entity ->
-                                    AudioFile(
-                                        name = entity.title ?: File(entity.path).nameWithoutExtension,
-                                        path = entity.path,
-                                        extension = File(entity.path).extension,
-                                        lastModified = entity.lastModified,
-                                        metadata = buildMap {
-                                            entity.artist?.let { put("artist", it) }
-                                            entity.album?.let { put("album", it) }
-                                            entity.sampleRate?.let { put("sampleRate", it.toString()) }
-                                            entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
-                                        }
-                                    )
-                                }
-                                .sortTracks(sortOption)
-                        }
-                    } ?: run { tracks = emptyList() }
+                    "AuthorDetail", "AlbumDetail", "Search" -> {
+                        // Загружаем треки без обложек
+                        val tracks = loadTracks(db, viewMode, selectedArtist, selectedAlbum, searchQuery, sortOption)
 
-                    "AlbumDetail" -> selectedAlbum?.let { album ->
-                        tracks = withContext(Dispatchers.IO) {
-                            db.audioMetadataDao().getByAlbum(album)
-                                .map { entity ->
-                                    AudioFile(
-                                        name = entity.title ?: File(entity.path).nameWithoutExtension,
-                                        path = entity.path,
-                                        extension = File(entity.path).extension,
-                                        lastModified = entity.lastModified,
-                                        metadata = buildMap {
-                                            entity.artist?.let { put("artist", it) }
-                                            entity.album?.let { put("album", it) }
-                                            entity.sampleRate?.let { put("sampleRate", it.toString()) }
-                                            entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
-                                        }
-                                    )
-                                }
-                                .sortTracks(sortOption)
+                        // Кэшируем метаданные
+                        tracks.forEach { audioFile ->
+                            val metadata = db.audioMetadataDao().getMetadata(audioFile.path)
+                            metadata?.let { trackMetadataCache[audioFile.path] = it }
                         }
-                    } ?: run { tracks = emptyList() }
 
-                    "Search" -> {
-                        if (searchQuery.isNotBlank()) {
-                            tracks = withContext(Dispatchers.IO) {
-                                db.audioMetadataDao().search(searchQuery, sortOption)
-                                    .map { entity ->
-                                        AudioFile(
-                                            name = entity.title ?: File(entity.path).nameWithoutExtension,
-                                            path = entity.path,
-                                            extension = File(entity.path).extension,
-                                            lastModified = entity.lastModified,
-                                            metadata = buildMap {
-                                                entity.artist?.let { put("artist", it) }
-                                                entity.album?.let { put("album", it) }
-                                                entity.sampleRate?.let { put("sampleRate", it.toString()) }
-                                                entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
-                                            }
-                                        )
-                                    }
-                                    .sortTracks(sortOption)
+                        // Сначала показываем треки без обложек
+                        tracksWithCovers = tracks.map { TrackWithCover(it, null) }
+
+                        // Затем лениво загружаем обложки в фоне
+                        scope.launch(Dispatchers.IO) {
+                            val loadedCovers = loadCoversLazy(context, db, tracks)
+                            withContext(Dispatchers.Main) {
+                                tracksWithCovers = tracks.zip(loadedCovers) { track, cover ->
+                                    TrackWithCover(track, cover)
+                                }
                             }
-                        } else {
-                            tracks = emptyList()
                         }
                     }
-
                     else -> { // "All"
-                        artists = withContext(Dispatchers.IO) {
+                        // Параллельная загрузка артистов, альбомов и треков
+                        val artistsDeferred = scope.async(Dispatchers.IO) {
                             db.audioMetadataDao().getAllArtists()
-                        }
-                        albums = withContext(Dispatchers.IO) {
-                            db.audioMetadataDao().getAllAlbums()
-                        }
-                        tracks = withContext(Dispatchers.IO) {
-                            db.audioMetadataDao().getAllAudioFilesByName()
-                                .map { entity ->
-                                    AudioFile(
-                                        name = entity.title ?: File(entity.path).nameWithoutExtension,
-                                        path = entity.path,
-                                        extension = File(entity.path).extension,
-                                        lastModified = entity.lastModified,
-                                        metadata = buildMap {
-                                            entity.artist?.let { put("artist", it) }
-                                            entity.album?.let { put("album", it) }
-                                            entity.sampleRate?.let { put("sampleRate", it.toString()) }
-                                            entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
-                                        }
-                                    )
+                                .map { artistName ->
+                                    val trackCount = db.audioMetadataDao().getTrackCountByArtist(artistName)
+                                    ArtistWithTrackCount(artistName, trackCount)
                                 }
-                                .sortTracks(sortOption)
+                        }
+
+                        val albumsDeferred = scope.async(Dispatchers.IO) {
+                            db.audioMetadataDao().getAllAlbums()
+                                .map { albumName ->
+                                    val trackCount = db.audioMetadataDao().getTrackCountByAlbum(albumName)
+                                    AlbumWithTrackCount(albumName, trackCount)
+                                }
+                        }
+
+                        val tracksDeferred = scope.async(Dispatchers.IO) {
+                            loadTracks(db, "All", null, null, "", sortOption)
+                        }
+
+                        artists = artistsDeferred.await()
+                        albums = albumsDeferred.await()
+                        val tracks = tracksDeferred.await()
+
+                        // Кэшируем метаданные
+                        tracks.forEach { audioFile ->
+                            val metadata = db.audioMetadataDao().getMetadata(audioFile.path)
+                            metadata?.let { trackMetadataCache[audioFile.path] = it }
+                        }
+
+                        // Сначала показываем треки без обложек
+                        tracksWithCovers = tracks.map { TrackWithCover(it, null) }
+
+                        // Затем лениво загружаем обложки в фоне
+                        scope.launch(Dispatchers.IO) {
+                            val loadedCovers = loadCoversLazy(context, db, tracks)
+                            withContext(Dispatchers.Main) {
+                                tracksWithCovers = tracks.zip(loadedCovers) { track, cover ->
+                                    TrackWithCover(track, cover)
+                                }
+                            }
                         }
                     }
                 }
             } catch (e: Exception) {
-                // Используем ранее загруженный шаблон
                 errorMessage = loadErrorTemplate.format(e.message ?: "")
             } finally {
                 isLoading = false
@@ -558,8 +933,144 @@ private fun rememberLibraryDataLoader(
         }
     }
 
-    return LibraryDataState(artists, albums, tracks, isLoading, errorMessage)
+    return LibraryDataState(artists, albums, tracksWithCovers, isLoading, errorMessage)
 }
+
+// Оптимизированная загрузка треков
+private suspend fun loadTracks(
+    db: AppDatabase,
+    viewMode: String,
+    selectedArtist: String?,
+    selectedAlbum: String?,
+    searchQuery: String,
+    sortOption: String
+): List<AudioFile> = withContext(Dispatchers.IO) {
+    val dao = db.audioMetadataDao()
+
+    val entities = when (viewMode) {
+        "AuthorDetail" -> selectedArtist?.let { dao.getByArtist(it) } ?: emptyList()
+        "AlbumDetail" -> selectedAlbum?.let { dao.getByAlbum(it) } ?: emptyList()
+        "Search" -> if (searchQuery.isNotBlank()) dao.search(searchQuery, sortOption) else emptyList()
+        else -> dao.getAllAudioFilesByName()
+    }
+
+    return@withContext entities.map { entity ->
+        AudioFile(
+            name = entity.title ?: File(entity.path).nameWithoutExtension,
+            path = entity.path,
+            extension = File(entity.path).extension,
+            lastModified = entity.lastModified,
+            metadata = buildMap {
+                entity.artist?.let { put("artist", it) }
+                entity.album?.let { put("album", it) }
+                entity.genre?.let { put("genre", it) }
+                entity.composer?.let { put("composer", it) }
+                entity.year?.let { put("year", it.toString()) }
+                entity.sampleRate?.let { put("sampleRate", it.toString()) }
+                entity.channels?.let { put("channels", it.toString()) }
+                entity.bitsPerSample?.let { put("bitsPerSample", it.toString()) }
+                entity.format?.let { put("format", it) }
+                entity.duration?.let { put("duration", it.toString()) }
+                entity.bitRate?.let { put("bitRate", it.toString()) }
+            }
+        )
+    }.sortTracks(sortOption)
+}
+
+private suspend fun loadCoverFromFile(context: android.content.Context, coverPath: String?): android.graphics.Bitmap? =
+    withContext(Dispatchers.IO) {
+        if (coverPath.isNullOrEmpty()) return@withContext null
+
+        try {
+            val file = File(coverPath)
+            if (file.exists() && file.length() > 0) {
+                android.graphics.BitmapFactory.decodeFile(coverPath)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+// Обновим функцию loadCoversLazy:
+private suspend fun loadCoversLazy(
+    context: android.content.Context,
+    db: AppDatabase,
+    tracks: List<AudioFile>
+): List<android.graphics.Bitmap?> = withContext(Dispatchers.IO) {
+    val dao = db.audioMetadataDao()
+
+    return@withContext tracks.map { audioFile ->
+        // Проверяем кэш обложек
+        coverCache[audioFile.path]?.let { return@map it }
+
+        // Проверяем кэш метаданных
+        val metadata = trackMetadataCache[audioFile.path] ?: run {
+            val md = dao.getMetadata(audioFile.path)
+            md?.let { trackMetadataCache[audioFile.path] = it }
+            md
+        }
+
+        val coverBitmap = metadata?.coverPath?.let { coverPath ->
+            // Загружаем миниатюру для списка
+            ImageUtils.getCoverThumbnail(context, audioFile.path, coverPath)
+        } ?: run {
+            // Если нет coverPath, пытаемся получить обложку из аудиофайла
+            try {
+                val coverBytes = NativeAudioPlayer.nativeGetCoverArt(audioFile.path)
+                if (coverBytes != null && coverBytes.isNotEmpty()) {
+                    // Декодируем и масштабируем до миниатюры
+                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size)
+                    if (bitmap != null) {
+                        // Масштабируем до размера миниатюры
+                        scaleBitmapForThumbnail(bitmap)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        // Сохраняем в кэш
+        coverBitmap?.let { coverCache[audioFile.path] = it }
+        coverBitmap
+    }
+}
+
+// Вспомогательная функция для масштабирования до миниатюры
+private fun scaleBitmapForThumbnail(bitmap: android.graphics.Bitmap): android.graphics.Bitmap {
+    val targetSize = 100 // Размер миниатюры
+    return try {
+        val width = bitmap.width
+        val height = bitmap.height
+
+        if (width <= targetSize && height <= targetSize) {
+            return bitmap
+        }
+
+        val ratio = width.toFloat() / height.toFloat()
+        val newWidth: Int
+        val newHeight: Int
+
+        if (width > height) {
+            newWidth = targetSize
+            newHeight = (targetSize / ratio).toInt()
+        } else {
+            newHeight = targetSize
+            newWidth = (targetSize * ratio).toInt()
+        }
+
+        android.graphics.Bitmap.createScaledBitmap(bitmap, newWidth, newHeight, true)
+    } catch (e: Exception) {
+        bitmap
+    }
+}
+
 
 private fun List<AudioFile>.sortTracks(sortOption: String): List<AudioFile> {
     return when (sortOption) {
@@ -571,23 +1082,56 @@ private fun List<AudioFile>.sortTracks(sortOption: String): List<AudioFile> {
     }
 }
 
-data class LibraryDataState(
-    val artists: List<String>,
-    val albums: List<String>,
-    val tracks: List<AudioFile>,
-    val isLoading: Boolean,
-    val errorMessage: String?
-)
-
 @Composable
-fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
+fun TrackCard(trackWithCover: TrackWithCover, onTrackSelected: (AudioFile) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var coverBitmap by remember { mutableStateOf(trackWithCover.coverBitmap) }
+
+    // Обновим TrackCard - функцию загрузки обложки в LaunchedEffect:
+    LaunchedEffect(trackWithCover.audioFile.path) {
+        if (coverBitmap == null) {
+            coverBitmap = withContext(Dispatchers.IO) {
+                // Проверяем кэш
+                coverCache[trackWithCover.audioFile.path] ?: run {
+                    val db = AppDatabase.getDatabase(context)
+                    // Проверяем кэш метаданных
+                    val metadata = trackMetadataCache[trackWithCover.audioFile.path] ?: run {
+                        val md = db.audioMetadataDao().getMetadata(trackWithCover.audioFile.path)
+                        md?.let { trackMetadataCache[trackWithCover.audioFile.path] = it }
+                        md
+                    }
+
+                    val bitmap = metadata?.coverPath?.let { coverPath ->
+                        // Загружаем миниатюру
+                        ImageUtils.getCoverThumbnail(context, trackWithCover.audioFile.path, coverPath)
+                    } ?: run {
+                        // Пытаемся получить обложку из аудиофайла
+                        try {
+                            val coverBytes = NativeAudioPlayer.nativeGetCoverArt(trackWithCover.audioFile.path)
+                            if (coverBytes != null && coverBytes.isNotEmpty()) {
+                                // Декодируем и масштабируем
+                                val tempBitmap = android.graphics.BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size)
+                                tempBitmap?.let { scaleBitmapForThumbnail(it) }
+                            } else {
+                                null
+                            }
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+
+                    // Сохраняем в кэш
+                    bitmap?.let { coverCache[trackWithCover.audioFile.path] = it }
+                    bitmap
+                }
+            }
+        }
+    }
 
     // Строки ресурсов для карточки трека
     val unknownArtistText = stringResource(R.string.library_unknown_artist)
+    val unknownAlbumText = stringResource(R.string.library_unknown_album)
 
     Card(
         modifier = Modifier
@@ -595,70 +1139,179 @@ fun TrackCard(audio: AudioFile, onTrackSelected: (AudioFile) -> Unit) {
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clickable {
                 scope.launch(Dispatchers.IO) {
-                    AlsaUtils.savePlaybackState(audio.path, 0, false)
+                    AlsaUtils.savePlaybackState(trackWithCover.audioFile.path, 0, false)
                 }
-
-                // Обновляем состояние плеера
-                // Находим текущий список треков в зависимости от режима
-                // Для простоты будем использовать текущие данные из rememberLibraryDataLoader
-                // Нужно передать их в PlayerState
-
-                // В реальном приложении нужно передать текущий список треков
-                // Здесь используем упрощенный подход
-                onTrackSelected(audio)
+                onTrackSelected(trackWithCover.audioFile)
             },
+        shape = RoundedCornerShape(12.dp),
         elevation = CardDefaults.cardElevation(2.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            // Название трека - сверху
-            Text(
-                text = audio.name,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            // Информационная строка - снизу
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Обложка с плейсхолдером
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        brush = if (coverBitmap == null)
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.1f)
+                                )
+                            )
+                        else
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
+                        shape = RoundedCornerShape(8.dp)
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                // Исполнитель
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap!!.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    // Показываем плейсхолдер пока грузится
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // Информация о треке
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                // Название трека
                 Text(
-                    text = audio.metadata["artist"] ?: unknownArtistText,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    text = trackWithCover.audioFile.name,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
-                // Качество звука (если доступно)
-                val sampleRate = audio.metadata["sampleRate"]?.toIntOrNull()
-                val bitsPerSample = audio.metadata["bitsPerSample"]?.toIntOrNull()
-                val qualityText = if (sampleRate != null && bitsPerSample != null) {
-                    "${sampleRate / 1000}kHz/${bitsPerSample}bit"
-                } else null
-
-                if (qualityText != null) {
+                // Исполнитель и альбом
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Исполнитель
                     Text(
-                        text = qualityText,
+                        text = trackWithCover.audioFile.metadata["artist"] ?: unknownArtistText,
                         fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+
+                    // Качество звука
+                    val sampleRate = trackWithCover.audioFile.metadata["sampleRate"]?.toIntOrNull()
+                    val bitsPerSample = trackWithCover.audioFile.metadata["bitsPerSample"]?.toIntOrNull()
+                    val qualityText = if (sampleRate != null && bitsPerSample != null) {
+                        "${sampleRate / 1000}k/${bitsPerSample}b"
+                    } else null
+
+                    if (qualityText != null) {
+                        Badge(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = qualityText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Формат файла
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.1f),
+                        contentColor = MaterialTheme.colorScheme.secondary
+                    ) {
+                        Text(
+                            text = trackWithCover.audioFile.extension.uppercase(),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
-                // Формат файла
-                Text(
-                    text = audio.extension.uppercase(),
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
+                // Дополнительная информация
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Альбом
+                    trackWithCover.audioFile.metadata["album"]?.let { album ->
+                        if (album.isNotEmpty()) {
+                            Text(
+                                text = album,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = unknownAlbumText,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Длительность
+                    trackWithCover.audioFile.metadata["duration"]?.toLongOrNull()?.let { durationMs ->
+                        if (durationMs > 0) {
+                            Text(
+                                text = formatDuration(durationMs),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+// Функция для форматирования длительности
+private fun formatDuration(durationMs: Long): String {
+    val totalSeconds = durationMs / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return String.format("%02d:%02d", minutes, seconds)
 }

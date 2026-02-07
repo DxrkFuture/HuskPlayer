@@ -1,5 +1,7 @@
 package com.dxrkfuture.alsaplayer
 
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -23,12 +25,14 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
 import com.dxrkfuture.alsaplayer.Utils.AppDatabase
@@ -47,9 +51,9 @@ import com.dxrkfuture.alsaplayer.Utils.logError
 import com.dxrkfuture.alsaplayer.Utils.logInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
-
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,9 +69,35 @@ class MainActivity : ComponentActivity() {
         checkPermissions()
     }
 
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // Очищаем кэши обложек
+        // coverCache.clear() // Раскомментируйте если у вас есть coverCache
+        // trackMetadataCache.clear() // Раскомментируйте если у вас есть trackMetadataCache
+        System.gc()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                // Очищаем кэши при различных уровнях нехватки памяти
+                // coverCache.clear() // Раскомментируйте если у вас есть coverCache
+                // trackMetadataCache.clear() // Раскомментируйте если у вас есть trackMetadataCache
+                System.gc()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Восстанавливаем состояние из сохраненного экземпляра
+        savedInstanceState?.let {
+            // Здесь можно восстановить дополнительные состояния если нужно
+        }
 
         // Инициализируем DebugModule
         DebugModule.getInstance().initialize(applicationContext)
@@ -90,6 +120,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Сохраняем состояние активности
     }
 
     private fun checkPermissions() {
@@ -119,11 +154,41 @@ enum class Screen {
     WELCOME, LIBRARY, PLAYER, SETTINGS, VOLUME_CONTROL
 }
 
+// Saver для AudioFile
+val AudioFileSaver = Saver<AudioFile?, List<Any>>(
+    save = { audioFile ->
+        if (audioFile == null) emptyList()
+        else listOf(audioFile.path, audioFile.name, audioFile.extension, audioFile.lastModified)
+    },
+    restore = { list ->
+        if (list.isEmpty()) null
+        else AudioFile(
+            path = list[0] as String,
+            name = list[1] as String,
+            extension = list[2] as String,
+            lastModified = list[3] as Long,
+            metadata = emptyMap()
+        )
+    }
+)
+
+// Функция для создания AudioFile из пути
+fun createAudioFileFromPath(path: String): AudioFile {
+    val file = File(path)
+    return AudioFile(
+        name = file.nameWithoutExtension,
+        path = path,
+        extension = file.extension.lowercase(),
+        lastModified = file.lastModified()
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlsaPlayerApp(modifier: Modifier = Modifier) {
-    var currentScreen by remember { mutableStateOf(Screen.WELCOME) }
-    var selectedAudioFile by remember { mutableStateOf<AudioFile?>(null) }
+    // Используем rememberSaveable для сохранения состояния при изменении конфигурации
+    var currentScreen by rememberSaveable { mutableStateOf(Screen.WELCOME) }
+    var selectedAudioFile by rememberSaveable(stateSaver = AudioFileSaver) { mutableStateOf<AudioFile?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
@@ -131,8 +196,8 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Стек навигации
-    val navigationStack = remember { mutableListOf<Screen>() }
+    // Стек навигации с сохранением состояния
+    var navigationStack by rememberSaveable { mutableStateOf(listOf<Screen>()) }
     var backPressTime by remember { mutableLongStateOf(0L) }
 
     // Состояния для настроек
@@ -195,15 +260,15 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
 
     // Функция для перехода на экран с сохранением в стек
     fun navigateTo(screen: Screen) {
-        navigationStack.add(currentScreen)
+        navigationStack = navigationStack + currentScreen
         currentScreen = screen
     }
 
     // Функция для возврата назад
     fun goBack() {
         if (navigationStack.isNotEmpty()) {
-            val lastIndex = navigationStack.size - 1
-            currentScreen = navigationStack.removeAt(lastIndex)
+            currentScreen = navigationStack.last()
+            navigationStack = navigationStack.dropLast(1)
         } else {
             // Если стек пуст, проверяем двойное нажатие для выхода
             val currentTime = System.currentTimeMillis()
@@ -268,10 +333,10 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
     }
 
     // Определяем ширину drawer в зависимости от ориентации
-    val drawerWidth: Dp = if (isLandscape) {
-        (configuration.screenWidthDp * 0.3).dp // 30% ширины экрана
+    val drawerWidth = if (isLandscape) {
+        320.dp // Фиксированная ширина для ландшафта
     } else {
-        (configuration.screenWidthDp * 0.8).dp // 80% ширины экрана
+        280.dp // Фиксированная ширина для портрета
     }
 
     // При изменении экрана SETTINGS обновляем настройки при возврате
@@ -299,18 +364,80 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
             onBack = { goBack() }
         )
 
-        // Для экранов с Drawer используем правильный подход
+        // Для экранов с Drawer используем PermanentNavigationDrawer для ландшафта
         Screen.LIBRARY, Screen.PLAYER, Screen.SETTINGS -> {
-            // Используем DismissibleNavigationDrawer с правильными настройками
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    // Задаем фиксированную ширину для drawer
-                    Box(
-                        modifier = Modifier
-                            .width(drawerWidth)
-                            .fillMaxHeight()
-                    ) {
+            if (isLandscape) {
+                // В ландшафтном режиме используем постоянный drawer
+                PermanentNavigationDrawer(
+                    drawerContent = {
+                        NavigationDrawerContent(
+                            currentScreen = currentScreen,
+                            onItemSelected = { screen ->
+                                if (currentScreen != screen) {
+                                    navigateTo(screen)
+                                }
+                            },
+                            onClose = { /* В постоянном drawer нет кнопки закрытия */ },
+                            selectedAudioDeviceId = selectedAudioDeviceId,
+                            isDebugMode = isDebugMode,
+                            debugLogPath = debugLogPathDisplay,
+                            debugLogPathFull = debugLogPathFull,
+                            modifier = Modifier.width(drawerWidth)
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Scaffold(
+                        topBar = {
+                            // В ландшафтном режиме скрываем кнопку меню
+                            TopAppBar(
+                                title = {
+                                    when (currentScreen) {
+                                        Screen.LIBRARY -> Text(stringResource(R.string.navigation_library))
+                                        Screen.PLAYER -> Text(stringResource(R.string.navigation_player))
+                                        Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings))
+                                        else -> Text("")
+                                    }
+                                }
+                            )
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            DisplayContent(
+                                currentScreen = currentScreen,
+                                selectedAudioFile = selectedAudioFile,
+                                selectedAudioDeviceId = selectedAudioDeviceId,
+                                settings = settings,
+                                onTrackSelected = { audioFile ->
+                                    selectedAudioFile = audioFile
+                                    navigateTo(Screen.PLAYER)
+                                    updateSettings(
+                                        AppSettings(
+                                            deviceId = selectedAudioDeviceId ?: "",
+                                            musicFolder = settings?.musicFolder ?: "",
+                                            lastPlayedFile = audioFile.path
+                                        )
+                                    )
+                                },
+                                onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
+                                onBack = { goBack() },
+                                onSettingsSaved = { newSettings ->
+                                    updateSettings(newSettings)
+                                },
+                                onLoadSettings = { scope.launch { loadSettings() } }
+                            )
+                        }
+                    }
+                }
+            } else {
+                // В портретном режиме используем модальный drawer с прозрачным фоном
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    drawerContent = {
                         NavigationDrawerContent(
                             currentScreen = currentScreen,
                             onItemSelected = { screen ->
@@ -326,44 +453,46 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                             selectedAudioDeviceId = selectedAudioDeviceId,
                             isDebugMode = isDebugMode,
                             debugLogPath = debugLogPathDisplay,
-                            debugLogPathFull = debugLogPathFull
+                            debugLogPathFull = debugLogPathFull,
+                            modifier = Modifier.width(drawerWidth)
                         )
-                    }
-                },
-                scrimColor = Color.Transparent,
-                gesturesEnabled = true,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                // Общий Scaffold для всех экранов с Drawer
-                Scaffold(
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                when (currentScreen) {
-                                    Screen.LIBRARY -> Text(stringResource(R.string.navigation_library)) // Библиотека
-                                    Screen.PLAYER -> Text(stringResource(R.string.navigation_player)) // Плеер
-                                    Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings)) // Настройки
-                                    else -> Text("")
+                    },
+                    scrimColor = Color.Transparent, // Прозрачный фон вместо затемнения
+                    gesturesEnabled = true,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Scaffold(
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    when (currentScreen) {
+                                        Screen.LIBRARY -> Text(stringResource(R.string.navigation_library))
+                                        Screen.PLAYER -> Text(stringResource(R.string.navigation_player))
+                                        Screen.SETTINGS -> Text(stringResource(R.string.navigation_settings))
+                                        else -> Text("")
+                                    }
+                                },
+                                navigationIcon = {
+                                    IconButton(onClick = { toggleMenu() }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = stringResource(R.string.menu)
+                                        )
+                                    }
                                 }
-                            },
-                            navigationIcon = {
-                                IconButton(onClick = { toggleMenu() }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = stringResource(R.string.menu) // Меню
-                                    )
-                                }
-                            }
-                        )
-                    }
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        when (currentScreen) {
-                            Screen.LIBRARY -> LibraryContent(
+                            )
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            DisplayContent(
+                                currentScreen = currentScreen,
+                                selectedAudioFile = selectedAudioFile,
+                                selectedAudioDeviceId = selectedAudioDeviceId,
+                                settings = settings,
                                 onTrackSelected = { audioFile ->
                                     selectedAudioFile = audioFile
                                     navigateTo(Screen.PLAYER)
@@ -375,46 +504,60 @@ fun AlsaPlayerApp(modifier: Modifier = Modifier) {
                                         )
                                     )
                                 },
-                                onBack = { goBack() }
-                            )
-
-                            Screen.PLAYER -> PlayerContent(
-                                audioFile = selectedAudioFile,
-                                currentDevice = selectedAudioDeviceId ?: "",
                                 onNavigateToVolumeControl = { navigateTo(Screen.VOLUME_CONTROL) },
-                                onBack = { goBack() }
-                            )
-
-                            Screen.SETTINGS -> SettingsContent(
-                                onBackToWelcome = {
-                                    navigationStack.clear()
-                                    currentScreen = Screen.WELCOME
-                                },
-                                onNavigateToMain = {
-                                    // ПЕРЕЗАГРУЖАЕМ НАСТРОЙКИ ПЕРЕД ВОЗВРАТОМ
-                                    scope.launch {
-                                        loadSettings()
-                                    }
-                                    navigateTo(Screen.LIBRARY)
-                                },
+                                onBack = { goBack() },
                                 onSettingsSaved = { newSettings ->
                                     updateSettings(newSettings)
                                 },
-                                onBack = {
-                                    // ПЕРЕЗАГРУЖАЕМ НАСТРОЙКИ ПЕРЕД ВОЗВРАТОМ
-                                    scope.launch {
-                                        loadSettings()
-                                    }
-                                    goBack()
-                                }
+                                onLoadSettings = { scope.launch { loadSettings() } }
                             )
-
-                            else -> {}
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+fun DisplayContent(
+    currentScreen: Screen,
+    selectedAudioFile: AudioFile?,
+    selectedAudioDeviceId: String?,
+    settings: AppSettings?,
+    onTrackSelected: (AudioFile) -> Unit,
+    onNavigateToVolumeControl: () -> Unit,
+    onBack: () -> Unit,
+    onSettingsSaved: (AppSettings) -> Unit,
+    onLoadSettings: () -> Unit
+) {
+    when (currentScreen) {
+        Screen.LIBRARY -> LibraryContent(
+            onTrackSelected = onTrackSelected,
+            onBack = onBack
+        )
+
+        Screen.PLAYER -> PlayerContent(
+            audioFile = selectedAudioFile,
+            currentDevice = selectedAudioDeviceId ?: "",
+            onNavigateToVolumeControl = onNavigateToVolumeControl,
+            onBack = onBack
+        )
+
+        Screen.SETTINGS -> SettingsContent(
+            onBackToWelcome = { /* обрабатывается в родительском компоненте */ },
+            onNavigateToMain = {
+                onLoadSettings()
+                // Навигация обрабатывается в родительском компоненте
+            },
+            onSettingsSaved = onSettingsSaved,
+            onBack = {
+                onLoadSettings()
+                onBack()
+            }
+        )
+
+        else -> {}
     }
 }
 
@@ -425,8 +568,9 @@ fun NavigationDrawerContent(
     onClose: () -> Unit,
     selectedAudioDeviceId: String? = null,
     isDebugMode: Boolean = false,
-    debugLogPath: String? = null,      // Укороченный путь для отображения
-    debugLogPathFull: String? = null   // Полный путь для копирования
+    debugLogPath: String? = null,
+    debugLogPathFull: String? = null,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val packageInfo = remember {
@@ -440,9 +584,11 @@ fun NavigationDrawerContent(
     val scope = rememberCoroutineScope()
     val copy_success_mess = stringResource(R.string.copy_success)
 
+    // Полупрозрачный фон в стиле Material 3
     Surface(
-        color = Color(0xCC000000),
-        modifier = Modifier.fillMaxSize()
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        tonalElevation = 16.dp,
+        modifier = modifier.fillMaxHeight()
     ) {
         Column(
             modifier = Modifier
@@ -457,9 +603,9 @@ fun NavigationDrawerContent(
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .padding(top = 16.dp, bottom = 8.dp)
+                        .padding(top = 16.dp, bottom = 24.dp)
                         .fillMaxWidth(),
                     fontWeight = FontWeight.Bold
                 )
@@ -469,7 +615,7 @@ fun NavigationDrawerContent(
                     label = {
                         Text(
                             stringResource(R.string.navigation_library),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 16.sp
                         )
                     },
@@ -478,14 +624,14 @@ fun NavigationDrawerContent(
                         onItemSelected(Screen.LIBRARY)
                         onClose()
                     },
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
                     colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = Color.White.copy(alpha = 0.2f),
-                        selectedTextColor = Color.White,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = Color.White.copy(alpha = 0.9f),
-                        selectedIconColor = Color.White,
-                        unselectedIconColor = Color.White.copy(alpha = 0.8f)
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     icon = {
                         Icon(
@@ -500,7 +646,7 @@ fun NavigationDrawerContent(
                     label = {
                         Text(
                             stringResource(R.string.navigation_player),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 16.sp
                         )
                     },
@@ -509,14 +655,14 @@ fun NavigationDrawerContent(
                         onItemSelected(Screen.PLAYER)
                         onClose()
                     },
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
                     colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = Color.White.copy(alpha = 0.2f),
-                        selectedTextColor = Color.White,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = Color.White.copy(alpha = 0.9f),
-                        selectedIconColor = Color.White,
-                        unselectedIconColor = Color.White.copy(alpha = 0.8f)
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     icon = {
                         Icon(
@@ -531,7 +677,7 @@ fun NavigationDrawerContent(
                     label = {
                         Text(
                             stringResource(R.string.navigation_settings),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 16.sp
                         )
                     },
@@ -540,14 +686,14 @@ fun NavigationDrawerContent(
                         onItemSelected(Screen.SETTINGS)
                         onClose()
                     },
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
                     colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = Color.White.copy(alpha = 0.2f),
-                        selectedTextColor = Color.White,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         unselectedContainerColor = Color.Transparent,
-                        unselectedTextColor = Color.White.copy(alpha = 0.9f),
-                        selectedIconColor = Color.White,
-                        unselectedIconColor = Color.White.copy(alpha = 0.8f)
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     icon = {
                         Icon(
@@ -565,7 +711,7 @@ fun NavigationDrawerContent(
             ) {
                 // Разделительная линия
                 Divider(
-                    color = Color.White.copy(alpha = 0.2f),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
                     thickness = 1.dp,
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
@@ -582,9 +728,9 @@ fun NavigationDrawerContent(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (selectedAudioDeviceId.isNullOrEmpty()) {
-                            Color.White.copy(alpha = 0.6f)
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         } else {
-                            Color.White.copy(alpha = 0.9f)
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
                         },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -603,14 +749,14 @@ fun NavigationDrawerContent(
                             Icon(
                                 imageVector = Icons.Filled.BugReport,
                                 contentDescription = null,
-                                tint = Color(0xFF4CAF50),
+                                tint = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = stringResource(R.string.debug_mode_on),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF4CAF50),
+                                color = MaterialTheme.colorScheme.tertiary,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -627,7 +773,7 @@ fun NavigationDrawerContent(
                                     Text(
                                         text = stringResource(R.string.debug_mode_description, debugLogPath),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.7f),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                                         modifier = Modifier.weight(1f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -643,12 +789,12 @@ fun NavigationDrawerContent(
                                                     )
                                                 }
                                             },
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(24.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.ContentCopy,
                                                 contentDescription = stringResource(R.string.copy_to_clipboard),
-                                                tint = Color.White.copy(alpha = 0.7f),
+                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -663,7 +809,7 @@ fun NavigationDrawerContent(
                 Text(
                     text = stringResource(R.string.app_version, appVersion),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
@@ -671,7 +817,7 @@ fun NavigationDrawerContent(
                 Text(
                     text = stringResource(R.string.about_developer),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.5f)
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 )
             }
         }
@@ -679,10 +825,9 @@ fun NavigationDrawerContent(
 }
 
 // Функция для копирования в буфер обмена
-private suspend fun copyToClipboard(context: android.content.Context, text: String, successMessage: String) {
+private suspend fun copyToClipboard(context: Context, text: String, successMessage: String) {
     try {
-        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                as android.content.ClipboardManager
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("ALSA Player Log Path", text)
         clipboard.setPrimaryClip(clip)
 

@@ -1,0 +1,214 @@
+<resources>
+    <!-- Основное приложение -->
+    <string name="app_name">ALSA Плеер</string>
+    <string name="welcome_title">ALSA Аудио Плеер</string>
+    <string name="welcome_subtitle">Высококачественное воспроизведение аудио для Android</string>
+    <string name="continue_to_app">Перейти в приложение</string>
+    <string name="settings">Настройки</string>
+    <string name="exit_confirm_message">Нажмите ещё раз для выхода из приложения</string>
+
+    <!-- WelcomeScreen -->
+    <string name="welcome_checking_system">Проверка системы…</string>
+    <string name="welcome_root_not_granted">Root доступ не получен!</string>
+    <string name="welcome_app_cannot_work_without_root">Приложение не может работать без root прав</string>
+    <string name="welcome_missing_system_components">Отсутствуют системные компоненты</string>
+    <string name="welcome_not_found">Не найдены: %s</string>
+    <string name="welcome_install_components_in_system_bin">Установите необходимые компоненты в /system/bin</string>
+    <string name="welcome_root_detected">Root права обнаружены</string>
+    <string name="welcome_configure_player">Настройте плеер для начала работы</string>
+    <string name="welcome_system_ready">Система готова к работе</string>
+    <string name="welcome_configure">Настроить</string>
+    <string name="welcome_continue">Продолжить</string>
+    <string name="welcome_settings">Настройки</string>
+    <string name="welcome_error">Ошибка: %s</string>
+    <string name="welcome_missing_binaries">Отсутствуют: %s</string>
+
+    <!-- Навигационное меню -->
+    <string name="navigation_library">Библиотека</string>
+    <string name="navigation_player">Плеер</string>
+    <string name="navigation_settings">Настройки</string>
+    <string name="navigation_volume_control">Регулятор громкости</string>
+    <string name="app_version">Версия: %s</string>
+    <string name="debug_mode_on">Режим отладки включен</string>
+    <string name="debug_mode_description">Логи сохраняются в файл для анализа: %s</string>
+    <string name="audio_device_not_selected">Аудиоустройство не выбрано</string>
+    <string name="nav_audio_device">Аудиоустройство: %s</string>
+    <string name="about_developer">© 2026 ALSA Player by @dxrkfuture</string>
+    <string name="copy_to_clipboard" >Копировать в буфер обмен</string>
+    <string name="copy_success">Путь к логам скопирован</string>
+
+
+    <!-- Экран Библиотека -->
+    <string name="library_all_tracks">Все треки</string>
+    <string name="library_artists">Исполнители</string>
+    <string name="library_albums">Альбомы</string>
+    <string name="library_search_hint">Поиск треков…</string>
+    <string name="library_close_search">Закрыть поиск</string>
+    <string name="library_clear">Очистить</string>
+    <string name="library_no_results">Ничего не найдено по запросу \"%s\"</string>
+    <string name="library_search_results">Результаты поиска (%d)</string>
+    <string name="library_all_tracks_count">Все треки (%d)</string>
+    <string name="library_artists_count">Исполнители (%d)</string>
+    <string name="library_albums_count">Альбомы (%d)</string>
+    <string name="library_no_tracks">Нет треков</string>
+    <string name="library_no_artists">Нет исполнителей</string>
+    <string name="library_no_albums">Нет альбомов</string>
+    <string name="library_unknown_artist">Неизвестный исполнитель</string>
+    <string name="library_enter_query">Введите запрос для поиска</string>
+    <string name="library_load_error">Ошибка загрузки: %s</string>
+    <string name="library_search">Поиск</string>
+    <string name="library_artist">Исполнитель</string>
+    <string name="library_album">Альбом</string>
+    <string name="library_loading">Загрузка…</string>
+    <string name="library_artist_tracks">%d треков</string>
+    <string name="library_album_tracks">%d треков</string>
+    <string name="library_unknown_album">Неизвестный альбом</string>
+
+    <!-- Экран плеера -->
+    <string name="player_no_track">Нет трека</string>
+    <string name="player_track_counter">Трек %1$d из %2$d</string>
+    <string name="player_play">Играть</string>
+    <string name="player_pause">Пауза</string>
+    <string name="player_next_track">Следующий трек</string>
+    <string name="player_previous_track">Предыдущий трек</string>
+    <string name="player_volume">Громкость</string>
+    <string name="player_equalizer">Эквалайзер</string>
+    <string name="player_format_info">%1$s, %2$s бит</string>
+    <string name="player_metadata_error">Ошибка загрузки метаданных: %1$s</string>
+    <string name="player_seek_error">Ошибка перемотки</string>
+    <string name="player_playback_error">Ошибка воспроизведения</string>
+    <string name="player_select_track">Выберите трек</string>
+    <string name="player_first_track">Это первый трек</string>
+    <string name="player_last_track">Это последний трек</string>
+    <string name="equalizer_comming_soon">Потом придумаю</string>
+    <string name="player_album_cover">Обложка </string>
+
+    <!-- Регулятор громкости -->
+    <string name="volume_control_title">Настройки громкости</string>
+    <string name="volume_device_volume">Общая громкость устройства</string>
+    <string name="volume_level">Уровень: %1$d%%</string>
+    <string name="volume_controls_not_found">Контролы не найдены</string>
+    <string name="volume_device_not_selected">Устройство не выбрано</string>
+    <string name="volume_loading_error">Ошибка загрузки: %1$s</string>
+    <string name="volume_change_error">Не удалось изменить громкость</string>
+    <string name="volume_error">Ошибка: %1$s</string>
+
+    <!-- Настройки -->
+    <string name="settings_main_title">Настройки</string>
+    <string name="settings_playback">Воспроизведение</string>
+    <string name="settings_playback_title">Настройки воспроизведения</string>
+    <string name="settings_folders">Папки с медиа</string>
+    <string name="settings_folders_title">Настройки папок</string>
+    <string name="settings_debug">Отладка</string>
+    <string name="debug_log_path_toast">Лог отладки сохраняются в файл:</string>
+    <string name="debug_permissions_not_grant">Разрешения не предоставлены. Отладка отключена.</string>
+    <string name="error_start_debug">Не удалось включить отладку</string>
+    <string name="grant_permissions_message">Для записи лога требуются разрешения на доступ к хранилищу</string>
+    <string name="settings_done">Готово</string>
+    <string name="settings_back_to_welcome">Вернуться на стартовый экран</string>
+
+    <!-- Частоты дискретизации -->
+    <string name="samplerate_low_441">Менее 44.1 кГц</string>
+    <string name="samplerate_441">44.1 кГц</string>
+    <string name="samplerate_48">48 кГц</string>
+    <string name="samplerate_882">88.2 кГц</string>
+    <string name="samplerate_96">96 кГц</string>
+    <string name="samplerate_1764">176.4 кГц</string>
+    <string name="samplerate_192">192 кГц</string>
+    <string name="samplerate_3528">352.8 кГц</string>
+    <string name="samplerate_384">384 кГц</string>
+    <string name="samplerate_original">Оригинал</string>
+
+    <!-- Битность -->
+    <string name="bitdepth_16">16 бит</string>
+    <string name="bitdepth_24">24 бит</string>
+    <string name="bitdepth_32">32 бит</string>
+    <string name="bitdepth_original">Оригинал</string>
+
+    <!-- Настройки папок -->
+    <string name="music_folders">Музыкальные папки</string>
+    <string name="add_folder">Добавить папку</string>
+    <string name="music_folder_path">Путь к папке с музыкой</string>
+    <string name="example_folder_path">Например: /storage/emulated/0/Music</string>
+    <string name="folder">Папка</string>
+    <string name="path_examples">Примеры путей:\n• /storage/emulated/0/Music\n• /sdcard/Music\n• /data/media/0/Music</string>
+    <string name="added_folders_count">Добавленные папки (%d)</string>
+    <string name="added_folders">Добавленные папки</string>
+    <string name="no_folders_added">Нету добавленных папок</string>
+    <string name="folder_already_added">Эта папка уже добавлена</string>
+    <string name="storage_permission_required">Необходимо предоставить разрешения на доступ к хранилищу</string>
+    <string name="scan_folders">Сканировать папки</string>
+    <string name="scanning">Сканирование…</string>
+    <string name="folder_progress">Папка %1$d из %2$d</string>
+    <string name="files_progress">Файлов: %1$d из %2$d</string>
+    <string name="scanning_folder">Сканирование</string>
+    <string name="scan_percentage">%d%%</string>
+    <string name="starting_scan_of_folders">Starting scan of %d folders</string>
+    <string name="saved_folder_to_db">Saved folder to DB: %s</string>
+    <string name="scanning_folder_progress">Scanning folder %1$d/%2$d: %3$s</string>
+    <string name="folder_scan_completed">Folder scan completed: %s</string>
+    <string name="error_scanning_folder">Ошибка сканирования папки: %1$s</string>
+    <string name="error_scanning_folder_log">Error scanning folder %s</string>
+    <string name="scan_completed_with_files">Сканирование завершено. Найдено %d файлов</string>
+    <string name="scan_completed">Сканирование завершено</string>
+    <string name="scan_completed_successfully">Scan completed successfully. Processed %d files</string>
+    <string name="critical_scan_error">Ошибка сканирования: %s</string>
+    <string name="critical_error_in_scan">Critical error in scanMusicFolders</string>
+    <string name="loaded_folders_from_database">Loaded %d folders from database</string>
+    <string name="error_loading_folders">Ошибка загрузки папок: %s</string>
+    <string name="error_loading_folders_log">Error loading folders from database</string>
+    <string name="added_folder">Added folder: %s</string>
+    <string name="removed_folder">Removed folder: %s</string>
+    <string name="settings_saved_successfully">Settings saved successfully</string>
+    <string name="settings_load_error">Ошибка загрузки настроек: %s</string>
+    <string name="error_saving">Ошибка сохранения: %s</string>
+    <string name="error_saving_settings">Error saving settings</string>
+
+    <!-- Сканирование -->
+    <string name="scanning_in_progress">Сканирование...</string>
+    <string name="current_folder">Папка: %s</string>
+    <string name="files_processed">Файлов обработано: %d/%d</string>
+    <string name="stop_scanning">Остановить</string>
+    <string name="scan_cancelled">Сканирование отменено</string>
+    <string name="no_audio_files_found">Аудиофайлы не найдены</string>
+    <string name="error_scanning_specific_folder">Ошибка сканирования папки %s: %s</string>
+
+
+    <!-- Настройки воспроизведения -->
+    <string name="audio_device">Аудио устройство</string>
+    <string name="available_devices">Доступные устройства</string>
+    <string name="refresh">Обновить</string>
+    <string name="searching_devices">Поиск устройств…</string>
+    <string name="no_audio_devices_found">Аудио устройства не найдены</string>
+    <string name="resampling">Передискретизация</string>
+    <string name="sample_rate">Частота дискретизации</string>
+    <string name="bit_depth">Битность</string>
+    <string name="format">Формат</string>
+    <string name="original">Оригинал</string>
+    <string name="select_value">Выбрать значение</string>
+    <string name="devices_load_error">Ошибка: %1$s…</string>
+    <string name="general_error">Ошибка: %1$s</string>
+    <string name="save_error">Ошибка сохранения: %1$s</string>
+    <string name="buffer_settings">Настройки буфера</string>
+    <string name="buffer_size_label">Размер буфера</string>
+    <string name="buffer_size_hint">Введите размер буфера (512–65536)</string>
+    <string name="buffer_size_description">Размер очереди потоков для FFmpeg (512–65536). Более высокие значения могут предотвратить недозаполнение, но увеличат задержку.</string>
+
+    <!-- Общие -->
+    <string name="back">Назад</string>
+    <string name="loading">Загрузка…</string>
+    <string name="error">Ошибка</string>
+    <string name="retry">Повторить</string>
+    <string name="save">Сохранить</string>
+    <string name="cancel">Отмена</string>
+    <string name="close">Закрыть</string>
+    <string name="menu">Меню</string>
+    <string name="remove">Удалить</string>
+    <string name="unknown">Неизвестно</string>
+    <string name="save_settings">Сохранить настройки</string>
+
+    <!-- Аудио форматы -->
+    <string name="audio_mono">моно</string>
+    <string name="audio_stereo">стерео</string>
+    <string name="audio_channels">%1$d каналов</string>
+</resources>

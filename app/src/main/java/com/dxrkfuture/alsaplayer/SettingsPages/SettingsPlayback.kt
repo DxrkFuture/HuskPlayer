@@ -1,31 +1,23 @@
 package com.dxrkfuture.alsaplayer.SettingsPages
 
-import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.R
@@ -41,70 +33,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@Composable
-fun ResampleSettingItem(
-    title: String,
-    currentValue: String,
-    options: List<String>,
-    onValueChanged: (String) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = true }
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp
-            )
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = currentValue,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(end = 8.dp),
-                    fontSize = 14.sp
-                )
-                Icon(
-                    imageVector = Icons.Default.ArrowDropDown,
-                    contentDescription = stringResource(R.string.select_value)
-                )
-            }
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = option,
-                            fontSize = 14.sp
-                        )
-                    },
-                    onClick = {
-                        onValueChanged(option)
-                        expanded = false
-                    }
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsPlayback(
@@ -116,27 +44,31 @@ fun SettingsPlayback(
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
 
-    var selectedDeviceId by remember { mutableStateOf("") }
+    // Состояния
     var selectedDevice by remember { mutableStateOf<AudioDevice?>(null) }
     var audioDevices by remember { mutableStateOf<List<AudioDevice>>(emptyList()) }
     var isLoadingDevices by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
-    // Инициализируем с помощью getDefault()
     var resampleSettings by remember {
         mutableStateOf(ResampleSettings.getDefault(context))
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    var bufferSize by remember { mutableStateOf("1024") } // Добавляем состояние для размера буфера
+    var bufferSize by remember { mutableStateOf("1024") }
+    var expandedCategory by remember { mutableStateOf<Int?>(null) }
 
-    // загрузка устройств
+    // Функция загрузки устройств (перемещена из LaunchedEffect)
     fun loadDevices() {
         scope.launch {
             isRefreshing = true
             errorMessage = null
             try {
                 audioDevices = AlsaUtils.getAudioDevices()
-                selectedDevice = audioDevices.firstOrNull { it.id == selectedDeviceId }
+                // Восстанавливаем выбранное устройство
+                val savedDeviceId = withContext(Dispatchers.IO) {
+                    db.appSettingsDao().getSettings()?.deviceId
+                }
+                selectedDevice = audioDevices.firstOrNull { it.id == savedDeviceId }
             } catch (e: Exception) {
                 errorMessage = context.getString(R.string.devices_load_error, e.message?.take(50) ?: "")
             } finally {
@@ -146,18 +78,19 @@ fun SettingsPlayback(
         }
     }
 
-    // начальная загрузка
+    // Загрузка данных
     LaunchedEffect(Unit) {
         scope.launch {
             try {
+                // Загружаем настройки
                 val settings = withContext(Dispatchers.IO) {
                     db.appSettingsDao().getSettings()
                 }
                 settings?.let {
-                    selectedDeviceId = it.deviceId
-                    bufferSize = it.bufferSize.toString() // Загружаем размер буфера
+                    bufferSize = it.bufferSize.toString()
                 }
 
+                // Загружаем настройки ресемплинга
                 val resampleSettingsEntity = withContext(Dispatchers.IO) {
                     db.resampleSettingsDao().getSettings()
                 }
@@ -169,6 +102,7 @@ fun SettingsPlayback(
                     )
                 }
 
+                // Загружаем устройства
                 loadDevices()
             } catch (e: Exception) {
                 errorMessage = context.getString(R.string.settings_load_error, e.message ?: "")
@@ -177,347 +111,130 @@ fun SettingsPlayback(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = {
                     Text(
                         text = stringResource(R.string.settings_playback_title),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
-                            imageVector = Icons.Default.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             )
         }
-    ) { innerPadding ->
-        Column(
+    ) { paddingValues ->
+        Box(
             modifier = Modifier
-                .padding(innerPadding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(paddingValues)
         ) {
-
-            // --- Аудио устройство ---
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            // Прокручиваемая часть с настройками
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 72.dp) // Отступ снизу для кнопок
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.audio_device),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
+                // Карточка выбора устройства
+                DeviceSelectionCard(
+                    devices = audioDevices,
+                    selectedDevice = selectedDevice,
+                    isLoading = isLoadingDevices,
+                    isRefreshing = isRefreshing,
+                    onDeviceSelected = { device ->
+                        selectedDevice = device
+                    },
+                    onRefresh = { loadDevices() }
+                )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = stringResource(R.string.available_devices),
-                            fontSize = 14.sp
-                        )
-                        IconButton(onClick = { loadDevices() }) {
-                            if (isRefreshing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = stringResource(R.string.refresh),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
+                // Карточка настройки буфера
+                BufferSettingsCard(
+                    bufferSize = bufferSize,
+                    onBufferSizeChange = { bufferSize = it }
+                )
+
+                // Карточка ресемплинга
+                ResamplingSettingsCard(
+                    resampleSettings = resampleSettings,
+                    expandedCategory = expandedCategory,
+                    onCategoryClick = { category ->
+                        expandedCategory = if (expandedCategory == category) null else category
+                    },
+                    onSampleRateChange = { key, value ->
+                        val newMap = resampleSettings.sampleRateMap.toMutableMap()
+                        newMap[key] = SampleRateConverter.stringToValue(context, value)
+                        resampleSettings = resampleSettings.copy(sampleRateMap = newMap)
+                    },
+                    onBitDepthChange = { key, value ->
+                        val newMap = resampleSettings.bitDepthMap.toMutableMap()
+                        newMap[key] = BitDepthConverter.stringToValue(context, value)
+                        resampleSettings = resampleSettings.copy(bitDepthMap = newMap)
+                    },
+                    onFormatChange = { key, value ->
+                        val newMap = resampleSettings.formatMap.toMutableMap()
+                        newMap[key] = value
+                        resampleSettings = resampleSettings.copy(formatMap = newMap)
                     }
-
-                    if (isLoadingDevices) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Text(
-                                text = stringResource(R.string.searching_devices),
-                                fontSize = 14.sp
-                            )
-                        }
-                    } else if (audioDevices.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.no_audio_devices_found),
-                            fontSize = 14.sp,
-                            color = Color.Red,
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        )
-                    } else {
-                        // ВАЖНО: Используем Box с фиксированной высотой и ВНУТРЕННИМ скроллом
-                        Box(
-                            modifier = Modifier
-                                .height(200.dp) // Фиксированная высота
-                                .fillMaxWidth()
-                        ) {
-                            val scrollState = rememberScrollState()
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(scrollState) // Внутренний скролл
-                            ) {
-                                audioDevices.forEach { device ->
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selectedDevice = device
-                                                selectedDeviceId = device.id
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor =
-                                            if (selectedDevice?.id == device.id)
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            else
-                                                MaterialTheme.colorScheme.surface
-                                        )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            RadioButton(
-                                                selected = selectedDevice?.id == device.id,
-                                                onClick = {
-                                                    selectedDevice = device
-                                                    selectedDeviceId = device.id
-                                                }
-                                            )
-                                            Column(modifier = Modifier.padding(start = 8.dp)) {
-                                                Text(
-                                                    text = device.name,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = device.id,
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // --- Настройки буферизации ---
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.buffer_settings),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
-
-                    Text(
-                        text = stringResource(R.string.buffer_size_label),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-
-                    OutlinedTextField(
-                        value = bufferSize,
-                        onValueChange = { newValue ->
-                            // Разрешаем только цифры
-                            if (newValue.all { it.isDigit() }) {
-                                bufferSize = newValue
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text(stringResource(R.string.buffer_size_hint)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
-                    )
-
-                    Text(
-                        text = stringResource(R.string.buffer_size_description),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-            }
-
-            // --- Передискретизация ---
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.resampling),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
-
-                    Text(
-                        text = stringResource(R.string.sample_rate),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    resampleSettings.sampleRateMap.forEach { (key, value) ->
-                        ResampleSettingItem(
-                            title = key,
-                            currentValue = SampleRateConverter.valueToString(context, value), // Используем конвертер
-                            options = listOf(
-                                stringResource(R.string.original),
-                                stringResource(R.string.samplerate_441),
-                                stringResource(R.string.samplerate_48),
-                                stringResource(R.string.samplerate_882),
-                                stringResource(R.string.samplerate_96),
-                                stringResource(R.string.samplerate_1764),
-                                stringResource(R.string.samplerate_192),
-                                stringResource(R.string.samplerate_3528),
-                                stringResource(R.string.samplerate_384)
-                            ),
-                            onValueChanged = { newValueStr ->
-                                val newValue = SampleRateConverter.stringToValue(context, newValueStr)
-                                val newMap = resampleSettings.sampleRateMap.toMutableMap()
-                                newMap[key] = newValue
-                                resampleSettings = resampleSettings.copy(sampleRateMap = newMap)
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text(
-                        text = stringResource(R.string.bit_depth),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    resampleSettings.bitDepthMap.forEach { (key, value) ->
-                        ResampleSettingItem(
-                            title = key,
-                            currentValue = BitDepthConverter.valueToString(context, value), // Используем конвертер
-                            options = listOf(
-                                stringResource(R.string.original),
-                                stringResource(R.string.bitdepth_16),
-                                stringResource(R.string.bitdepth_24),
-                                stringResource(R.string.bitdepth_32)
-                            ),
-                            onValueChanged = { newValueStr ->
-                                val newValue = BitDepthConverter.stringToValue(context, newValueStr)
-                                val newMap = resampleSettings.bitDepthMap.toMutableMap()
-                                newMap[key] = newValue
-                                resampleSettings = resampleSettings.copy(bitDepthMap = newMap)
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text(
-                        text = stringResource(R.string.format),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    resampleSettings.formatMap.forEach { (key, value) ->
-                        ResampleSettingItem(
-                            title = key,
-                            currentValue = value,
-                            options = listOf(
-                                stringResource(R.string.original),
-                                "S16_LE",
-                                "S24_LE",
-                                "S24_3LE",
-                                "S32_LE"
-                            ),
-                            onValueChanged = { newValue ->
-                                val newMap = resampleSettings.formatMap.toMutableMap()
-                                newMap[key] = newValue
-                                resampleSettings = resampleSettings.copy(formatMap = newMap)
-                            }
-                        )
-                    }
-                }
-            }
-
-            errorMessage?.let {
-                Text(
-                    text = it,
-                    color = Color.Red,
-                    modifier = Modifier.padding(vertical = 8.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Кнопки управления
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            // Зафиксированные кнопки внизу
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+                    )
             ) {
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f),
-                    enabled = !isSaving
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(stringResource(R.string.back))
-                }
+                    OutlinedButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.back),
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 16.sp
+                        )
+                    }
 
-                // Сохранение настроек
-                Button(
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            isSaving = true
-                            try {
-                                if (selectedDeviceId.isNotEmpty()) {
-                                    // Преобразуем размер буфера в число, с проверкой
+                    Button(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                isSaving = true
+                                try {
                                     val bufferSizeInt = try {
                                         bufferSize.toInt().coerceIn(512, 65536)
                                     } catch (e: NumberFormatException) {
-                                        1024 // Значение по умолчанию при ошибке
+                                        1024
                                     }
 
                                     val newSettings = AppSettings(
-                                        deviceId = selectedDeviceId,
+                                        deviceId = selectedDevice?.id ?: "",
                                         musicFolder = "",
                                         lastPlayedFile = "",
-                                        bufferSize = bufferSizeInt // Сохраняем размер буфера
+                                        bufferSize = bufferSizeInt
                                     )
                                     db.appSettingsDao().saveSettings(newSettings)
 
@@ -532,36 +249,662 @@ fun SettingsPlayback(
                                     withContext(Dispatchers.Main) {
                                         onSave(newSettings)
                                     }
-
-                                    // Показать сообщение об успешном сохранении
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
-                                    }
-                                } else {
-                                    errorMessage = "Please select an audio device"
+                                } catch (e: Exception) {
+                                    errorMessage = context.getString(R.string.save_error, e.message ?: "")
+                                } finally {
+                                    isSaving = false
                                 }
-                            } catch (e: Exception) {
-                                errorMessage = context.getString(R.string.save_error, e.message ?: "")
-                            } finally {
-                                isSaving = false
                             }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        enabled = selectedDevice != null && !isSaving,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.save),
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 16.sp
+                            )
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = !isSaving && selectedDeviceId.isNotEmpty() // Включаем кнопку только если выбрано устройство
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceSelectionCard(
+    devices: List<AudioDevice>,
+    selectedDevice: AudioDevice?,
+    isLoading: Boolean,
+    isRefreshing: Boolean,
+    onDeviceSelected: (AudioDevice) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.audio_device),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    if (isSaving) {
+                    if (isRefreshing) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text(stringResource(R.string.save))
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.refresh),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.searching_devices),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else if (devices.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SpeakerPhone,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(R.string.no_audio_devices_found),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(devices) { device ->
+                        DeviceItem(
+                            device = device,
+                            isSelected = selectedDevice?.id == device.id,
+                            onClick = { onDeviceSelected(device) }
+                        )
+                    }
+                }
+            }
+
+            selectedDevice?.let { device ->
+                Divider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column {
+                        Text(
+                            text = device.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = device.id,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceItem(
+    device: AudioDevice,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Speaker,
+                    contentDescription = null,
+                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = device.name,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = device.id,
+                    fontSize = 12.sp,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BufferSettingsCard(
+    bufferSize: String,
+    onBufferSizeChange: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.buffer_settings),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Icon(
+                    imageVector = Icons.Default.Timer,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            OutlinedTextField(
+                value = bufferSize,
+                onValueChange = { newValue ->
+                    if (newValue.all { it.isDigit() }) {
+                        onBufferSizeChange(newValue)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text(
+                        text = stringResource(R.string.buffer_size_label),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Text(
+                text = stringResource(R.string.buffer_size_description),
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 20.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResamplingSettingsCard(
+    resampleSettings: ResampleSettings,
+    expandedCategory: Int?,
+    onCategoryClick: (Int) -> Unit,
+    onSampleRateChange: (String, String) -> Unit,
+    onBitDepthChange: (String, String) -> Unit,
+    onFormatChange: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.resampling),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Частота дискретизации
+            ResampleCategory(
+                title = stringResource(R.string.sample_rate),
+                icon = Icons.Default.Speed,
+                isExpanded = expandedCategory == 0,
+                onClick = { onCategoryClick(0) },
+                content = {
+                    resampleSettings.sampleRateMap.forEach { (key, value) ->
+                        ResampleOptionItem(
+                            title = key,
+                            currentValue = SampleRateConverter.valueToString(context, value),
+                            options = listOf(
+                                stringResource(R.string.original),
+                                stringResource(R.string.samplerate_441),
+                                stringResource(R.string.samplerate_48),
+                                stringResource(R.string.samplerate_882),
+                                stringResource(R.string.samplerate_96),
+                                stringResource(R.string.samplerate_1764),
+                                stringResource(R.string.samplerate_192),
+                                stringResource(R.string.samplerate_3528),
+                                stringResource(R.string.samplerate_384)
+                            ),
+                            onValueChange = { newValue ->
+                                onSampleRateChange(key, newValue)
+                            }
+                        )
+                    }
+                }
+            )
+
+            // Битовая глубина
+            ResampleCategory(
+                title = stringResource(R.string.bit_depth),
+                icon = Icons.Default.DataArray,
+                isExpanded = expandedCategory == 1,
+                onClick = { onCategoryClick(1) },
+                content = {
+                    resampleSettings.bitDepthMap.forEach { (key, value) ->
+                        ResampleOptionItem(
+                            title = key,
+                            currentValue = BitDepthConverter.valueToString(context, value),
+                            options = listOf(
+                                stringResource(R.string.original),
+                                stringResource(R.string.bitdepth_16),
+                                stringResource(R.string.bitdepth_24),
+                                stringResource(R.string.bitdepth_32)
+                            ),
+                            onValueChange = { newValue ->
+                                onBitDepthChange(key, newValue)
+                            }
+                        )
+                    }
+                }
+            )
+
+            // Формат
+            ResampleCategory(
+                title = stringResource(R.string.format),
+                icon = Icons.Default.FormatShapes,
+                isExpanded = expandedCategory == 2,
+                onClick = { onCategoryClick(2) },
+                content = {
+                    resampleSettings.formatMap.forEach { (key, value) ->
+                        ResampleOptionItem(
+                            title = key,
+                            currentValue = value,
+                            options = listOf(
+                                stringResource(R.string.original),
+                                "S16_LE",
+                                "S24_LE",
+                                "S24_3LE",
+                                "S32_LE"
+                            ),
+                            onValueChange = { newValue ->
+                                onFormatChange(key, newValue)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResampleCategory(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onClick() }
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = title,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.ExpandLess
+                    else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (isExpanded) {
+                Divider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                )
+                Column(
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResampleOptionItem(
+    title: String,
+    currentValue: String,
+    options: List<String>,
+    onValueChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = true }
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = currentValue,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.width(200.dp)
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = option,
+                                fontSize = 14.sp
+                            )
+                        },
+                        onClick = {
+                            onValueChange(option)
+                            expanded = false
+                        },
+                        trailingIcon = if (option == currentValue) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionButtonsCard(
+    canSave: Boolean,
+    onSave: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.save_settings),
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.back),
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp
+                )
+            }
+
+            Button(
+                onClick = onSave,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                enabled = canSave,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.save),
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp
+                )
+            }
         }
     }
 }

@@ -17,9 +17,35 @@ android {
         versionName = "1.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++14"
+                arguments += "-DANDROID_STL=c++_shared"
+            }
+        }
+
+        ndk {
+            // Указываем только arm64
+            abiFilters += "arm64-v8a"
+            debugSymbolLevel = "SYMBOL_TABLE"
+        }
     }
 
     buildTypes {
+        debug {
+            packaging {
+                // Исключаем дублирование библиотек .so файлов
+                jniLibs.excludes += listOf(
+                    "**/libavcodec.so",
+                    "**/libavformat.so",
+                    "**/libswresample.so",
+                    "**/libavfilter.so",
+                    "**/libavutil.so"
+                )
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -29,6 +55,25 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    // КОНФИГУРАЦИЯ СБОРКИ НАТИВНОГО КОДА
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    // УБЕДИТЕСЬ, ЧТО JNI LIBRARIES ВКЛЮЧЕНЫ
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs")
+        }
+    }
+
+    // Указываем версию NDK
+    ndkVersion = "27.0.12077973"
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -40,38 +85,49 @@ android {
         compose = true
     }
 
+    packaging {
+        // Выбираем первые конфликтующие библиотеки .so файлов
+        jniLibs.pickFirsts += listOf(
+            "lib/arm64-v8a/libavcodec.so",
+            "lib/arm64-v8a/libavformat.so",
+            "lib/arm64-v8a/libswresample.so",
+            "lib/arm64-v8a/libavfilter.so",
+            "lib/arm64-v8a/libavutil.so"
+        )
+
+        // Если есть другие ресурсы для исключения, добавьте их так:
+        // resources.excludes += listOf("META-INF/*.md")
+    }
+
     lint {
         disable.add("NullSafeMutableLiveData")
     }
 }
 
 dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.room.common.jvm)
-    implementation(libs.androidx.runtime.livedata)
-    implementation(libs.androidx.documentfile)
-    testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.ui.test.junit4)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.monitor)
+    implementation(libs.androidx.junit.ktx)
+    implementation(libs.firebase.crashlytics.buildtools)
+    testImplementation(libs.junit.junit)
+    androidTestImplementation(libs.junit.junit)
+    androidTestImplementation(libs.junit.junit)
+
     debugImplementation(libs.androidx.ui.tooling)
-    debugImplementation(libs.androidx.ui.test.manifest)
 
+    implementation(libs.androidx.documentfile)
+
+    implementation(libs.androidx.room.runtime)
+    ksp(libs.androidx.room.compiler)
     implementation("androidx.compose.material:material-icons-extended")
-
-    // Room
-    implementation("androidx.room:room-runtime:2.7.2")
-    ksp("androidx.room:room-compiler:2.7.2")
-    implementation("androidx.room:room-ktx:2.7.2")
-
     implementation("com.google.code.gson:gson:2.10.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.0")
 }

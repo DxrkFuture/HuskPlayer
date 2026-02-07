@@ -1,28 +1,24 @@
 package com.dxrkfuture.alsaplayer.SettingsPages
 
 import android.widget.Toast
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,12 +28,12 @@ import com.dxrkfuture.alsaplayer.Utils.AppDatabase
 import com.dxrkfuture.alsaplayer.Utils.AppSettings
 import com.dxrkfuture.alsaplayer.Utils.MusicFolder
 import com.dxrkfuture.alsaplayer.Utils.PermissionUtils
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.dxrkfuture.alsaplayer.Services.MediaScannerService
 import com.dxrkfuture.alsaplayer.Utils.logDebug
 import com.dxrkfuture.alsaplayer.Utils.logError
-import com.dxrkfuture.alsaplayer.Utils.logInfo
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,154 +45,20 @@ fun SettingsFolders(
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
 
+    // Состояния
     var musicFolders by remember { mutableStateOf<List<String>>(emptyList()) }
     var newFolderPath by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(false) }
-    var scanProgress by remember { mutableStateOf(0) }
-    var currentFolderProcessed by remember { mutableStateOf(0) }
-    var currentFolderTotal by remember { mutableStateOf(0) }
-    var currentFolderIndex by remember { mutableStateOf(0) }
-    var totalFolders by remember { mutableStateOf(0) }
+    var scanProgress by remember { mutableStateOf(0f) }
+    var currentScanningFolder by remember { mutableStateOf<String?>(null) }
+    var processedFiles by remember { mutableIntStateOf(0) }
+    var totalFiles by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    // Получаем ВСЕ строки заранее в композабл контексте
-    val musicFoldersTitle = stringResource(R.string.music_folders)
-    val backText = stringResource(R.string.back)
-    val addFolderText = stringResource(R.string.add_folder)
-    val musicFolderPathLabel = stringResource(R.string.music_folder_path)
-    val exampleFolderPathPlaceholder = stringResource(R.string.example_folder_path)
-    val folderIconDesc = stringResource(R.string.folder)
-    val pathExamples = stringResource(R.string.path_examples)
-    val removeIconDesc = stringResource(R.string.remove)
-    val scanFoldersText = stringResource(R.string.scan_folders)
-    val scanningText = stringResource(R.string.scanning)
-    val saveText = stringResource(R.string.save)
-    val scanningFolderText = stringResource(R.string.scanning_folder)
-
-    // Получаем строки ошибок заранее
-    val storagePermissionRequired = stringResource(R.string.storage_permission_required)
-    val folderAlreadyAdded = stringResource(R.string.folder_already_added)
-    val errorSaving = stringResource(R.string.error_saving)
-    val errorLoadingFolders = stringResource(R.string.error_loading_folders)
-    val scanCompleted = stringResource(R.string.scan_completed)
-
-    // Функция для сканирования папок
-    fun scanMusicFolders() {
-        scope.launch {
-            // Проверяем разрешения перед сканированием
-            if (!PermissionUtils.checkReadStoragePermissions(context)) {
-                errorMessage = storagePermissionRequired
-                isScanning = false
-                return@launch
-            }
-
-            isScanning = true
-            scanProgress = 0
-            currentFolderProcessed = 0
-            currentFolderTotal = 0
-            currentFolderIndex = 0
-            totalFolders = musicFolders.size
-            errorMessage = null
-
-            var totalFilesProcessed = 0
-            val errorToastMessages = mutableListOf<String>()
-
-            try {
-                logInfo("Starting scan of ${musicFolders.size} folders")
-
-                // Сохраняем все папки в базу данных
-                withContext(Dispatchers.IO) {
-                    db.musicFolderDao().deleteAll()
-                    musicFolders.forEach { folder ->
-                        db.musicFolderDao().insert(MusicFolder(folder))
-                        logDebug("Saved folder to DB: $folder")
-                    }
-                }
-
-                // Сканируем каждую папку
-                for ((folderIndex, folderUri) in musicFolders.withIndex()) {
-                    currentFolderIndex = folderIndex + 1
-                    logInfo("Scanning folder $currentFolderIndex/$totalFolders: $folderUri")
-
-                    try {
-                        // Сканируем папку с прогрессом
-                        AlsaUtils.scanMusicLibraryWithProgress(folderUri) { current, total ->
-                            currentFolderProcessed = current
-                            currentFolderTotal = total
-                            totalFilesProcessed = current
-
-                            // Расчет прогресса
-                            if (totalFolders > 0) {
-                                val folderWeight = 100.0 / totalFolders
-                                val folderProgress = if (total > 0) {
-                                    (current.toDouble() / total) * folderWeight
-                                } else {
-                                    folderWeight
-                                }
-
-                                val completedFoldersProgress = folderIndex * folderWeight
-                                scanProgress = (completedFoldersProgress + folderProgress).toInt()
-                            }
-
-                            if (scanProgress > 100) scanProgress = 100
-                        }
-
-                        logDebug("Folder scan completed: $folderUri")
-
-                    } catch (e: Exception) {
-                        // Используем context.resources для получения строк с параметрами
-                        val errorMsg = context.resources.getString(
-                            R.string.error_scanning_folder,
-                            folderUri,
-                            e.message ?: ""
-                        )
-                        errorToastMessages.add(errorMsg)
-                        errorMessage = errorMsg
-                        logError("Error scanning folder $folderUri", e)
-
-                        // Продолжаем сканирование других папок
-                        continue
-                    }
-                }
-
-                // Завершаем прогресс
-                scanProgress = 100
-
-                // Показываем ошибки, если есть
-                errorToastMessages.forEach { msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                }
-
-                // Показываем финальное сообщение
-                val finalToastMsg = if (totalFilesProcessed > 0) {
-                    context.resources.getString(
-                        R.string.scan_completed_with_files,
-                        totalFilesProcessed
-                    )
-                } else {
-                    scanCompleted
-                }
-
-                Toast.makeText(context, finalToastMsg, Toast.LENGTH_SHORT).show()
-                logInfo("Scan completed successfully. Processed $totalFilesProcessed files")
-
-            } catch (e: Exception) {
-                val errorMsg = context.resources.getString(
-                    R.string.critical_scan_error,
-                    e.message ?: ""
-                )
-                errorMessage = errorMsg
-                logError("Critical error in scanMusicFolders", e)
-                Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
-
-            } finally {
-                isScanning = false
-            }
-        }
-    }
+    // Состояние для отмены сканирования
+    var scanJob by remember { mutableStateOf<Job?>(null) }
 
     // Загрузка сохраненных папок
     LaunchedEffect(Unit) {
@@ -206,318 +68,759 @@ fun SettingsFolders(
                     db.musicFolderDao().getAll().map { it.path }
                 }
                 musicFolders = folders
-                totalFolders = folders.size
-                logDebug("Loaded ${folders.size} folders from database")
             } catch (e: Exception) {
-                errorMessage = context.resources.getString(
-                    R.string.error_loading_folders,
-                    e.message ?: ""
-                )
-                logError("Error loading folders from database", e)
+                errorMessage = context.getString(R.string.error_loading_folders, e.message ?: "")
             }
         }
     }
 
+    // Функция для подсчета файлов (быстрая версия)
+    suspend fun countAudioFilesFast(folder: String): Int = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val supportedExtensions = setOf("mp3", "wav", "dsf", "flac", "ogg", "m4a", "aac")
+            val folderFile = File(folder)
+
+            if (!folderFile.exists() || !folderFile.isDirectory) {
+                return@withContext 0
+            }
+
+            var count = 0
+            // Используем более быстрый рекурсивный обход
+            fun scanDirectory(dir: File) {
+                if (!isActive) return
+
+                val files = dir.listFiles() ?: return
+
+                for (file in files) {
+                    if (!isActive) return
+
+                    if (file.isDirectory) {
+                        scanDirectory(file)
+                    } else {
+                        val ext = file.extension.lowercase()
+                        if (ext in supportedExtensions) {
+                            count++
+                        }
+                    }
+                }
+            }
+
+            scanDirectory(folderFile)
+            count
+        } catch (e: Exception) {
+            logError("Ошибка подсчета файлов в $folder", e)
+            0
+        }
+    }
+
+    // НОВАЯ функция для быстрого сканирования
+    fun startScanning() {
+        scanJob?.cancel()
+
+        scanJob = scope.launch {
+            if (!PermissionUtils.checkReadStoragePermissions(context)) {
+                errorMessage = context.getString(R.string.storage_permission_required)
+                return@launch
+            }
+
+            isScanning = true
+            scanProgress = 0f
+            processedFiles = 0
+            totalFiles = 0
+            errorMessage = null
+
+            try {
+                // Шаг 1: Сохранение папок в БД
+                withContext(Dispatchers.IO) {
+                    db.musicFolderDao().deleteAll()
+                    musicFolders.forEach { folder ->
+                        db.musicFolderDao().insert(MusicFolder(folder))
+                    }
+                }
+
+                // Шаг 2: Подсчет общего количества файлов (быстрый подсчет)
+                val folderStats = mutableListOf<Pair<String, Int>>()
+                for (folder in musicFolders) {
+                    currentScanningFolder = folder
+                    val count = countAudioFilesFast(folder)
+                    folderStats.add(folder to count)
+                    totalFiles += count
+
+                    // Небольшая пауза между папками, чтобы UI мог обновиться
+                    if (isActive) {
+                        delay(50)
+                    }
+                }
+
+                logDebug("Найдено файлов: $totalFiles в ${musicFolders.size} папках")
+
+                if (totalFiles == 0) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Аудиофайлы не найдены", Toast.LENGTH_SHORT).show()
+                    }
+                    isScanning = false
+                    return@launch
+                }
+
+                // Шаг 3: Создаем общий счетчик обработанных файлов
+                var globalProcessedCount = 0
+
+                // Обрабатываем каждую папку
+                for ((folderPath, folderFileCount) in folderStats) {
+                    if (!isActive) break
+
+                    currentScanningFolder = folderPath
+
+                    // Создаем mutable state для отслеживания прогресса внутри папки
+                    var folderProcessedCount by mutableStateOf(0)
+
+                    // Используем оптимизированное сканирование из AlsaUtils
+                    // Передаем обновленный колбэк, который вызывается при обработке каждого файла
+                    AlsaUtils.scanMusicLibraryOptimized(
+                        musicFolder = folderPath,
+                        onProgress = { currentInFolder, totalInFolder ->
+                            // Обновляем прогресс внутри папки
+                            folderProcessedCount = currentInFolder
+
+                            // Рассчитываем глобальный прогресс
+                            val previouslyProcessed = globalProcessedCount
+                            processedFiles = previouslyProcessed + currentInFolder
+
+                            // Обновляем прогресс-бар (максимум 1.0)
+                            val progress = if (totalFiles > 0) {
+                                processedFiles.toFloat() / totalFiles
+                            } else {
+                                0f
+                            }
+                            scanProgress = progress.coerceIn(0f, 1f)
+                        },
+                        onBatchProcessed = { batch ->
+                            // После обработки батча ничего не делаем - прогресс уже обновлен через onProgress
+                        },
+                        coroutineScope = this
+                    )
+
+                    // После завершения папки обновляем глобальный счетчик
+                    globalProcessedCount += folderFileCount
+                    processedFiles = globalProcessedCount
+
+                    // Обновляем прогресс после завершения папки
+                    val progress = if (totalFiles > 0) {
+                        globalProcessedCount.toFloat() / totalFiles
+                    } else {
+                        0f
+                    }
+                    scanProgress = progress.coerceIn(0f, 1f)
+
+                    logDebug("Папка $folderPath завершена. Обработано: $folderFileCount файлов")
+                }
+
+                // Завершение
+                scanProgress = 1f
+                processedFiles = totalFiles
+
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context,
+                        "Сканирование завершено. Найдено $totalFiles файлов",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+            } catch (e: CancellationException) {
+                logDebug("Сканирование отменено пользователем")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Сканирование отменено", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                logError("Ошибка при сканировании", e)
+                errorMessage = "Ошибка сканирования: ${e.message ?: "неизвестная ошибка"}"
+            } finally {
+                isScanning = false
+                currentScanningFolder = null
+            }
+        }
+    }
+
+    // Упрощенная функция остановки
+    fun stopScanning() {
+        scanJob?.cancel()
+        isScanning = false
+        currentScanningFolder = null
+    }
+
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = musicFoldersTitle,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        text = stringResource(R.string.settings_folders),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
-                            imageVector = Icons.Default.ArrowBack,
-                            contentDescription = backText
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             )
         }
-    ) { innerPadding ->
-        Column(
+    ) { paddingValues ->
+        Box(
             modifier = Modifier
-                .padding(innerPadding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(paddingValues)
         ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 72.dp)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Text(
-                        text = addFolderText,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
-
-                    // Поле для ввода пути к папке
-                    OutlinedTextField(
-                        value = newFolderPath,
-                        onValueChange = { newFolderPath = it },
-                        label = { Text(musicFolderPathLabel) },
-                        placeholder = { Text(exampleFolderPathPlaceholder) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Folder, contentDescription = folderIconDesc)
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (newFolderPath.isNotBlank()) {
-                                    if (!musicFolders.contains(newFolderPath)) {
-                                        musicFolders = musicFolders + newFolderPath
-                                        totalFolders = musicFolders.size
-                                        newFolderPath = ""
-                                        focusManager.clearFocus()
-                                        logDebug("Added folder: ${musicFolders.last()}")
-                                    } else {
-                                        errorMessage = folderAlreadyAdded
-                                    }
-                                }
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text(
-                        text = pathExamples,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-
-                    Button(
-                        onClick = {
-                            if (newFolderPath.isNotBlank()) {
-                                if (!musicFolders.contains(newFolderPath)) {
-                                    musicFolders = musicFolders + newFolderPath
-                                    totalFolders = musicFolders.size
-                                    newFolderPath = ""
-                                    focusManager.clearFocus()
-                                } else {
-                                    errorMessage = folderAlreadyAdded
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp),
-                        enabled = newFolderPath.isNotBlank() && !isScanning
-                    ) {
-                        Text(addFolderText)
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Список добавленных папок
-                    if (musicFolders.isNotEmpty()) {
-                        // Для строк с параметрами внутри композабл функции используем stringResource
-                        Text(
-                            text = stringResource(R.string.added_folders_count, musicFolders.size),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .height(150.dp)
-                                .fillMaxWidth()
-                        ) {
-                            LazyColumn {
-                                items(musicFolders) { folder ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = folder.substringAfterLast('/').ifEmpty { folder },
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = folder,
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                musicFolders = musicFolders.filter { it != folder }
-                                                totalFolders = musicFolders.size
-                                                logDebug("Removed folder: $folder")
-                                            },
-                                            modifier = Modifier.size(24.dp),
-                                            enabled = !isScanning
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = removeIconDesc
-                                            )
-                                        }
-                                    }
-                                    Divider(modifier = Modifier.padding(vertical = 4.dp))
-                                }
-                            }
+                // Карточка добавления папки
+                AddFolderCard(
+                    currentPath = newFolderPath,
+                    onPathChange = { newFolderPath = it },
+                    onAdd = {
+                        if (newFolderPath.isNotBlank() && !musicFolders.contains(newFolderPath)) {
+                            musicFolders = musicFolders + newFolderPath
+                            newFolderPath = ""
+                        } else if (musicFolders.contains(newFolderPath)) {
+                            errorMessage = context.getString(R.string.folder_already_added)
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Прогресс сканирования
-                    if (isScanning) {
-                        Column {
-                            if (totalFolders > 1) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.folder_progress,
-                                        currentFolderIndex,
-                                        totalFolders
-                                    ),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (currentFolderTotal > 0) {
-                                        stringResource(
-                                            R.string.files_progress,
-                                            currentFolderProcessed,
-                                            currentFolderTotal
-                                        )
-                                    } else {
-                                        scanningFolderText
-                                    },
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = stringResource(R.string.scan_percentage, scanProgress),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { scanProgress / 100f },
-                                modifier = Modifier.fillMaxWidth(),
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = { scanMusicFolders() },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = musicFolders.isNotEmpty() && !isScanning
-                    ) {
-                        if (isScanning) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Text(scanningText)
-                            }
-                        } else {
-                            Text(scanFoldersText)
-                        }
-                    }
-                }
-            }
-
-            // Сообщения об ошибках
-            errorMessage?.let { error ->
-                Text(
-                    text = error,
-                    color = Color.Red,
-                    fontSize = 14.sp
+                    },
+                    isDisabled = isScanning
                 )
-            }
 
-            // Кнопки управления
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f),
-                    enabled = !isSaving
-                ) {
-                    Text(backText)
+                // Список папок
+                FolderListCard(
+                    folders = musicFolders,
+                    onRemove = { folder ->
+                        musicFolders = musicFolders.filter { it != folder }
+                    },
+                    isDisabled = isScanning
+                )
+
+                // Прогресс сканирования
+                if (isScanning) {
+                    ScanProgressCard(
+                        progress = scanProgress,
+                        currentFolder = currentScanningFolder,
+                        processedFiles = processedFiles,
+                        totalFiles = totalFiles,
+                        onStop = { stopScanning() }
+                    )
                 }
 
-                Button(
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
+                // Сообщения об ошибках
+                errorMessage?.let { message ->
+                    ErrorCard(
+                        message = message,
+                        onDismiss = { errorMessage = null }
+                    )
+                }
+
+                // Кнопки действий
+                ActionButtons(
+                    isScanning = isScanning,
+                    hasFolders = musicFolders.isNotEmpty(),
+                    onScan = { startScanning() },
+                    onStop = { stopScanning() },
+                    onBack = onBack,
+                    onSave = {
+                        scope.launch {
                             isSaving = true
                             try {
-                                if (musicFolders.isNotEmpty()) {
-                                    // Сохраняем все папки
+                                withContext(Dispatchers.IO) {
                                     db.musicFolderDao().deleteAll()
                                     musicFolders.forEach { folder ->
                                         db.musicFolderDao().insert(MusicFolder(folder))
                                     }
-
-                                    withContext(Dispatchers.Main) {
-                                        onSave(AppSettings(
-                                            deviceId = "",
-                                            musicFolder = musicFolders.first(),
-                                            lastPlayedFile = ""
-                                        ))
-                                    }
-                                    logInfo("Settings saved successfully")
                                 }
+
+                                onSave(AppSettings(
+                                    deviceId = "",
+                                    musicFolder = if (musicFolders.isNotEmpty()) musicFolders.first() else "",
+                                    lastPlayedFile = ""
+                                ))
+
+                                Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
-                                errorMessage = context.resources.getString(
-                                    R.string.error_saving,
-                                    e.message ?: ""
-                                )
-                                logError("Error saving settings", e)
+                                errorMessage = context.getString(R.string.error_saving, e.message ?: "")
                             } finally {
                                 isSaving = false
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    isSaving = isSaving
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionButtons(
+    isScanning: Boolean,
+    hasFolders: Boolean,
+    onScan: () -> Unit,
+    onStop: () -> Unit,
+    onBack: () -> Unit,
+    onSave: () -> Unit,
+    isSaving: Boolean
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (hasFolders && !isScanning) {
+            Button(
+                onClick = onScan,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.scan_folders),
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        }
+
+        if (isScanning) {
+            Button(
+                onClick = onStop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.stop_scanning),
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                enabled = !isScanning && !isSaving
+            ) {
+                Text(
+                    text = stringResource(R.string.back),
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp
+                )
+            }
+
+            Button(
+                onClick = onSave,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                enabled = hasFolders && !isScanning && !isSaving
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.save),
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanProgressCard(
+    progress: Float,
+    currentFolder: String?,
+    processedFiles: Int,
+    totalFiles: Int,
+    onStop: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Прогресс бар
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = stringResource(R.string.scanning_in_progress),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                // Ограничиваем прогресс 100%
+                val safeProgress = progress.coerceIn(0f, 1f)
+
+                LinearProgressIndicator(
+                    progress = { safeProgress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primaryContainer
+                )
+
+                Text(
+                    text = "${(safeProgress * 100).toInt()}%",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Статистика
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                currentFolder?.let { folder ->
+                    Text(
+                        text = stringResource(R.string.current_folder, folder.substringAfterLast('/')),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Показываем корректные числа
+                val safeProcessed = processedFiles.coerceAtMost(totalFiles)
+
+                Text(
+                    text = stringResource(R.string.files_processed, safeProcessed, totalFiles),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddFolderCard(
+    currentPath: String,
+    onPathChange: (String) -> Unit,
+    onAdd: () -> Unit,
+    isDisabled: Boolean
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.add_folder),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            OutlinedTextField(
+                value = currentPath,
+                onValueChange = onPathChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text(
+                        text = stringResource(R.string.music_folder_path),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.example_folder_path),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                isError = false,
+                enabled = !isDisabled,
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Button(
+                onClick = onAdd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                enabled = currentPath.isNotBlank() && !isDisabled,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.add_folder),
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderListCard(
+    folders: List<String>,
+    onRemove: (String) -> Unit,
+    isDisabled: Boolean
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.added_folders),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Badge {
+                    Text(
+                        text = "${folders.size}",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (folders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FolderOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else {
-                        Text(saveText)
+                        Text(
+                            text = stringResource(R.string.no_folders_added),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(folders) { folder ->
+                        FolderItem(
+                            path = folder,
+                            onRemove = onRemove,
+                            isDisabled = isDisabled
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderItem(
+    path: String,
+    onRemove: (String) -> Unit,
+    isDisabled: Boolean
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp)
+            )
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = path.substringAfterLast('/').ifEmpty { path },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = path,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+
+            IconButton(
+                onClick = { onRemove(path) },
+                enabled = !isDisabled,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = stringResource(R.string.remove),
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorCard(
+    message: String,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Error,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.error
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Text(
+                text = message,
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = 14.sp
+            )
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.close),
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
             }
         }
     }

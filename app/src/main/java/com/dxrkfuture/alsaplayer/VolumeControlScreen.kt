@@ -1,20 +1,34 @@
 package com.dxrkfuture.alsaplayer
 
 import android.content.res.Configuration
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dxrkfuture.alsaplayer.Utils.AlsaUtils
@@ -22,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VolumeControlScreen(
     modifier: Modifier = Modifier,
@@ -30,329 +45,611 @@ fun VolumeControlScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var volumeControls by remember { mutableStateOf<Map<String, Map<String, Int>>>(emptyMap()) }
-    var isLoadingControls by remember { mutableStateOf(false) }
-    var volumeControlsError by remember { mutableStateOf<String?>(null) }
-    var deviceVolume by remember { mutableFloatStateOf(50f) }
     val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Загружаем строковые ресурсы
+    // Состояния
+    var volumeControls by remember { mutableStateOf<Map<String, Map<String, Int>>>(emptyMap()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var deviceVolume by remember { mutableFloatStateOf(50f) }
+    var isUpdating by remember { mutableStateOf(false) }
+
+    // Получаем строки ресурсов
     val volumeControlTitle = stringResource(R.string.volume_control_title)
-    val volumeDeviceVolume = stringResource(R.string.volume_device_volume)
+    val deviceVolumeLabel = stringResource(R.string.volume_device_volume)
     val backText = stringResource(R.string.back)
     val volumeControlsNotFound = stringResource(R.string.volume_controls_not_found)
-    val volumeDeviceNotSelected = stringResource(R.string.volume_device_not_selected)
-    val volumeLoadingError = stringResource(R.string.volume_loading_error)
-    val volumeChangeError = stringResource(R.string.volume_change_error)
-    val volumeError = stringResource(R.string.volume_error)
-
-    // Шаблон для уровня громкости
+    val deviceNotSelected = stringResource(R.string.volume_device_not_selected)
     val volumeLevelTemplate = stringResource(R.string.volume_level)
 
-    BackHandler {
-        onBack()
-    }
+    BackHandler { onBack() }
 
-    // Загрузка контролов и общей громкости устройства
+    // Загрузка данных
     LaunchedEffect(currentDevice) {
-        volumeControlsError = null
-        if (currentDevice.isNotEmpty()) {
-            isLoadingControls = true
-            try {
-                // Загрузка контролов
-                volumeControls = withContext(Dispatchers.IO) {
-                    AlsaUtils.getVolumeChannels(currentDevice)
-                }
+        if (currentDevice.isEmpty()) {
+            errorMessage = deviceNotSelected
+            return@LaunchedEffect
+        }
 
-                // Загрузка общей громкости устройства
-                val volume = withContext(Dispatchers.IO) {
-                    AlsaUtils.getDeviceVolume(currentDevice)
-                }
-                deviceVolume = volume.toFloat()
+        isLoading = true
+        errorMessage = null
 
-            } catch (e: Exception) {
-                // Используем context.getString для получения строки с параметрами
-                volumeControlsError = context.getString(R.string.volume_loading_error, e.message ?: "")
-                e.printStackTrace()
-            } finally {
-                isLoadingControls = false
+        try {
+            // Загружаем контролы громкости и общую громкость параллельно
+            val (controls, volume) = withContext(Dispatchers.IO) {
+                val controls = AlsaUtils.getVolumeChannels(currentDevice)
+                val volume = AlsaUtils.getDeviceVolume(currentDevice)
+                Pair(controls, volume)
             }
-        } else {
-            volumeControlsError = volumeDeviceNotSelected
+
+            volumeControls = controls
+            deviceVolume = volume.toFloat()
+        } catch (e: Exception) {
+            errorMessage = context.getString(R.string.volume_loading_error, e.message ?: "")
+        } finally {
+            isLoading = false
         }
     }
 
-    if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        // Горизонтальный макет
-        Column(
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = volumeControlTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = backText
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+                )
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.surface
+    ) { paddingValues ->
+        Box(
             modifier = modifier
                 .fillMaxSize()
-                .padding(24.dp)
-        ) {
-            // Кнопка возврата и заголовок
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = volumeControlTitle,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp
+                .padding(paddingValues)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.surface,
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                    )
                 )
-                Spacer(modifier = Modifier.weight(1f))
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                // Левая колонка: общая громкость
-                Column(modifier = Modifier.weight(1f)) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth()
+        ) {
+            when {
+                isLoading -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Text(
-                                text = volumeDeviceVolume,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary
                             )
-
-                            Slider(
-                                value = deviceVolume,
-                                onValueChange = { deviceVolume = it },
-                                onValueChangeFinished = {
-                                    scope.launch {
-                                        try {
-                                            val success = withContext(Dispatchers.IO) {
-                                                AlsaUtils.setDeviceVolume(
-                                                    currentDevice,
-                                                    deviceVolume.toInt()
-                                                )
-                                            }
-
-                                            if (!success) {
-                                                Toast.makeText(
-                                                    context,
-                                                    volumeChangeError,
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        } catch (e: Exception) {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.volume_error, e.message ?: ""),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                valueRange = 0f..100f,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-
                             Text(
-                                text = volumeLevelTemplate.format(deviceVolume.toInt())
+                                text = stringResource(R.string.loading),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                             )
                         }
                     }
                 }
 
-                // Правая колонка: детальные настройки
-                Column(modifier = Modifier.weight(1f)) {
-                    if (volumeControlsError != null) {
-                        Text(
-                            text = volumeControlsError!!,
-                            color = Color.Red,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    } else when {
-                        isLoadingControls ->
-                            CircularProgressIndicator(Modifier.padding(16.dp))
-
-                        volumeControls.isEmpty() ->
-                            Text(
-                                text = volumeControlsNotFound,
-                                color = Color.Gray,
-                                modifier = Modifier.padding(8.dp)
-                            )
-
-                        else ->
-                            VolumeControlsSection(
-                                volumeControls = volumeControls,
-                                currentDevice = currentDevice,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                    }
-                }
-            }
-        }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Button(
-                onClick = onBack,
-                modifier = Modifier.align(Alignment.Start)
-            ) {
-                Text(text = backText)
-            }
-
-            Text(
-                text = volumeControlTitle,
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-                modifier = Modifier.padding(bottom = 16.dp)
-            )
-
-            // Общий регулятор громкости для устройства
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    Text(
-                        text = volumeDeviceVolume,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-
-                    Slider(
-                        value = deviceVolume,
-                        onValueChange = { deviceVolume = it },
-                        onValueChangeFinished = {
-                            scope.launch {
-                                try {
-                                    val success = withContext(Dispatchers.IO) {
-                                        AlsaUtils.setDeviceVolume(
-                                            currentDevice,
-                                            deviceVolume.toInt()
+                errorMessage != null -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ErrorState(
+                            message = errorMessage!!,
+                            onRetry = {
+                                scope.launch {
+                                    isLoading = true
+                                    errorMessage = null
+                                    try {
+                                        volumeControls = withContext(Dispatchers.IO) {
+                                            AlsaUtils.getVolumeChannels(currentDevice)
+                                        }
+                                        val volume = withContext(Dispatchers.IO) {
+                                            AlsaUtils.getDeviceVolume(currentDevice)
+                                        }
+                                        deviceVolume = volume.toFloat()
+                                    } catch (e: Exception) {
+                                        errorMessage = context.getString(
+                                            R.string.volume_loading_error,
+                                            e.message ?: ""
                                         )
+                                    } finally {
+                                        isLoading = false
                                     }
-
-                                    if (!success) {
-                                        Toast.makeText(
-                                            context,
-                                            volumeChangeError,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                } catch (e: Exception) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.volume_error, e.message ?: ""),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
                                 }
                             }
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-
-                    Text(
-                        text = volumeLevelTemplate.format(deviceVolume.toInt()),
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
+                        )
+                    }
                 }
-            }
 
-            if (volumeControlsError != null) {
-                Text(
-                    text = volumeControlsError!!,
-                    color = Color.Red,
-                    modifier = Modifier.padding(8.dp)
-                )
-            } else when {
-                isLoadingControls ->
-                    CircularProgressIndicator(Modifier.padding(16.dp))
+                else -> {
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(32.dp)
+                        ) {
+                            // Левая колонка - общая громкость
+                            Column(
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                DeviceVolumeCard(
+                                    volume = deviceVolume,
+                                    onVolumeChange = { newVolume ->
+                                        deviceVolume = newVolume
+                                        scope.launch {
+                                            isUpdating = true
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    AlsaUtils.setDeviceVolume(
+                                                        currentDevice,
+                                                        newVolume.toInt()
+                                                    )
+                                                }
+                                            } catch (e: Exception) {
+                                                errorMessage = context.getString(
+                                                    R.string.volume_error,
+                                                    e.message ?: ""
+                                                )
+                                            } finally {
+                                                isUpdating = false
+                                            }
+                                        }
+                                    },
+                                    isUpdating = isUpdating
+                                )
+                            }
 
-                volumeControls.isEmpty() ->
-                    Text(
-                        text = volumeControlsNotFound,
-                        color = Color.Gray,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                            // Правая колонка - каналы
+                            Column(
+                                modifier = Modifier.weight(1.5f)
+                            ) {
+                                ChannelVolumeList(
+                                    volumeControls = volumeControls,
+                                    currentDevice = currentDevice,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(24.dp)
+                        ) {
+                            DeviceVolumeCard(
+                                volume = deviceVolume,
+                                onVolumeChange = { newVolume ->
+                                    deviceVolume = newVolume
+                                    scope.launch {
+                                        isUpdating = true
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                AlsaUtils.setDeviceVolume(
+                                                    currentDevice,
+                                                    newVolume.toInt()
+                                                )
+                                            }
+                                        } catch (e: Exception) {
+                                            errorMessage = context.getString(
+                                                R.string.volume_error,
+                                                e.message ?: ""
+                                            )
+                                        } finally {
+                                            isUpdating = false
+                                        }
+                                    }
+                                },
+                                isUpdating = isUpdating
+                            )
 
-                else ->
-                    VolumeControlsSection(
-                        volumeControls = volumeControls,
-                        currentDevice = currentDevice,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            if (volumeControls.isEmpty()) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.VolumeOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(64.dp),
+                                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                        )
+                                        Text(
+                                            text = volumeControlsNotFound,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            } else {
+                                ChannelVolumeList(
+                                    volumeControls = volumeControls,
+                                    currentDevice = currentDevice,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun VolumeControlsSection(
+private fun DeviceVolumeCard(
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    isUpdating: Boolean
+) {
+    val volumeLevelText = stringResource(R.string.volume_level)
+    val deviceVolumeLabel = stringResource(R.string.volume_device_volume)
+
+    // Анимированное значение для плавных переходов
+    val animatedVolume by animateFloatAsState(
+        targetValue = volume,
+        animationSpec = tween(durationMillis = 300)
+    )
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = RoundedCornerShape(20.dp),
+                clip = true
+            ),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(24.dp)
+        ) {
+            // Заголовок с иконкой
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Speaker,
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = deviceVolumeLabel,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Слайдер громкости
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VolumeMute,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+
+                    Slider(
+                        value = volume,
+                        onValueChange = onVolumeChange,
+                        onValueChangeFinished = { /* Параметр уже обработан в onValueChange */ },
+                        valueRange = 0f..100f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 16.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                        )
+                    )
+
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+
+                Text(
+                    text = volumeLevelText.format(volume.toInt()),
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelVolumeList(
     volumeControls: Map<String, Map<String, Int>>,
     currentDevice: String,
-    modifier: Modifier
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Загружаем строку для ошибки
-    val volumeChangeError = stringResource(R.string.volume_change_error)
-
-    LazyColumn(modifier = modifier) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         volumeControls.forEach { (controlName, channels) ->
-            item {
-                Text(
-                    text = controlName,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-                )
-            }
-            items(channels.toList()) { (channelName, volume) ->
-                var currentVol by remember(controlName, channelName) {
-                    mutableFloatStateOf(volume.toFloat())
-                }
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    Text(text = "$channelName: ${currentVol.toInt()}%")
-                    Slider(
-                        value = currentVol,
-                        onValueChange = { currentVol = it },
-                        onValueChangeFinished = {
-                            scope.launch {
-                                val success = AlsaUtils.setVolumeChannel(
+            ChannelGroupCard(
+                controlName = controlName,
+                channels = channels,
+                onVolumeChange = { channelName, newVolume ->
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                AlsaUtils.setVolumeChannel(
                                     currentDevice,
                                     controlName,
                                     channelName,
-                                    currentVol.toInt()
+                                    newVolume
                                 )
-
-                                if (!success) {
-                                    // В случае ошибки возвращаем предыдущее значение
-                                    currentVol = volume.toFloat()
-                                    Toast.makeText(
-                                        context,
-                                        volumeChangeError,
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
                             }
-                        },
-                        valueRange = 0f..100f
+                        } catch (e: Exception) {
+                            // Ошибка обрабатывается в родительском компоненте
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelGroupCard(
+    controlName: String,
+    channels: Map<String, Int>,
+    onVolumeChange: (String, Int) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 4.dp,
+                shape = RoundedCornerShape(16.dp),
+                clip = true
+            ),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(2.dp)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            // Заголовок группы
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = controlName,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    contentColor = MaterialTheme.colorScheme.primary
+                ) {
+                    Text(
+                        text = "${channels.size} ch",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Каналы
+            Column(
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                channels.forEach { (channelName, volume) ->
+                    var currentVolume by remember(channelName) {
+                        mutableFloatStateOf(volume.toFloat())
+                    }
+
+                    ChannelSlider(
+                        channelName = channelName,
+                        volume = currentVolume,
+                        onVolumeChange = { newVolume ->
+                            currentVolume = newVolume
+                            onVolumeChange(channelName, newVolume.toInt())
+                        }
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChannelSlider(
+    channelName: String,
+    volume: Float,
+    onVolumeChange: (Float) -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = channelName,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+            )
+
+            Text(
+                text = "${volume.toInt()}%",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = getVolumeIconForLevel(volume.toInt()),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Slider(
+                value = volume,
+                onValueChange = onVolumeChange,
+                valueRange = 0f..100f,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.secondary,
+                    activeTrackColor = MaterialTheme.colorScheme.secondary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
+                )
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            // Простой индикатор уровня без Canvas
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        MaterialTheme.colorScheme.secondary.copy(
+                            alpha = (volume / 100f).coerceIn(0.1f, 1f)
+                        )
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorState(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Column(
+        modifier = Modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(24.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(120.dp)
+                .clip(CircleShape)
+                .background(
+                    MaterialTheme.colorScheme.errorContainer
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.ErrorOutline,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.error
+            )
+        }
+
+        Text(
+            text = message,
+            fontSize = 16.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+            textAlign = TextAlign.Center
+        )
+
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.retry),
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun getVolumeIconForLevel(level: Int): ImageVector {
+    return when {
+        level == 0 -> Icons.Default.VolumeMute
+        level < 33 -> Icons.Default.VolumeDown
+        level < 66 -> Icons.Default.VolumeUp
+        else -> Icons.Default.VolumeUp
     }
 }

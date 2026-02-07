@@ -1,0 +1,788 @@
+#include "AudioMetadata.h"
+#include <cstring>
+#include <android/log.h>
+#include <algorithm>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <fstream>
+#include <cctype>
+#include <memory>
+
+// Добавляем недостающие заголовки TagLib
+#include <taglib/apefile.h>
+#include <taglib/wavpackfile.h>
+#include <taglib/vorbisfile.h>
+#include <taglib/opusfile.h>
+#include <taglib/asffile.h>
+#include <taglib/apetag.h>  // Для APE::Tag
+
+#define LOG_TAG "AudioMetadata"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// Вспомогательная функция для получения имени файла без расширения
+static std::string getFileNameWithoutExtension(const std::string& filepath) {
+    size_t lastSlash = filepath.find_last_of("/\\");
+    std::string filename = (lastSlash != std::string::npos) ?
+                           filepath.substr(lastSlash + 1) : filepath;
+
+    size_t lastDot = filename.find_last_of('.');
+    if (lastDot != std::string::npos) {
+        return filename.substr(0, lastDot);
+    }
+    return filename;
+}
+
+// Вспомогательная функция для приведения к нижнему регистру
+static std::string toLower(const std::string& str) {
+    std::string result = str;
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c){ return std::tolower(c); });
+    return result;
+}
+
+// Вспомогательная функция для обрезки строк
+static std::string trim(const std::string& str) {
+    size_t start = 0;
+    size_t end = str.length();
+
+    while (start < end && std::isspace(str[start])) start++;
+    while (end > start && std::isspace(str[end - 1])) end--;
+
+    return str.substr(start, end - start);
+}
+
+AudioMetadataScanner::AudioMetadataScanner() {
+    av_log_set_level(AV_LOG_ERROR);
+}
+
+AudioMetadataScanner::~AudioMetadataScanner() {
+}
+
+bool AudioMetadataScanner::endsWithIgnoreCase(const std::string& str, const std::string& suffix) {
+    if (str.length() < suffix.length()) return false;
+
+    std::string strLower = toLower(str);
+    std::string suffixLower = toLower(suffix);
+
+    return strLower.compare(strLower.length() - suffixLower.length(),
+                            suffixLower.length(), suffixLower) == 0;
+}
+
+void AudioMetadataScanner::getBasicFileInfo(const std::string& filepath, AudioMetadataNative& metadata) {
+    struct stat fileStat;
+    if (stat(filepath.c_str(), &fileStat) == 0) {
+        metadata.lastModified = fileStat.st_mtime;
+        metadata.fileSize = fileStat.st_size;
+    }
+}
+
+AudioMetadataNative AudioMetadataScanner::scanFile(const std::string& filepath) {
+    AudioMetadataNative metadata;
+    metadata.path = filepath;
+
+    // Получаем базовую информацию о файле
+    getBasicFileInfo(filepath, metadata);
+
+    // Попробуем использовать TagLib для извлечения обложки (более надежно)
+    metadata.coverData = extractCoverWithTagLib(filepath);
+    if (!metadata.coverData.empty()) {
+        metadata.coverMimeType = detectMimeType(metadata.coverData.data(), metadata.coverData.size());
+    }
+
+    // Используем FFmpeg для получения технической информации и метаданных
+    AVFormatContext* fmtCtx = nullptr;
+    AVCodecParameters* codecPar = nullptr;
+    const AVCodec* codec = nullptr;
+
+    // Открываем файл
+    if (avformat_open_input(&fmtCtx, filepath.c_str(), nullptr, nullptr) < 0) {
+        LOGE("Cannot open file with FFmpeg: %s", filepath.c_str());
+        // Если FFmpeg не открыл файл, все равно возвращаем то, что есть
+        if (metadata.title.empty()) {
+            metadata.title = getFileNameWithoutExtension(filepath);
+        }
+        return metadata;
+    }
+
+    // Получаем информацию о потоках
+    if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+        LOGW("Cannot find stream info: %s", filepath.c_str());
+        avformat_close_input(&fmtCtx);
+        return metadata;
+    }
+
+    // Ищем аудио поток
+    int audioStreamIndex = -1;
+    for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
+        AVStream* stream = fmtCtx->streams[i];
+        if (!stream || !stream->codecpar) continue;
+
+        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            audioStreamIndex = i;
+            codecPar = stream->codecpar;
+            break;
+        }
+    }
+
+    if (audioStreamIndex == -1 || !codecPar) {
+        LOGW("No audio stream found or codecpar is null: %s", filepath.c_str());
+        avformat_close_input(&fmtCtx);
+        return metadata;
+    }
+
+    // Получаем кодеки
+    codec = avcodec_find_decoder(codecPar->codec_id);
+    if (!codec) {
+        LOGW("Unsupported codec: %s", filepath.c_str());
+        avformat_close_input(&fmtCtx);
+        return metadata;
+    }
+
+    // Заполняем техническую информацию
+    metadata.sampleRate = codecPar->sample_rate;
+    metadata.channels = codecPar->ch_layout.nb_channels;
+
+    // Битовая глубина
+    AVSampleFormat sampleFormat = (AVSampleFormat)codecPar->format;
+    if (sampleFormat != AV_SAMPLE_FMT_NONE) {
+        metadata.bitDepth = av_get_bytes_per_sample(sampleFormat) * 8;
+    } else {
+        metadata.bitDepth = 0;
+    }
+
+    // Длительность
+    if (fmtCtx->duration != AV_NOPTS_VALUE) {
+        metadata.durationMs = (fmtCtx->duration * 1000) / AV_TIME_BASE;
+    } else if (fmtCtx->streams[audioStreamIndex]->duration != AV_NOPTS_VALUE) {
+        AVRational timeBase = fmtCtx->streams[audioStreamIndex]->time_base;
+        int64_t duration = fmtCtx->streams[audioStreamIndex]->duration;
+        metadata.durationMs = (duration * 1000 * timeBase.num) / timeBase.den;
+    } else {
+        metadata.durationMs = 0;
+    }
+
+    metadata.bitRate = codecPar->bit_rate > 0 ? codecPar->bit_rate : 0;
+
+    // Название кодека
+    const char* codecName = avcodec_get_name(codecPar->codec_id);
+    if (codecName) {
+        metadata.codec = codecName;
+    } else {
+        metadata.codec = "Unknown";
+    }
+
+    // Формат семплов
+    if (sampleFormat != AV_SAMPLE_FMT_NONE) {
+        const char* fmtName = av_get_sample_fmt_name(sampleFormat);
+        if (fmtName) {
+            metadata.format = fmtName;
+        } else {
+            metadata.format = "Unknown";
+        }
+    } else {
+        metadata.format = "Unknown";
+    }
+
+    // Получаем метаданные из всех возможных источников
+    if (fmtCtx->metadata) {
+        parseTags(fmtCtx->metadata, metadata);
+    }
+
+    // Ищем метаданные в потоке
+    if (fmtCtx->streams[audioStreamIndex]->metadata) {
+        parseTags(fmtCtx->streams[audioStreamIndex]->metadata, metadata);
+    }
+
+    // Также проверяем метаданные во ВСЕХ потоках
+    for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
+        if (i != audioStreamIndex && fmtCtx->streams[i]->metadata) {
+            parseTags(fmtCtx->streams[i]->metadata, metadata);
+        }
+    }
+
+    // Если обложка не найдена через TagLib, пробуем через FFmpeg
+    if (metadata.coverData.empty()) {
+        if (!extractCoverFromStream(fmtCtx, metadata)) {
+            extractCoverFromTags(fmtCtx, metadata);
+        }
+    }
+
+    // Закрываем контекст
+    avformat_close_input(&fmtCtx);
+
+    // Если заголовок пустой, используем имя файла
+    if (metadata.title.empty()) {
+        metadata.title = getFileNameWithoutExtension(filepath);
+    }
+
+    LOGI("Scanned metadata for: %s, duration: %ld ms, artist: %s, album: %s, cover: %zu bytes",
+         filepath.c_str(), metadata.durationMs,
+         metadata.artist.c_str(), metadata.album.c_str(),
+         metadata.coverData.size());
+
+    return metadata;
+}
+
+void AudioMetadataScanner::parseTags(AVDictionary* dict, AudioMetadataNative& metadata) {
+    if (!dict) return;
+
+    AVDictionaryEntry* tag = nullptr;
+    while ((tag = av_dict_get(dict, "", tag, AV_DICT_IGNORE_SUFFIX))) {
+        if (!tag->key || !tag->value) continue;
+
+        std::string key = toLower(tag->key);
+        std::string value = trim(tag->value);
+
+        if (key == "title" || key == "titel") {
+            metadata.title = value;
+        } else if (key == "artist" || key == "album_artist" || key == "album artist" ||
+                   key == "performer" || key == "author") {
+            if (metadata.artist.empty() || metadata.artist == "Unknown Artist") {
+                metadata.artist = value;
+            }
+        } else if (key == "album") {
+            metadata.album = value;
+        } else if (key == "genre") {
+            metadata.genre = value;
+        } else if (key == "comment" || key == "description") {
+            metadata.comment = value;
+        } else if (key == "composer") {
+            metadata.composer = value;
+        } else if (key == "date" || key == "year" || key == "original year") {
+            metadata.year = value;
+        } else if (key == "track" || key == "tracknumber" || key == "track number") {
+            metadata.track = value;
+        } else if (key == "disc" || key == "discnumber" || key == "disc number") {
+            metadata.disc = value;
+        } else if (key == "album_artist_sort" || key == "artistsort") {
+            if (metadata.artist.empty()) {
+                metadata.artist = value;
+            }
+        } else if (key == "title_sort") {
+            if (metadata.title.empty()) {
+                metadata.title = value;
+            }
+        } else if (key == "album_sort") {
+            if (metadata.album.empty()) {
+                metadata.album = value;
+            }
+        } else if (key == "albumartist") {
+            metadata.album_artist = value;
+        } else if (key == "isrc") {
+            metadata.isrc = value;
+        } else if (key == "encoder") {
+            metadata.encoder = value;
+        } else if (key == "mood") {
+            metadata.mood = value;
+        } else if (key == "lyrics") {
+            metadata.lyrics = value;
+        } else if (key == "lyric") {
+            metadata.lyrics = value;
+        } else {
+            // Сохраняем все остальные теги
+            if (!value.empty()) {
+                metadata.extraTags[key] = value;
+            }
+        }
+    }
+}
+
+std::string AudioMetadataScanner::detectMimeTypeFromExtension(const std::string& filepath) {
+    if (endsWithIgnoreCase(filepath, ".mp3")) return "audio/mpeg";
+    if (endsWithIgnoreCase(filepath, ".flac")) return "audio/flac";
+    if (endsWithIgnoreCase(filepath, ".m4a") || endsWithIgnoreCase(filepath, ".mp4")) return "audio/mp4";
+    if (endsWithIgnoreCase(filepath, ".wav")) return "audio/wav";
+    if (endsWithIgnoreCase(filepath, ".aiff") || endsWithIgnoreCase(filepath, ".aif")) return "audio/aiff";
+    if (endsWithIgnoreCase(filepath, ".ogg") || endsWithIgnoreCase(filepath, ".oga")) return "audio/ogg";
+    if (endsWithIgnoreCase(filepath, ".opus")) return "audio/opus";
+    if (endsWithIgnoreCase(filepath, ".wma")) return "audio/x-ms-wma";
+    if (endsWithIgnoreCase(filepath, ".ape")) return "audio/x-ape";
+    if (endsWithIgnoreCase(filepath, ".wv")) return "audio/x-wavpack";
+    if (endsWithIgnoreCase(filepath, ".dsf")) return "audio/dsd";
+    if (endsWithIgnoreCase(filepath, ".dff")) return "audio/dsd";
+    if (endsWithIgnoreCase(filepath, ".mka")) return "audio/x-matroska";
+    if (endsWithIgnoreCase(filepath, ".webm")) return "audio/webm";
+
+    return "application/octet-stream";
+}
+
+// Реализация методов для извлечения обложек через TagLib
+
+std::vector<uint8_t> AudioMetadataScanner::extractMP3Cover(TagLib::MPEG::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.ID3v2Tag()) {
+        const auto& frameList = file.ID3v2Tag()->frameList("APIC");
+        if (!frameList.isEmpty()) {
+            if (auto* frame = dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frameList.front())) {
+                TagLib::ByteVector data = frame->picture();
+                coverData.assign(data.data(), data.data() + data.size());
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractFLACCover(TagLib::FLAC::File& file) {
+    std::vector<uint8_t> coverData;
+
+    const auto& pictureList = file.pictureList();
+    if (!pictureList.isEmpty()) {
+        TagLib::ByteVector data = pictureList[0]->data();
+        coverData.assign(data.data(), data.data() + data.size());
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractMP4Cover(TagLib::MP4::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.tag()) {
+        if (auto* mp4Tag = dynamic_cast<TagLib::MP4::Tag*>(file.tag())) {
+            const auto& items = mp4Tag->itemMap();
+            if (items.contains("covr")) {
+                TagLib::MP4::CoverArtList coverArtList = items["covr"].toCoverArtList();
+                if (!coverArtList.isEmpty()) {
+                    TagLib::ByteVector data = coverArtList.front().data();
+                    coverData.assign(data.data(), data.data() + data.size());
+                }
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractOGGCover(TagLib::Ogg::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(file.tag())) {
+        const auto& pictureList = xiph->pictureList();
+        if (!pictureList.isEmpty()) {
+            TagLib::ByteVector data = pictureList[0]->data();
+            coverData.assign(data.data(), data.data() + data.size());
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractWAVCover(TagLib::RIFF::WAV::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.ID3v2Tag()) {
+        const auto& frameList = file.ID3v2Tag()->frameList("APIC");
+        if (!frameList.isEmpty()) {
+            if (auto* frame = dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frameList.front())) {
+                TagLib::ByteVector data = frame->picture();
+                coverData.assign(data.data(), data.data() + data.size());
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractAIFFCover(TagLib::RIFF::AIFF::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.tag()) {
+        if (auto* tag = dynamic_cast<TagLib::ID3v2::Tag*>(file.tag())) {
+            const auto& frameList = tag->frameList("APIC");
+            if (!frameList.isEmpty()) {
+                if (auto* frame = dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frameList.front())) {
+                    TagLib::ByteVector data = frame->picture();
+                    coverData.assign(data.data(), data.data() + data.size());
+                }
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractASFCover(TagLib::ASF::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.tag()) {
+        if (auto* asfTag = dynamic_cast<TagLib::ASF::Tag*>(file.tag())) {
+            const auto& attrList = asfTag->attributeListMap();
+            if (attrList.contains("WM/Picture")) {
+                const auto& pictures = attrList["WM/Picture"];
+                if (!pictures.isEmpty()) {
+                    const auto& picAttr = pictures.front();
+                    TagLib::ASF::Picture asfPic = picAttr.toPicture();
+                    if (asfPic.isValid()) {
+                        TagLib::ByteVector data = asfPic.picture();
+                        coverData.assign(data.data(), data.data() + data.size());
+                    }
+                }
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractAPECover(TagLib::APE::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.APETag()) {
+        const auto& itemMap = file.APETag()->itemListMap();
+        if (itemMap.contains("Cover Art (Front)")) {
+            TagLib::ByteVector data = itemMap["Cover Art (Front)"].binaryData();
+            coverData.assign(data.data(), data.data() + data.size());
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractWavPackCover(TagLib::WavPack::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (file.APETag()) {
+        const auto& itemMap = file.APETag()->itemListMap();
+        if (itemMap.contains("Cover Art (Front)")) {
+            TagLib::ByteVector data = itemMap["Cover Art (Front)"].binaryData();
+            coverData.assign(data.data(), data.data() + data.size());
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractGenericCover(TagLib::File& file) {
+    std::vector<uint8_t> coverData;
+
+    if (!file.tag()) return coverData;
+
+    // Пробуем разные подходы для разных типов тегов
+    if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(file.tag())) {
+        const auto& frameList = id3v2->frameList("APIC");
+        if (!frameList.isEmpty()) {
+            if (auto* frame = dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frameList.front())) {
+                TagLib::ByteVector data = frame->picture();
+                coverData.assign(data.data(), data.data() + data.size());
+            }
+        }
+    }
+
+    return coverData;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractCoverWithTagLib(const std::string& filepath) {
+    std::vector<uint8_t> coverData;
+
+    try {
+        auto stream = std::make_unique<TagLib::FileStream>(filepath.c_str(), true);
+        if (!stream->isOpen()) {
+            return coverData;
+        }
+
+        // Определяем тип файла по расширению
+        if (endsWithIgnoreCase(filepath, ".mp3")) {
+            TagLib::MPEG::File file(stream.get(), false);
+            if (file.isValid()) {
+                coverData = extractMP3Cover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".flac")) {
+            TagLib::FLAC::File file(stream.get(), false);
+            if (file.isValid()) {
+                coverData = extractFLACCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".m4a") || endsWithIgnoreCase(filepath, ".mp4")) {
+            TagLib::MP4::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractMP4Cover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".ogg") || endsWithIgnoreCase(filepath, ".oga")) {
+            TagLib::Ogg::Vorbis::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractOGGCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".opus")) {
+            TagLib::Ogg::Opus::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractOGGCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".wav")) {
+            TagLib::RIFF::WAV::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractWAVCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".aiff") || endsWithIgnoreCase(filepath, ".aif")) {
+            TagLib::RIFF::AIFF::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractAIFFCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".wma")) {
+            TagLib::ASF::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractASFCover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".ape")) {
+            TagLib::APE::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractAPECover(file);
+            }
+        }
+        else if (endsWithIgnoreCase(filepath, ".wv")) {
+            TagLib::WavPack::File file(stream.get());
+            if (file.isValid()) {
+                coverData = extractWavPackCover(file);
+            }
+        }
+        else {
+            // Универсальный подход для других форматов
+            TagLib::FileRef ref(stream.get());
+            if (!ref.isNull() && ref.file()) {
+                coverData = extractGenericCover(*ref.file());
+            }
+        }
+
+        // Освобождаем stream вручную, так как TagLib не всегда делает это
+        delete stream.release();
+
+    } catch (const std::exception& e) {
+        LOGE("TagLib exception for %s: %s", filepath.c_str(), e.what());
+    } catch (...) {
+        LOGE("Unknown TagLib exception for %s", filepath.c_str());
+    }
+
+    return coverData;
+}
+
+bool AudioMetadataScanner::extractCoverFromStream(AVFormatContext* fmtCtx, AudioMetadataNative& metadata) {
+    if (!fmtCtx) return false;
+
+    for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
+        AVStream* stream = fmtCtx->streams[i];
+        if (!stream) continue;
+
+        if (stream->disposition & AV_DISPOSITION_ATTACHED_PIC) {
+            AVPacket& pkt = stream->attached_pic;
+            if (pkt.data && pkt.size > 0 && pkt.size <= AudioMetadataNative::MAX_COVER_SIZE) {
+                metadata.coverData.assign(pkt.data, pkt.data + pkt.size);
+                metadata.coverMimeType = detectMimeType(pkt.data, pkt.size);
+
+                LOGI("Extracted cover from stream: %zu bytes, type: %s",
+                     metadata.coverData.size(), metadata.coverMimeType.c_str());
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool AudioMetadataScanner::extractCoverFromTags(AVFormatContext* fmtCtx, AudioMetadataNative& metadata) {
+    if (!fmtCtx) return false;
+
+    // Ищем обложку в тегах APIC (ID3v2) или METADATA_BLOCK_PICTURE (FLAC)
+    AVDictionary* dict = fmtCtx->metadata;
+    if (!dict) return false;
+
+    AVDictionaryEntry* tag = nullptr;
+    while ((tag = av_dict_get(dict, "", tag, AV_DICT_IGNORE_SUFFIX))) {
+        if (!tag->key || !tag->value) continue;
+
+        std::string key = toLower(tag->key);
+
+        // Проверяем различные ключи, которые могут содержать обложку
+        if (key == "apic" || key == "cover" || key == "coverart" ||
+            key == "metadata_block_picture" || key == "picture" ||
+            key == "covr") { // Для MP4
+
+            const uint8_t* data = reinterpret_cast<const uint8_t*>(tag->value);
+            size_t data_size = strlen(tag->value);
+
+            if (data_size > 0 && data_size <= AudioMetadataNative::MAX_COVER_SIZE) {
+                // Проверяем, похожи ли данные на изображение
+                if (data_size >= 4) {
+                    // Проверка на PNG
+                    if (data[0] == 0x89 && data[1] == 0x50 &&
+                        data[2] == 0x4E && data[3] == 0x47) {
+                        metadata.coverData.assign(data, data + data_size);
+                        metadata.coverMimeType = "image/png";
+                        LOGI("Extracted PNG cover from tags: %zu bytes", data_size);
+                        return true;
+                    }
+                        // Проверка на JPEG
+                    else if (data[0] == 0xFF && data[1] == 0xD8 &&
+                             data[2] == 0xFF && (data[3] == 0xE0 || data[3] == 0xE1 || data[3] == 0xE8)) {
+                        metadata.coverData.assign(data, data + data_size);
+                        metadata.coverMimeType = "image/jpeg";
+                        LOGI("Extracted JPEG cover from tags: %zu bytes", data_size);
+                        return true;
+                    }
+                        // Проверка на BMP
+                    else if (data[0] == 0x42 && data[1] == 0x4D) {
+                        metadata.coverData.assign(data, data + data_size);
+                        metadata.coverMimeType = "image/bmp";
+                        LOGI("Extracted BMP cover from tags: %zu bytes", data_size);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+std::string AudioMetadataScanner::detectMimeType(const uint8_t* data, size_t size) {
+    if (!data || size < 4) return "application/octet-stream";
+
+    // Проверка JPEG
+    if (size >= 2 && data[0] == 0xFF && data[1] == 0xD8) {
+        return "image/jpeg";
+    }
+
+    // Проверка PNG
+    if (size >= 8 && data[0] == 0x89 && data[1] == 0x50 &&
+        data[2] == 0x4E && data[3] == 0x47 &&
+        data[4] == 0x0D && data[5] == 0x0A &&
+        data[6] == 0x1A && data[7] == 0x0A) {
+        return "image/png";
+    }
+
+    // Проверка BMP
+    if (size >= 2 && data[0] == 0x42 && data[1] == 0x4D) {
+        return "image/bmp";
+    }
+
+    // Проверка GIF
+    if (size >= 6 && data[0] == 0x47 && data[1] == 0x49 &&
+        data[2] == 0x46 && data[3] == 0x38 &&
+        (data[4] == 0x37 || data[4] == 0x39) && data[5] == 0x61) {
+        return "image/gif";
+    }
+
+    // Проверка WebP
+    if (size >= 12 && data[0] == 0x52 && data[1] == 0x49 &&
+        data[2] == 0x46 && data[3] == 0x46 &&
+        data[8] == 0x57 && data[9] == 0x45 &&
+        data[10] == 0x42 && data[11] == 0x50) {
+        return "image/webp";
+    }
+
+    return "application/octet-stream";
+}
+
+bool AudioMetadataScanner::getTechnicalInfo(const std::string& filepath,
+                                            int* sampleRate, int* channels,
+                                            int64_t* durationMs, std::string* format) {
+    AVFormatContext* fmtCtx = nullptr;
+
+    if (avformat_open_input(&fmtCtx, filepath.c_str(), nullptr, nullptr) < 0) {
+        return false;
+    }
+
+    if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+        avformat_close_input(&fmtCtx);
+        return false;
+    }
+
+    // Ищем аудио поток
+    for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
+        AVStream* stream = fmtCtx->streams[i];
+        if (!stream || !stream->codecpar) continue;
+
+        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            AVCodecParameters* codecPar = stream->codecpar;
+
+            if (sampleRate) *sampleRate = codecPar->sample_rate;
+            if (channels) *channels = codecPar->ch_layout.nb_channels;
+
+            // Формат семплов
+            AVSampleFormat sampleFormat = (AVSampleFormat)codecPar->format;
+            if (format && sampleFormat != AV_SAMPLE_FMT_NONE) {
+                const char* fmtName = av_get_sample_fmt_name(sampleFormat);
+                if (fmtName) {
+                    *format = fmtName;
+                } else {
+                    *format = "Unknown";
+                }
+            }
+
+            if (durationMs) {
+                if (fmtCtx->duration != AV_NOPTS_VALUE) {
+                    *durationMs = (fmtCtx->duration * 1000) / AV_TIME_BASE;
+                } else if (stream->duration != AV_NOPTS_VALUE) {
+                    AVRational timeBase = stream->time_base;
+                    *durationMs = (stream->duration * 1000 * timeBase.num) / timeBase.den;
+                } else {
+                    *durationMs = 0;
+                }
+            }
+
+            avformat_close_input(&fmtCtx);
+            return true;
+        }
+    }
+
+    avformat_close_input(&fmtCtx);
+    return false;
+}
+
+std::vector<uint8_t> AudioMetadataScanner::extractCover(const std::string& filepath,
+                                                        std::string* mimeType,
+                                                        int* width, int* height) {
+    std::vector<uint8_t> empty;
+
+    // Сначала пробуем через TagLib
+    std::vector<uint8_t> coverData = extractCoverWithTagLib(filepath);
+
+    if (coverData.empty()) {
+        // Если TagLib не нашел, пробуем через FFmpeg
+        AVFormatContext* fmtCtx = nullptr;
+
+        if (avformat_open_input(&fmtCtx, filepath.c_str(), nullptr, nullptr) < 0) {
+            return empty;
+        }
+
+        if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+            avformat_close_input(&fmtCtx);
+            return empty;
+        }
+
+        // Ищем обложку в потоках
+        for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
+            AVStream* stream = fmtCtx->streams[i];
+            if (!stream) continue;
+
+            if (stream->disposition & AV_DISPOSITION_ATTACHED_PIC) {
+                AVPacket& pkt = stream->attached_pic;
+                if (pkt.data && pkt.size > 0) {
+                    coverData.assign(pkt.data, pkt.data + pkt.size);
+                    break;
+                }
+            }
+        }
+
+        avformat_close_input(&fmtCtx);
+    }
+
+    if (!coverData.empty()) {
+        if (mimeType) {
+            *mimeType = detectMimeType(coverData.data(), coverData.size());
+        }
+        if (width) *width = 0;
+        if (height) *height = 0;
+    }
+
+    return coverData;
+}

@@ -3,6 +3,8 @@ package com.dxrkfuture.alsaplayer.Utils
 import android.content.Context
 import androidx.room.*
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
@@ -13,14 +15,42 @@ data class AudioMetadataEntity(
     val title: String? = null,
     val artist: String? = null,
     val album: String? = null,
+    val genre: String? = null,
+    val year: Int = 0,
+    val track: Int = 0,
+    val disc: Int = 0,
+    val composer: String? = null,
+    val comment: String? = null,
+    @ColumnInfo(name = "album_artist")
+    val albumArtist: String? = null,
+    @ColumnInfo(name = "isrc")
+    val isrc: String? = null,
+    @ColumnInfo(name = "encoder")
+    val encoder: String? = null,
+    @ColumnInfo(name = "mood")
+    val mood: String? = null,
+    @ColumnInfo(name = "lyrics")
+    val lyrics: String? = null,
     val sampleRate: Int,
     val channels: Int,
     val bitsPerSample: Int,
     val format: String,
     val duration: Long,
+    val bitRate: Long = 0,
+    val codec: String? = null,
     val lastModified: Long,
+    @ColumnInfo(name = "file_size")
+    val fileSize: Long = 0,
+    @ColumnInfo(name = "cover_path")  // Новое поле: путь к файлу обложки
+    val coverPath: String? = null,
+    @ColumnInfo(name = "cover_mime_type")
+    val coverMimeType: String? = null,
+    @ColumnInfo(name = "cover_width")
+    val coverWidth: Int = 0,
+    @ColumnInfo(name = "cover_height")
+    val coverHeight: Int = 0,
     @ColumnInfo(name = "track_id", index = true)
-    val trackId: Long = 0 // ID трека для быстрого доступа
+    val trackId: Long = 0
 )
 
 @Entity(tableName = "library_state")
@@ -162,6 +192,12 @@ interface AudioMetadataDao {
         LIMIT 1
     """)
     suspend fun getNextTrack(currentPath: String): AudioMetadataEntity?
+
+    @Query("SELECT COUNT(*) FROM audio_metadata WHERE artist = :artist")
+    suspend fun getTrackCountByArtist(artist: String): Int
+
+    @Query("SELECT COUNT(*) FROM audio_metadata WHERE album = :album")
+    suspend fun getTrackCountByAlbum(album: String): Int
 }
 
 @Dao
@@ -240,7 +276,7 @@ interface ResampleSettingsDao {
         PlaybackStateEntity::class,
         ResampleSettingsEntity::class
     ],
-    version = 9, // Увеличиваем версию базы
+    version = 12, // Увеличиваем версию базы
     exportSchema = false
 )
 
