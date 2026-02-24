@@ -20,7 +20,7 @@ set(SWRESAMPLE_LIB ${PREBUILT_DIR}/libswresample.so)
 set(AVFILTER_LIB ${PREBUILT_DIR}/libavfilter.so)
 
 # LibUSB (статический)
-set(LIBUSB_LIB ${PREBUILT_DIR}/libusb-1.0.a)
+set(LIBUSB_LIB ${PREBUILT_DIR}/libusb-1.0.so)
 set(TAGLIB_LIB ${PREBUILT_DIR}/libtag.so)
 
 # Проверяем существование библиотек
@@ -40,7 +40,7 @@ if(NOT EXISTS ${AVFILTER_LIB})
     message(FATAL_ERROR "libavfilter.so not found at: ${AVFILTER_LIB}")
 endif()
 if(NOT EXISTS ${LIBUSB_LIB})
-    message(FATAL_ERROR "libusb-1.0.a not found at: ${LIBUSB_LIB}")
+    message(FATAL_ERROR "libusb-1.0.so not found at: ${LIBUSB_LIB}")
 endif()
 if(NOT EXISTS ${TAGLIB_LIB})
     message(FATAL_ERROR "libtag.so not found at: ${LIBUSB_LIB}")
@@ -52,7 +52,8 @@ add_library(native-audio SHARED
         AudioDecoder.cpp
         AudioOutput.cpp
         AudioFilter.cpp
-        AudioMetadata.cpp)
+        AudioMetadata.cpp
+        UsbAudioDriver.cpp)
 
 target_include_directories(native-audio PRIVATE
         ${LIBUSB_INCLUDE_DIR}

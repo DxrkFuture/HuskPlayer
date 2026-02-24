@@ -1,7 +1,7 @@
 <resources>
     <!-- Основное приложение -->
-    <string name="app_name">ALSA Плеер</string>
-    <string name="welcome_title">ALSA Аудио Плеер</string>
+    <string name="app_name">Husk Плеер</string>
+    <string name="welcome_title">Husk Аудио Плеер</string>
     <string name="welcome_subtitle">Высококачественное воспроизведение аудио для Android</string>
     <string name="continue_to_app">Перейти в приложение</string>
     <string name="settings">Настройки</string>
@@ -218,4 +218,12 @@
     <string name="audio_mono">моно</string>
     <string name="audio_stereo">стерео</string>
     <string name="audio_channels">%1$d каналов</string>
+
+    <!--Test Audio -->
+    <string name="player_test_decode">Test Audio Decoding</string>
+    <string name="player_testing_mode">Testing audio decoding…</string>
+    <string name="test_audio_title">Audio Decoding Test</string>
+    <string name="copy_logs">Copy logs to clipboard</string>
+    <string name="run_test">Run decoding test</string>
+    <string name="clear_logs">Clear logs</string>
 </resources>

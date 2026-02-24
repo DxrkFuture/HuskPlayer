@@ -6,15 +6,15 @@ plugins {
 }
 
 android {
-    namespace = "com.dxrkfuture.alsaplayer"
+    namespace = "com.dxrkfuture.usbhuskplayer"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.dxrkfuture.alsaplayer"
+        applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "1.4.3"
+        versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -118,6 +118,7 @@ dependencies {
     implementation(libs.androidx.monitor)
     implementation(libs.androidx.junit.ktx)
     implementation(libs.firebase.crashlytics.buildtools)
+    implementation(libs.androidx.navigation.runtime.android)
     testImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)

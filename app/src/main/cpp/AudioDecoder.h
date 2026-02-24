@@ -33,6 +33,12 @@ public:
     // Декодирование одного пакета
     bool decodePacket(std::vector<uint8_t>& outputBuffer);
 
+    // Configure an output sample rate / format that differs from the source.
+    // When set, decodePacket() will resample each frame via libswresample so
+    // the caller always receives PCM at the requested rate/format.
+    // Must be called after openFile().
+    bool setOutputFormat(int sampleRate, int channels, AVSampleFormat fmt);
+
     // Позиционирование
     bool seekTo(int64_t positionMs);
 
@@ -49,6 +55,11 @@ private:
 
     AudioStreamInfo streamInfo_;
     int64_t currentPts_ = 0;
+
+    // Target output format for SWR resampling (0 = passthrough)
+    int            outputSampleRate_ = 0;
+    int            outputChannels_   = 0;
+    AVSampleFormat outputFormat_     = AV_SAMPLE_FMT_NONE;
 
     bool initSwrContext();
     bool decodeFrame(AVFrame** outputFrame);

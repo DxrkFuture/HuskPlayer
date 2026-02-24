@@ -1,7 +1,7 @@
 <resources>
     <!-- Main application -->
-    <string name="app_name">ALSA Player</string>
-    <string name="welcome_title">ALSA Audio Player</string>
+    <string name="app_name">Husk Player</string>
+    <string name="welcome_title">Husk Audio Player</string>
     <string name="welcome_subtitle">High-quality audio playback for Android</string>
     <string name="continue_to_app">Continue to App</string>
     <string name="settings">Settings</string>
@@ -217,4 +217,12 @@
     <string name="audio_mono">mono</string>
     <string name="audio_stereo">stereo</string>
     <string name="audio_channels">%1$d channels</string>
+
+    <!--Test Audio -->
+    <string name="player_test_decode">Test Audio Decoding</string>
+    <string name="player_testing_mode">Testing audio decoding…</string>
+    <string name="test_audio_title">Audio Decoding Test</string>
+    <string name="copy_logs">Copy logs to clipboard</string>
+    <string name="run_test">Run decoding test</string>
+    <string name="clear_logs">Clear logs</string>
 </resources>

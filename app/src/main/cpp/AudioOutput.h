@@ -2,62 +2,55 @@
 #include <cstdint>
 #include <vector>
 #include <string>
+#include <memory>
 #include "config.h"
-
-// libusb для USB-устройств
 #include "libusb.h"
+#include "UsbAudioDriver.h"
 
 class AudioOutput {
 public:
     AudioOutput();
     ~AudioOutput();
 
-    // Получение USB дескриптора
-    libusb_device_handle* getUsbHandle() const { return usbHandle_; }
+    // Returns the underlying libusb device handle (used by JNI volume/format
+    // control code in native-lib.cpp).
+    libusb_device_handle* getUsbHandle() const;
 
-    // Управление громкостью
-    bool setVolume(const std::string& device, int volumePercent);  // Изменено
-    int getVolume(const std::string& device);                      // Изменено
+    // Volume control (device parameter is kept for API compatibility).
+    bool setVolume(const std::string& device, int volumePercent);
+    int  getVolume(const std::string& device);
 
-    bool open(const AudioOutputConfig& config);
-    void close();
+    bool   open(const AudioOutputConfig& config);
+    void   close();
     ssize_t write(const uint8_t* data, size_t size);
-    bool isOpen() const;
+    bool   isOpen() const;
+
+    // Expose parsed format list so callers can query what the device supports.
+    const std::vector<UsbAudioFormat>* getAvailableFormats() const;
+
+    // Returns the format that was actually selected and configured on the device,
+    // or nullptr if the output is not open.  Used by native-lib.cpp to detect
+    // when the device sample rate differs from the file rate and SWR is needed.
+    const UsbAudioFormat* getActualFormat() const;
 
 private:
-    // libusb
-    libusb_device_handle* usbHandle_ = nullptr;
+    // ── libusb context (owned here; passed into the driver) ───────────────────
     libusb_context* usbContext_ = nullptr;
-    int usbIsochronousEndpoint_ = 0;
-    int usbInterfaceNumber_ = 0;
-    int usbAltSetting_ = 0;
 
+    // ── Enhanced USB Audio driver (replaces raw endpoint + bulk transfer) ─────
+    std::unique_ptr<UsbAudioEnhancedDriver> usbDriver_;
+
+    // ── Saved config and state ────────────────────────────────────────────────
     AudioOutputConfig config_;
-    bool isOpen_ = false;
-    OutputMode currentMode_;
+    bool              isOpen_      = false;
+    OutputMode        currentMode_ = OutputMode::MODE_LIBUSB;
 
-    // Методы для libusb
-    bool openLibUsb();
-    void closeLibUsb();
+    // ── libusb path ───────────────────────────────────────────────────────────
+    bool    openLibUsb();
+    void    closeLibUsb();
     ssize_t writeLibUsb(const uint8_t* data, size_t size);
 
-    // Вспомогательные методы
-    bool findUsbAudioEndpoints();
-    bool setupUsbAudioStream();
-
-    // Заглушки для методов, которые могут отсутствовать в Android
+    // Helper: wrap an Android file descriptor into a libusb_device_handle.
+    // Returns nullptr if libusb_wrap_sys_device is unavailable or fails.
     libusb_device_handle* wrapSysDevice(intptr_t fd);
-
-    // Текущая громкость
-    int currentVolume_ = 50;
-
-    // Методы для работы с USB Audio Class
-    bool sendUsbControlTransfer(uint8_t requestType, uint8_t request,
-                                uint16_t value, uint16_t index,
-                                uint8_t* data, uint16_t length);
-    bool parseUsbAudioDescriptors();
-
-    // Приватные методы управления USB громкостью
-    bool setVolumeLibUsb(int volumePercent);
-    int getVolumeLibUsb();
 };

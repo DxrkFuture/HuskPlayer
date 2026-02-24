@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ALSA Player"
+rootProject.name = "USB Husk Player"
 include(":app")
