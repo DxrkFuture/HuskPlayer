@@ -1,0 +1,958 @@
+#include "UsbAudioDriver.h"
+#include <cmath>
+#include <android/log.h>
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
+#include <dlfcn.h>
+
+#define LOG_TAG "UsbAudioDriver"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
+#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
+
+static void sleep_ms(long ms) {
+    struct timespec ts;
+    ts.tv_sec  = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, nullptr);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UsbAudioDescriptorParser
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool UsbAudioDescriptorParser::parse() {
+    libusb_config_descriptor* config = nullptr;
+    int r = libusb_get_active_config_descriptor(device_, &config);
+    if (r < 0) {
+        LOGE("get_active_config_descriptor: %s", libusb_error_name(r));
+        return false;
+    }
+
+    LOGI("Parsing descriptors: %d interface(s)", (int)config->bNumInterfaces);
+
+    for (int i = 0; i < (int)config->bNumInterfaces; i++) {
+        const libusb_interface* iface = &config->interface[i];
+        for (int j = 0; j < iface->num_altsetting; j++) {
+            const libusb_interface_descriptor* alt = &iface->altsetting[j];
+            LOGD("  Interface %d alt %d class=0x%02X subclass=0x%02X",
+                 (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting,
+                 (int)alt->bInterfaceClass, (int)alt->bInterfaceSubClass);
+            if (alt->bInterfaceClass != USB_CLASS_AUDIO) continue;
+
+            if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOCONTROL) {
+                LOGI("  AudioControl iface=%d alt=%d", (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
+                parse_audio_control(alt);
+            } else if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOSTREAMING) {
+                if (alt->bAlternateSetting > 0) {  // skip zero-bandwidth alt 0
+                    LOGI("  AudioStreaming iface=%d alt=%d",
+                         (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
+                    parse_audio_streaming(alt);
+                }
+            }
+        }
+    }
+
+    libusb_free_config_descriptor(config);
+
+    int total_formats = 0;
+    for (auto it = formats_by_interface_.begin(); it != formats_by_interface_.end(); ++it) {
+        LOGI("  Interface %d has %zu formats", (int)it->first, it->second.size());
+        total_formats += (int)it->second.size();
+    }
+
+    LOGI("Parsing done: %d format(s), UAC%d",
+         total_formats, uac_version_ ? uac_version_ : 1);
+    return true;
+}
+
+// ── Audio Control interface ───────────────────────────────────────────────────
+
+void UsbAudioDescriptorParser::parse_audio_control(
+        const libusb_interface_descriptor* desc)
+{
+    const uint8_t* extra     = desc->extra;
+    int            extra_len = desc->extra_length;
+    int            pos       = 0;
+
+    while (pos < extra_len) {
+        if (pos + 2 > extra_len) break;
+        uint8_t bLen  = extra[pos];
+        uint8_t bType = extra[pos + 1];
+        if (bLen < 2 || pos + bLen > extra_len) break;
+
+        if (bType == 0x24) {   // CS_INTERFACE
+            uint8_t subtype = extra[pos + 2];
+
+            if (subtype == UAC1_AC_HEADER && pos + 5 <= extra_len) {
+                uint16_t bcdADC = (uint16_t)(extra[pos + 3] | (extra[pos + 4] << 8));
+                uac_version_ = (bcdADC >= 0x0200) ? 2 : 1;
+                LOGI("  UAC%d (bcd=0x%04X)", uac_version_, (int)bcdADC);
+            } else if (subtype == UAC2_AC_CLOCK_SOURCE && uac_version_ == 2) {
+                parse_clock_source(extra + pos, (int)bLen);
+            } else if (subtype == UAC1_AC_FEATURE_UNIT || subtype == UAC2_AC_FEATURE_UNIT) {
+                parse_feature_unit(extra + pos, (int)bLen);
+            }
+        }
+        pos += bLen;
+    }
+}
+
+void UsbAudioDescriptorParser::parse_clock_source(const uint8_t* data, int len) {
+    if (len < 8) return;
+    UsbClockSource cs;
+    cs.id         = data[3];
+    cs.attributes = data[4];
+    cs.controls   = data[5];
+    clock_sources_.push_back(cs);
+    LOGI("    ClockSource id=%d ctrl=0x%02X", (int)cs.id, (int)cs.controls);
+}
+
+void UsbAudioDescriptorParser::parse_feature_unit(const uint8_t* data, int len) {
+    if (len < 6) return;
+    UsbFeatureUnit fu;
+    fu.id        = data[3];
+    fu.source_id = data[4];
+    feature_units_.push_back(fu);
+    LOGI("    FeatureUnit id=%d src=%d", (int)fu.id, (int)fu.source_id);
+}
+
+std::vector<int> UsbAudioDescriptorParser::query_uac2_sample_rates(uint8_t clock_id) {
+    std::vector<int> rates;
+    uint8_t buf[2 + 12 * 16] = {};  // up to 16 frequency ranges
+
+    int r = libusb_control_transfer(handle_,
+                                    0xA1,                                // Device→Host, Class, Interface
+                                    UAC2_CS_RANGE,                       // 0x02
+                                    0x0100,                              // CS_SAM_FREQ_CONTROL
+                                    (uint16_t)((clock_id << 8) | 0x00), // clock_id | AC interface 0
+                                    buf, (uint16_t)sizeof(buf), 1000);
+
+    if (r < 4) {
+        LOGW("    UAC2 GET_RANGE clock %d: %s", (int)clock_id, libusb_error_name(r));
+        return rates;
+    }
+
+    uint16_t num_ranges = (uint16_t)(buf[0] | (buf[1] << 8));
+    LOGI("    UAC2 clock %d: %d range(s)", (int)clock_id, (int)num_ranges);
+
+    int pos = 2;
+    for (int i = 0; i < (int)num_ranges && pos + 12 <= r; i++, pos += 12) {
+        uint32_t lo   = (uint32_t)(buf[pos]|(buf[pos+1]<<8)|(buf[pos+2]<<16)|(buf[pos+3]<<24));
+        uint32_t hi   = (uint32_t)(buf[pos+4]|(buf[pos+5]<<8)|(buf[pos+6]<<16)|(buf[pos+7]<<24));
+        uint32_t step = (uint32_t)(buf[pos+8]|(buf[pos+9]<<8)|(buf[pos+10]<<16)|(buf[pos+11]<<24));
+
+        if (step == 0 || lo == hi) {
+            if (lo > 0) rates.push_back((int)lo);
+        } else {
+            // Add common audio rates that fall in [lo..hi]
+            static const int kStd[] = {
+                    44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 0
+            };
+            for (int k = 0; kStd[k]; k++)
+                if ((uint32_t)kStd[k] >= lo && (uint32_t)kStd[k] <= hi)
+                    rates.push_back(kStd[k]);
+            if (rates.empty())   // fallback: min + max
+                rates.push_back((int)lo);
+        }
+    }
+    return rates;
+}
+
+// ── Audio Streaming interface ─────────────────────────────────────────────────
+
+void UsbAudioDescriptorParser::parse_audio_streaming(
+        const libusb_interface_descriptor* desc)
+{
+    const uint8_t* extra     = desc->extra;
+    int            extra_len = desc->extra_length;
+    int            pos       = 0;
+
+    int      format_tag     = 0x01;  // default PCM
+    int      bit_resolution = 0;
+    uint8_t  clock_id       = 0;
+    std::vector<int> sample_rates;
+
+    UsbAudioFormat fmt;
+    fmt.alt_setting = desc->bAlternateSetting;
+    fmt.uac_version = uac_version_;
+
+    // ── Walk class-specific AS descriptors ────────────────────────────────────
+    while (pos < extra_len) {
+        if (pos + 2 > extra_len) break;
+        uint8_t bLen  = extra[pos];
+        uint8_t bType = extra[pos + 1];
+        if (bLen < 2 || pos + bLen > extra_len) break;
+
+        if (bType == 0x24 && pos + 3 <= extra_len) {
+            uint8_t subtype = extra[pos + 2];
+
+            if (subtype == UAC1_AS_GENERAL) {
+                if (uac_version_ == 2 && bLen >= 16) {
+                    // UAC2: [3]=bClockID, [4]=bFormatType
+                    clock_id   = extra[pos + 3];
+                    format_tag = extra[pos + 4];
+                    LOGD("    UAC2 AS General: clock_id=%d format_type=0x%02X",
+                         (int)clock_id, format_tag);
+                } else if (bLen >= 7) {
+                    // UAC1: [4..5]=wFormatTag
+                    format_tag = extra[pos + 4] | (extra[pos + 5] << 8);
+                    LOGD("    UAC1 AS General: wFormatTag=0x%04X", format_tag);
+                }
+            } else if (subtype == UAC1_AS_FORMAT_TYPE) {
+                if (uac_version_ == 2 && bLen >= 6) {
+                    // UAC2 Format Type I: [5]=bBitResolution
+                    bit_resolution = extra[pos + 5];
+                    LOGD("    UAC2 FormatType: bBitRes=%d", bit_resolution);
+                } else if (bLen >= 8) {
+                    // UAC1 Format Type I: [6]=bBitRes, [7]=bSamFreqType
+                    bit_resolution     = extra[pos + 6];
+                    uint8_t freq_type  = extra[pos + 7];
+                    LOGD("    UAC1 FormatType: bBitRes=%d bSamFreqType=%d",
+                         bit_resolution, (int)freq_type);
+
+                    if (freq_type == 0) {
+                        // Continuous: [8..10]=lo, [11..13]=hi
+                        if (bLen >= 14) {
+                            uint32_t lo = (uint32_t)(extra[pos+8]|(extra[pos+9]<<8)|(extra[pos+10]<<16));
+                            uint32_t hi = (uint32_t)(extra[pos+11]|(extra[pos+12]<<8)|(extra[pos+13]<<16));
+                            static const int kStd[] = {
+                                    44100,48000,88200,96000,176400,192000,352800,384000,0
+                            };
+                            for (int k = 0; kStd[k]; k++)
+                                if ((uint32_t)kStd[k] >= lo && (uint32_t)kStd[k] <= hi)
+                                    sample_rates.push_back(kStd[k]);
+                        }
+                    } else {
+                        // Discrete
+                        int n = (int)freq_type;
+                        for (int k = 0; k < n; k++) {
+                            int off = pos + 8 + k * 3;
+                            if (off + 3 > extra_len) break;
+                            uint32_t f = (uint32_t)(extra[off]|(extra[off+1]<<8)|(extra[off+2]<<16));
+                            if (f > 0) sample_rates.push_back((int)f);
+                        }
+                    }
+                }
+            }
+        }
+        pos += bLen;
+    }
+
+    // ── Parse standard endpoint descriptors ───────────────────────────────────
+    for (int k = 0; k < (int)desc->bNumEndpoints; k++) {
+        const libusb_endpoint_descriptor* ep = &desc->endpoint[k];
+        if ((ep->bmAttributes & 0x03) != LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) continue;
+
+        UsbEndpointInfo epi;
+        epi.address         = ep->bEndpointAddress;
+        epi.max_packet_size = ep->wMaxPacketSize;
+        epi.interval        = ep->bInterval;
+        epi.sync_type       = (uint8_t)(ep->bmAttributes & 0x0C);
+
+        // IN endpoint or feedback usage = feedback endpoint
+        bool is_in = (ep->bEndpointAddress & 0x80) != 0;
+        if (is_in) {
+            fmt.feedback_endpoint = epi;
+            fmt.has_feedback      = true;
+            LOGI("    Feedback EP 0x%02X", (int)epi.address);
+        } else {
+            fmt.endpoint = epi;
+            LOGI("    Audio OUT EP 0x%02X maxPkt=%d",
+                 (int)epi.address, (int)epi.max_packet_size);
+        }
+    }
+
+    if (fmt.endpoint.address == 0) {
+        LOGD("    Alt %d: no OUT endpoint — skipping", fmt.alt_setting);
+        return;
+    }
+
+    // ── Resolve sample rates ──────────────────────────────────────────────────
+    if (uac_version_ == 2 && sample_rates.empty() && clock_id != 0) {
+        LOGI("    Querying UAC2 clock %d...", (int)clock_id);
+        sample_rates = query_uac2_sample_rates(clock_id);
+    }
+
+    if (sample_rates.empty()) {
+        bool dsd_tag = (format_tag != 0x01);
+        if (dsd_tag) {
+            sample_rates = {88200, 176400, 352800};
+        } else {
+            switch (desc->bAlternateSetting) {
+                case 1: sample_rates = {44100, 48000, 88200, 96000};               break;
+                case 2: sample_rates = {44100, 48000, 88200, 96000, 176400, 192000}; break;
+                default: sample_rates = {44100,48000,88200,96000,176400,192000,
+                                         352800,384000}; break;
+            }
+        }
+        LOGI("    Fallback rates for alt %d (%d entries)",
+             fmt.alt_setting, (int)sample_rates.size());
+    }
+
+    // ── Resolve bit depth ─────────────────────────────────────────────────────
+    if (bit_resolution == 0) {
+        switch (desc->bAlternateSetting) {
+            case 1: bit_resolution = 16; break;
+            case 2: bit_resolution = 24; break;
+            default: bit_resolution = 32; break;
+        }
+        LOGI("    Assumed %d-bit for alt %d", bit_resolution, fmt.alt_setting);
+    }
+
+    // ── Resolve clock source ──────────────────────────────────────────────────
+    fmt.clock_source_id  = clock_id;
+    fmt.has_clock_source = (clock_id != 0);
+
+    if (!clock_sources_.empty()) {
+        bool found = false;
+        for (size_t i = 0; i < clock_sources_.size(); i++)
+            if (clock_sources_[i].id == clock_id) { found = true; break; }
+        if (!found) {
+            fmt.clock_source_id  = clock_sources_[0].id;
+            fmt.has_clock_source = true;
+        }
+    }
+
+    if (!feature_units_.empty())
+        fmt.feature_unit_id = feature_units_[0].id;
+
+    // ── Set format type ───────────────────────────────────────────────────────
+    fmt.bit_depth = bit_resolution;
+    switch (bit_resolution) {
+        case 16: fmt.format_type = UsbAudioFormatType::PCM_S16_LE; fmt.bytes_per_sample = 2; break;
+        case 24: fmt.format_type = UsbAudioFormatType::PCM_S24_3LE; fmt.bytes_per_sample = 3; break;
+        case 32: fmt.format_type = UsbAudioFormatType::PCM_S32_LE; fmt.bytes_per_sample = 4; break;
+        default:
+            LOGW("    Unknown bit_resolution=%d, defaulting to 24-bit", bit_resolution);
+            fmt.format_type = UsbAudioFormatType::PCM_S24_3LE;
+            fmt.bytes_per_sample = 3;
+            fmt.bit_depth = 24;
+            break;
+    }
+
+    bool is_dsd_tag = (format_tag != 0x01);
+
+    // ── Emit one entry per sample rate ────────────────────────────────────────
+    for (size_t si = 0; si < sample_rates.size(); si++) {
+        int rate = sample_rates[si];
+        UsbAudioFormat f = fmt;
+        f.sample_rate = rate;
+
+        if (is_dsd_tag && bit_resolution == 24 &&
+            (rate == 88200 || rate == 176400 || rate == 352800))
+        {
+            f.is_dsd      = true;
+            f.format_type = UsbAudioFormatType::DSD_DoP24;
+            if      (rate == 88200)  f.name = "DSD64 (DoP24)";
+            else if (rate == 176400) f.name = "DSD128 (DoP24)";
+            else                     f.name = "DSD256 (DoP24)";
+        } else {
+            f.name = "PCM " + std::to_string(rate / 1000) + "kHz "
+                     + std::to_string(bit_resolution) + "-bit";
+        }
+
+        formats_by_interface_[desc->bInterfaceNumber].push_back(f);
+        LOGI("    + %s (EP=0x%02X alt=%d)", f.name.c_str(),
+             (int)f.endpoint.address, f.alt_setting);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UsbAudioEnhancedDriver
+// ─────────────────────────────────────────────────────────────────────────────
+
+UsbAudioEnhancedDriver::UsbAudioEnhancedDriver()
+        : ring_buf_(RING_BYTES)
+{}
+
+UsbAudioEnhancedDriver::~UsbAudioEnhancedDriver() {
+    close();
+}
+
+// ─── open ─────────────────────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
+                                  uint16_t vid, uint16_t pid,
+                                  int fd, bool use_android_fd)
+{
+    ctx_ = ctx;
+
+    // ── Open the device ───────────────────────────────────────────────────────
+    if (use_android_fd && fd > 0) {
+        int r = libusb_wrap_sys_device(ctx, (intptr_t)fd, &handle_);
+        if (r == 0 && handle_) {
+            LOGI("Opened via wrap_sys_device fd=%d", fd);
+        } else {
+            LOGW("wrap_sys_device failed (fd=%d r=%d), trying VID/PID", fd, r);
+            handle_ = nullptr;
+        }
+    }
+
+    if (!handle_) {
+        handle_ = libusb_open_device_with_vid_pid(ctx, vid, pid);
+        if (!handle_) {
+            LOGE("Cannot open USB device VID=0x%04X PID=0x%04X", vid, pid);
+            return false;
+        }
+        LOGI("Opened USB device VID=0x%04X PID=0x%04X", vid, pid);
+    }
+
+    device_ = libusb_get_device(handle_);
+
+    // Enable automatic kernel driver detachment (helps on Linux, harmless on Android)
+    libusb_set_auto_detach_kernel_driver(handle_, 1);
+
+    // ── Detach kernel driver (Linux host; no-op on Android) + claim ───────────
+    for (int i = 0; i <= 2; i++) {
+        if (libusb_kernel_driver_active(handle_, i) == 1) {
+            libusb_detach_kernel_driver(handle_, i);
+            sleep_ms(50);
+        }
+        if (libusb_claim_interface(handle_, i) == 0) {
+            LOGI("Claimed interface %d", i);
+        }
+    }
+
+    // ── Parse descriptors ─────────────────────────────────────────────────────
+    parser_.reset(new UsbAudioDescriptorParser(device_, handle_));
+    if (!parser_->parse()) {
+        LOGE("Descriptor parsing failed");
+        close();
+        return false;
+    }
+
+    uac_version_ = parser_->get_uac_version();
+
+    // Find the first interface that has audio formats
+    available_formats_.clear();
+    for (int iface_num = 0; iface_num <= 2; iface_num++) {
+        auto fmts = parser_->get_formats((uint8_t)iface_num);
+        if (!fmts.empty()) {
+            audio_interface_ = iface_num;
+            available_formats_ = fmts;
+            LOGI("Using audio interface %d with %zu formats", iface_num, fmts.size());
+            break;
+        }
+    }
+
+    if (available_formats_.empty()) {
+        LOGE("No audio formats found on any interface");
+        close();
+        return false;
+    }
+
+    const auto& fus = parser_->get_feature_units();
+    if (!fus.empty()) feature_unit_id_ = fus[0].id;
+
+    current_format_ = available_formats_[0];
+
+    LOGI("USB Audio ready: UAC%d, %zu format(s), feature_unit=%d",
+         uac_version_, available_formats_.size(), (int)feature_unit_id_);
+    return true;
+}
+
+// ─── close ───────────────────────────────────────────────────────────────────
+
+void UsbAudioEnhancedDriver::close() {
+    if (running_.load()) stop();
+
+    free_transfers();
+    free_feedback();
+
+    if (handle_) {
+        libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
+        sleep_ms(50);
+        for (int i = 0; i <= 2; i++)
+            libusb_release_interface(handle_, i);
+        libusb_close(handle_);
+        handle_ = nullptr;
+    }
+    device_ = nullptr;
+    parser_.reset();
+}
+
+// ─── find_best_format ────────────────────────────────────────────────────────
+
+const UsbAudioFormat* UsbAudioEnhancedDriver::find_best_format(
+        int sample_rate, int bit_depth, bool want_dsd) const
+{
+    // 1. Exact match on all parameters
+    for (const auto& f : available_formats_) {
+        if (f.sample_rate == sample_rate && f.bit_depth == bit_depth && f.is_dsd == want_dsd)
+            return &f;
+    }
+
+    // 2. Match sample rate only (bit depth can be converted later if needed)
+    for (const auto& f : available_formats_) {
+        if (f.sample_rate == sample_rate && f.is_dsd == want_dsd) {
+            LOGI("find_best_format: using %s (bit depth %d instead of %d)",
+                 f.name.c_str(), f.bit_depth, bit_depth);
+            return &f;
+        }
+    }
+
+    // 3. Fallback: first non-DSD format
+    for (const auto& f : available_formats_) {
+        if (!f.is_dsd) {
+            LOGW("find_best_format: fallback to %s", f.name.c_str());
+            return &f;
+        }
+    }
+    return nullptr;
+}
+
+// ─── set_audio_format ────────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::set_audio_format(const UsbAudioFormat& fmt) {
+    // Validate the format is in our known list
+    bool valid = false;
+    for (size_t i = 0; i < available_formats_.size(); i++) {
+        const UsbAudioFormat& f = available_formats_[i];
+        if (f.sample_rate == fmt.sample_rate &&
+            f.alt_setting == fmt.alt_setting  &&
+            f.is_dsd      == fmt.is_dsd)
+        { valid = true; break; }
+    }
+    if (!valid) {
+        LOGE("set_audio_format: %s not in available list", fmt.name.c_str());
+        return false;
+    }
+
+    current_format_ = fmt;
+    LOGI("set_audio_format: %s (alt=%d)", fmt.name.c_str(), fmt.alt_setting);
+
+    // ── Step 1: Reset to alt 0 (zero-bandwidth) ───────────────────────────────
+    int r = libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
+    if (r < 0) {
+        LOGE("  alt 0 reset failed: %s", libusb_error_name(r));
+        return false;
+    }
+    LOGI("  alt 0 reset OK");
+    sleep_ms(100);
+
+    // ── Step 2: Activate target alt setting ───────────────────────────────────
+    r = libusb_set_interface_alt_setting(handle_, audio_interface_, fmt.alt_setting);
+    if (r < 0) {
+        LOGE("  alt %d activate failed: %s", fmt.alt_setting, libusb_error_name(r));
+        return false;
+    }
+    LOGI("  alt %d activated OK", fmt.alt_setting);
+    sleep_ms(150);
+
+    // ── Step 3: Set sample rate ───────────────────────────────────────────────
+    bool ok;
+    if (uac_version_ == 2 && fmt.has_clock_source)
+        ok = set_sample_rate_uac2(fmt.sample_rate, fmt.clock_source_id);
+    else
+        ok = set_sample_rate_uac1(fmt.sample_rate);
+
+    if (!ok) {
+        LOGW("  Sample rate SET_CUR failed — device may auto-configure");
+    } else {
+        LOGI("  Sample rate set to %d Hz", fmt.sample_rate);
+    }
+    sleep_ms(100);
+
+    // Reset accumulator
+    actual_samples_per_uframe_.store((double)fmt.sample_rate / 8000.0,
+                                     std::memory_order_relaxed);
+    sample_accumulator_ = 0.0;
+
+    LOGI("  Ready: %d Hz / %d-bit / %s",
+         fmt.sample_rate, fmt.bit_depth, fmt.is_dsd ? "DSD/DoP" : "PCM");
+    return true;
+}
+
+// ─── set_sample_rate_uac1 ────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::set_sample_rate_uac1(int sample_rate) {
+    uint8_t data[3] = {
+            (uint8_t)( sample_rate        & 0xFF),
+            (uint8_t)((sample_rate >> 8)  & 0xFF),
+            (uint8_t)((sample_rate >> 16) & 0xFF)
+    };
+    // Try several common endpoint index values
+    const uint16_t eps[] = {0x0100, 0x0101, 0x0500, 0x0300, 0x0200};
+    for (int i = 0; i < 5; i++) {
+        int r = libusb_control_transfer(handle_,
+                                        0x22, UAC1_SET_CUR, 0x0100, eps[i], data, 3, 1000);
+        if (r == 3) {
+            LOGI("  UAC1 SET_CUR OK (ep_idx=0x%04X)", (int)eps[i]);
+            return true;
+        }
+    }
+    LOGW("  UAC1 SET_CUR failed on all ep indices");
+    return false;
+}
+
+// ─── set_sample_rate_uac2 ────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::set_sample_rate_uac2(int sample_rate, uint8_t clock_id) {
+    uint8_t data[4] = {
+            (uint8_t)( sample_rate        & 0xFF),
+            (uint8_t)((sample_rate >> 8)  & 0xFF),
+            (uint8_t)((sample_rate >> 16) & 0xFF),
+            (uint8_t)((sample_rate >> 24) & 0xFF)
+    };
+    int r = libusb_control_transfer(handle_,
+                                    0x21, UAC2_CS_CUR, 0x0100,
+                                    (uint16_t)((clock_id << 8) | 0x00),
+                                    data, 4, 1000);
+    if (r == 4) {
+        LOGI("  UAC2 Clock Source SET_CUR OK (clock_id=%d)", (int)clock_id);
+        return true;
+    }
+    LOGW("  UAC2 SET_CUR failed (%s), trying UAC1 fallback", libusb_error_name(r));
+    return set_sample_rate_uac1(sample_rate);
+}
+
+// ─── free helpers ─────────────────────────────────────────────────────────────
+
+void UsbAudioEnhancedDriver::free_transfers() {
+    for (size_t i = 0; i < transfers_.size(); i++) {
+        if (transfers_[i]) libusb_free_transfer(transfers_[i]);
+    }
+    transfers_.clear();
+    buffers_.clear();
+}
+
+void UsbAudioEnhancedDriver::free_feedback() {
+    if (feedback_transfer_) {
+        libusb_free_transfer(feedback_transfer_);
+        feedback_transfer_ = nullptr;
+    }
+    feedback_buffer_.clear();
+}
+
+// ─── setup_transfers ─────────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::setup_transfers() {
+    free_transfers();
+    ring_buf_.reset();
+
+    if (current_format_.endpoint.address == 0) {
+        LOGE("setup_transfers: no OUT endpoint configured");
+        return false;
+    }
+
+    const int dev_frame    = current_format_.bytes_per_sample * 2;  // stereo
+    const int sr           = current_format_.sample_rate;
+    const int nominal_fr   = sr / 8000;
+    const int nominal_b    = nominal_fr * dev_frame;
+    int       ep_max       = (int)current_format_.endpoint.max_packet_size;
+    const int max_pkt      = (ep_max > 0)
+                             ? (ep_max * 2 < MAX_ISO_PACKET_SZ ? ep_max * 2 : MAX_ISO_PACKET_SZ)
+                             : MAX_ISO_PACKET_SZ;
+
+    actual_samples_per_uframe_.store((double)sr / 8000.0, std::memory_order_relaxed);
+    sample_accumulator_ = 0.0;
+
+    LOGI("setup_transfers: %d ISO transfers, sr=%d, frame=%dB, nominal_pkt=%dB, max_pkt=%dB",
+         NUM_USB_TRANSFERS, sr, dev_frame, nominal_b, max_pkt);
+
+    transfers_.resize(NUM_USB_TRANSFERS, nullptr);
+    buffers_.resize(NUM_USB_TRANSFERS);
+
+    for (int i = 0; i < NUM_USB_TRANSFERS; i++) {
+        buffers_[i].assign((size_t)max_pkt, 0);
+
+        transfers_[i] = libusb_alloc_transfer(1);
+        if (!transfers_[i]) {
+            LOGE("libusb_alloc_transfer failed at index %d", i);
+            return false;
+        }
+
+        libusb_fill_iso_transfer(
+                transfers_[i], handle_,
+                current_format_.endpoint.address,
+                buffers_[i].data(), max_pkt,
+                1,                      // num_iso_packets
+                transfer_callback, this,
+                5000);                  // timeout ms
+
+        transfers_[i]->iso_packet_desc[0].length = (unsigned)nominal_b;
+    }
+
+    LOGI("setup_transfers: OK (%d × %dB)", NUM_USB_TRANSFERS, nominal_b);
+    return true;
+}
+
+// ─── setup_feedback ──────────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::setup_feedback() {
+    free_feedback();
+
+    if (!current_format_.has_feedback) {
+        LOGI("setup_feedback: no feedback endpoint");
+        return true;
+    }
+
+    feedback_buffer_.assign(4, 0);
+    feedback_transfer_ = libusb_alloc_transfer(1);
+    if (!feedback_transfer_) return false;
+
+    libusb_fill_iso_transfer(
+            feedback_transfer_, handle_,
+            current_format_.feedback_endpoint.address,
+            feedback_buffer_.data(), 4,
+            1, feedback_callback, this, 1000);
+
+    libusb_set_iso_packet_lengths(feedback_transfer_, 4);
+
+    LOGI("setup_feedback: EP=0x%02X", (int)current_format_.feedback_endpoint.address);
+    return true;
+}
+
+// ─── start ───────────────────────────────────────────────────────────────────
+
+void UsbAudioEnhancedDriver::start() {
+    if (running_.load()) return;
+
+    running_        = true;
+    stop_requested_ = false;
+    underrun_count_ = 0;
+    sample_accumulator_ = 0.0;
+
+    LOGI("start: submitting ISO pipeline...");
+
+    if (feedback_transfer_) {
+        int r = libusb_submit_transfer(feedback_transfer_);
+        if (r < 0) LOGW("  feedback submit: %s", libusb_error_name(r));
+        else        LOGI("  feedback transfer submitted");
+    }
+
+    sleep_ms(100);
+
+    int submitted = 0;
+    for (size_t i = 0; i < transfers_.size(); i++) {
+        int r = libusb_submit_transfer(transfers_[i]);
+        if (r < 0) {
+            LOGE("  transfer[%zu] submit failed: %s", i, libusb_error_name(r));
+            running_ = false;
+            return;
+        }
+        submitted++;
+    }
+    LOGI("  %d audio transfers submitted", submitted);
+
+    // Event thread — drives libusb callbacks
+    libusb_context* ctx_local = ctx_;
+    event_thread_ = std::thread([this, ctx_local]() {
+        // Attempt SCHED_FIFO; gracefully ignore failure (Android without root)
+        struct sched_param sp{};
+        sp.sched_priority = 70;
+        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0)
+            LOGI("event_thread: SCHED_FIFO/70");
+        else
+            LOGW("event_thread: default priority (RT unavailable)");
+
+        struct timeval tv = {0, 1000};  // 1ms
+        while (!stop_requested_.load(std::memory_order_relaxed)) {
+            libusb_handle_events_timeout(ctx_local, &tv);
+        }
+    });
+}
+
+// ─── stop ────────────────────────────────────────────────────────────────────
+
+void UsbAudioEnhancedDriver::stop() {
+    std::atomic<bool> stopping_{false};
+
+    if (!running_.load() || stopping_.exchange(true)) return;
+    LOGI("stop: cancelling %zu transfers...", transfers_.size());
+
+    stop_requested_ = true;
+    running_ = false;
+
+    // Отменяем все передачи
+    for (auto* t : transfers_) {
+        if (t) libusb_cancel_transfer(t);
+    }
+    if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
+
+    // Даём время на обработку отмен (колбэки могут ещё выполняться)
+    sleep_ms(50);
+
+    // **ВАЖНО**: дожидаемся завершения потока событий
+    if (event_thread_.joinable()) {
+        event_thread_.join();
+    }
+
+    // Теперь можно безопасно обрабатывать оставшиеся события (если нужно)
+    if (ctx_) {
+        struct timeval tv = {0, 10000};
+        for (int i = 0; i < 10; i++) {
+            if (libusb_handle_events_timeout(ctx_, &tv) != 0) break;
+        }
+    }
+
+    uint32_t uc = underrun_count_.load();
+    if (uc > 0) LOGW("stop: %u underrun(s) occurred", uc);
+    else LOGI("stop: clean playback (0 underruns)");
+    stopping_ = false;
+}
+
+// ─── push_audio ──────────────────────────────────────────────────────────────
+
+size_t UsbAudioEnhancedDriver::push_audio(const uint8_t* data, size_t size) {
+    if (!data || size == 0) return 0;
+    return ring_buf_.write(data, size);
+}
+
+// ─── push_audio_blocking ─────────────────────────────────────────────────────
+// Blocks in native code until the entire payload fits in the ring buffer or
+// the driver is stopped.  Sleeping in C++ (nanosleep) avoids JVM scheduler
+// jitter — the decoder thread is effectively clock-locked to the DAC.
+
+ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t size) {
+    if (!data || size == 0) return 0;
+
+    size_t written = 0;
+
+    // One write that fills a large frame (e.g. 262 KB at 352 kHz after SWR)
+    // may need several iterations if the buffer is nearly full.
+    while (written < size) {
+        if (stop_requested_.load(std::memory_order_relaxed) ||
+            !running_.load(std::memory_order_relaxed)) {
+            return -1;  // Driver stopped — signal decode loop to exit
+        }
+
+        size_t pushed = ring_buf_.write(data + written, size - written);
+        written += pushed;
+
+        if (written < size) {
+            // Ring buffer temporarily full.
+            // Sleep half a USB microframe (125 µs × 4 = 500 µs).
+            // This is short enough not to cause underruns at any supported rate
+            // but long enough not to spin-burn a CPU core.
+            struct timespec ts = { 0, 500000L };  // 0.5 ms
+            nanosleep(&ts, nullptr);
+        }
+    }
+
+    return (ssize_t)written;
+}
+
+// ─── fill_transfer_buffer ────────────────────────────────────────────────────
+// Called from transfer_callback (ISO event thread — must not block).
+
+void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
+    if (len == 0) return;
+    // Align to stereo frame boundary before reading
+    const int frame = current_format_.bytes_per_sample * 2;
+    if (frame > 0) len = (len / (size_t)frame) * (size_t)frame;
+    if (len == 0) return;
+
+    size_t got = ring_buf_.read(buf, len);
+    if (got < len) {
+        underrun_count_.fetch_add(1, std::memory_order_relaxed);
+        // silence already written by ring_buf_.read() for the missing tail
+    }
+}
+
+// ─── transfer_callback ───────────────────────────────────────────────────────
+// Runs in the event thread every 125 µs per transfer.
+
+void UsbAudioEnhancedDriver::transfer_callback(libusb_transfer* transfer) {
+    auto* drv = static_cast<UsbAudioEnhancedDriver*>(transfer->user_data);
+    if (!drv || drv->stop_requested_.load(std::memory_order_relaxed)) return;
+
+    const int frame = drv->current_format_.bytes_per_sample * 2;  // stereo bytes
+
+    // ── Adaptive packet sizing ────────────────────────────────────────────────
+    // sample_accumulator tracks the fractional sample count so the average
+    // throughput exactly equals sample_rate (e.g. 44100/8000 = 5.5125).
+    double s_per_u = drv->actual_samples_per_uframe_.load(std::memory_order_relaxed);
+    drv->sample_accumulator_ += s_per_u;
+    int num_s = (int)drv->sample_accumulator_;
+    drv->sample_accumulator_ -= (double)num_s;
+
+    int raw  = num_s * frame;
+    int max  = (int)transfer->length;
+    int pkt  = (raw < max) ? raw : max;
+    if (pkt < frame) pkt = frame;
+    pkt = (pkt / frame) * frame;
+    if (pkt == 0) pkt = frame;
+
+    drv->fill_transfer_buffer(transfer->buffer, (size_t)pkt);
+    transfer->iso_packet_desc[0].length = (unsigned)pkt;
+
+    libusb_submit_transfer(transfer);
+}
+
+// ─── feedback_callback ───────────────────────────────────────────────────────
+// Parses the device's isochronous feedback and adjusts actual_samples_per_uframe.
+
+void UsbAudioEnhancedDriver::feedback_callback(libusb_transfer* transfer) {
+    auto* drv = static_cast<UsbAudioEnhancedDriver*>(transfer->user_data);
+    if (!drv || drv->stop_requested_.load(std::memory_order_relaxed)) return;
+
+    if (transfer->status == LIBUSB_TRANSFER_COMPLETED &&
+        transfer->iso_packet_desc[0].actual_length >= 3)
+    {
+        int      fb_len = (int)transfer->iso_packet_desc[0].actual_length;
+        uint32_t raw    = 0;
+        for (int i = 0; i < fb_len && i < 4; i++)
+            raw |= ((uint32_t)transfer->buffer[i] << (i * 8));
+
+        double s_per_u;
+        if (fb_len == 3)
+            s_per_u = (double)raw / 16384.0;   // UAC1: Q10.14
+        else
+            s_per_u = (double)raw / 65536.0;   // UAC2: Q16.16
+
+        // Sanity-check: ±10% of nominal
+        double expected = (double)drv->current_format_.sample_rate / 8000.0;
+        if (s_per_u >= expected * 0.9 && s_per_u <= expected * 1.1)
+            drv->actual_samples_per_uframe_.store(s_per_u, std::memory_order_relaxed);
+    }
+
+    if (!drv->stop_requested_.load())
+        libusb_submit_transfer(transfer);
+}
+
+// ─── Volume control ───────────────────────────────────────────────────────────
+
+bool UsbAudioEnhancedDriver::set_volume(int pct) {
+    if (!handle_) return false;
+    if (pct < 0)   pct = 0;
+    if (pct > 100) pct = 100;
+
+    uint16_t vol = (uint16_t)((pct * 65535) / 100);
+    uint8_t  data[2] = {(uint8_t)(vol & 0xFF), (uint8_t)(vol >> 8)};
+
+    // Feature Unit: VOLUME_CONTROL (0x02) for master channel (0x01)
+    uint16_t wValue = (uint16_t)(0x0200 | 0x01);
+    uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)audio_interface_);
+
+    int r = libusb_control_transfer(handle_,
+                                    0x21, UAC1_SET_CUR, wValue, wIndex, data, 2, 1000);
+    if (r == 2) { LOGI("Volume=%d%%", pct); return true; }
+
+    // UAC2 fallback
+    r = libusb_control_transfer(handle_,
+                                0x21, UAC2_CS_CUR, wValue, wIndex, data, 2, 1000);
+    if (r == 2) { LOGI("Volume=%d%% (UAC2)", pct); return true; }
+
+    LOGE("set_volume failed: %s", libusb_error_name(r));
+    return false;
+}
+
+int UsbAudioEnhancedDriver::get_volume() {
+    if (!handle_) return 50;
+
+    uint16_t wValue = (uint16_t)(0x0200 | 0x01);
+    uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)audio_interface_);
+    uint8_t  data[2] = {0, 0};
+
+    int r = libusb_control_transfer(handle_,
+                                    0xA1, UAC1_GET_CUR, wValue, wIndex, data, 2, 1000);
+    if (r == 2) {
+        uint16_t vol = (uint16_t)(data[0] | (data[1] << 8));
+        return (int)((vol * 100) / 65535);
+    }
+    return 50;
+}
