@@ -36,6 +36,11 @@ class NativeAudioPlayer {
         @JvmStatic external fun nativeSetFilterVolume(volumePercent: Int): Boolean
         @JvmStatic external fun nativeGetFilterVolume(): Int
 
+        // ── Размер кольцевого буфера (мс) ────────────────────────────────────
+        // Применяется при следующем nativeInit(). Диапазон: 50..2000 мс.
+        // Меньше → быстрее реакция на изменение громкости. По умолчанию 200 мс.
+        @JvmStatic external fun nativeSetBufferMs(bufferMs: Int)
+
         // ── Метаданные ────────────────────────────────────────────────────────
         @JvmStatic external fun nativeGetMetadata(filePath: String): Map<String, Any>?
         @JvmStatic external fun nativeGetCoverArt(filePath: String): ByteArray?

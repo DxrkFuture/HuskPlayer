@@ -365,7 +365,9 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
 // ─────────────────────────────────────────────────────────────────────────────
 
 UsbAudioEnhancedDriver::UsbAudioEnhancedDriver()
-        : ring_buf_(RING_BYTES)
+// ring_buf_ создаётся в setup_transfers() динамически,
+// здесь инициализируем заглушкой чтобы указатель не был null.
+        : ring_buf_(std::make_unique<AudioRingBuffer>(4096))
 {}
 
 UsbAudioEnhancedDriver::~UsbAudioEnhancedDriver() {
@@ -631,7 +633,29 @@ void UsbAudioEnhancedDriver::free_feedback() {
 
 bool UsbAudioEnhancedDriver::setup_transfers() {
     free_transfers();
-    ring_buf_.reset();
+
+    // ── Динамический расчёт размера кольцевого буфера ────────────────────────
+    // Формула: sample_rate × channels(2) × bytes_per_sample × buffer_ms / 1000
+    // Выравниваем вверх до 4 КБ для совместимости с DMA.
+    //
+    // Примеры при buffer_ms_ = 200 мс:
+    //   44100 / 16-bit / stereo  →  35 280 байт  ≈  35 KB
+    //   96000 / 24-bit / stereo  → 115 200 байт  ≈ 113 KB
+    //  384000 / 32-bit / stereo  → 614 400 байт  ≈ 600 KB
+    //
+    // Это на порядок меньше старых 2 MB, поэтому изменение громкости и seek
+    // станут слышны за ≤ buffer_ms_ миллисекунд вместо нескольких секунд.
+    {
+        const int    sr  = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
+        const int    bps = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample : 2;
+        const int    ch  = 2;   // stereo
+        const size_t raw = (size_t)sr * ch * bps * buffer_ms_ / 1000;
+        // Round up to 4 KB
+        const size_t ring_sz = (raw + 4095) & ~(size_t)4095;
+        ring_buf_ = std::make_unique<AudioRingBuffer>(ring_sz);
+        LOGI("setup_transfers: ring buffer = %zu bytes (%d ms @ %d Hz/%d-bit/stereo)",
+             ring_sz, buffer_ms_, sr, bps * 8);
+    }
 
     if (current_format_.endpoint.address == 0) {
         LOGE("setup_transfers: no OUT endpoint configured");
@@ -813,7 +837,7 @@ void UsbAudioEnhancedDriver::stop() {
 
 size_t UsbAudioEnhancedDriver::push_audio(const uint8_t* data, size_t size) {
     if (!data || size == 0) return 0;
-    return ring_buf_.write(data, size);
+    return ring_buf_->write(data, size);
 }
 
 // ─── push_audio_blocking ─────────────────────────────────────────────────────
@@ -834,7 +858,7 @@ ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t 
             return -1;  // Driver stopped — signal decode loop to exit
         }
 
-        size_t pushed = ring_buf_.write(data + written, size - written);
+        size_t pushed = ring_buf_->write(data + written, size - written);
         written += pushed;
 
         if (written < size) {
@@ -860,7 +884,7 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     if (frame > 0) len = (len / (size_t)frame) * (size_t)frame;
     if (len == 0) return;
 
-    size_t got = ring_buf_.read(buf, len);
+    size_t got = ring_buf_->read(buf, len);
     if (got < len) {
         underrun_count_.fetch_add(1, std::memory_order_relaxed);
         // silence already written by ring_buf_.read() for the missing tail

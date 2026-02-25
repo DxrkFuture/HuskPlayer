@@ -68,6 +68,11 @@ object GlobalUtils {
     @Volatile private var currentPlaybackState: PlaybackState? = null
     private val playbackMutex = Mutex()
 
+    // USB соединение — хранится отдельно чтобы явно закрывать при остановке.
+    // Если не закрывать явно, GC может задержать закрытие, и следующий
+    // usbManager.openDevice() вернёт null → воспроизведение не запустится.
+    @Volatile private var activeUsbConnection: android.hardware.usb.UsbDeviceConnection? = null
+
     // Flow для отслеживания состояния воспроизведения
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -98,7 +103,12 @@ object GlobalUtils {
     suspend fun loadSavedSettings() = withContext(Dispatchers.IO) {
         val repo = SettingsRepository(database.SettingsDao())
         currentVolumePercent = repo.loadVolume()
-        // при необходимости загрузить DAC конфиг
+        // Загружаем сохранённый размер буфера и применяем в нативный слой
+        val savedBufferMs = database.appSettingsDao().getBufferSize()
+        if (savedBufferMs != null && savedBufferMs > 0) {
+            NativeAudioPlayer.nativeSetBufferMs(savedBufferMs)
+            logDebug("Buffer duration loaded: ${savedBufferMs} ms")
+        }
     }
 
     fun getAudioDevices(): List<AudioDevice> = runBlocking {
@@ -787,6 +797,7 @@ object GlobalUtils {
 
                 // Сохраняем connection чтобы FD оставался валидным во время воспроизведения
                 nativePlayer!!.setUsbConnection(connection)
+                activeUsbConnection = connection  // сохраняем для явного закрытия при stopPlaybackInternal
 
                 // Передаём FD нативному слою — nativeInit подхватит его при открытии USB
                 NativeAudioPlayer.nativeSetPendingUsbFd(fd)
@@ -936,10 +947,14 @@ object GlobalUtils {
 
             val jobToJoin = playbackJob
             val playerToCleanup = nativePlayer
+            // Явно закрываем USB connection ДО того как GC сделает это неизвестно когда.
+            // Без этого повторный usbManager.openDevice() может вернуть null →
+            // playAudioFile вернёт false → кнопка play "ничего не делает".
+            val connToClose = activeUsbConnection
 
-            // Обнуляем поля сразу — чтобы finally в playbackJob их не трогал
             playbackJob = null
             nativePlayer = null
+            activeUsbConnection = null
 
             // ЭТАП 1: Сигнализируем нативному слою остановиться.
             // nativeStop() вызывает usbDriver_->stop(), который устанавливает
@@ -955,6 +970,11 @@ object GlobalUtils {
 
             // ЭТАП 3: Теперь нативный код точно не работает — безопасно освобождаем.
             playerToCleanup?.cleanup()
+
+            // ЭТАП 4: Закрываем USB connection после cleanup нативного слоя.
+            // Важно делать это ПОСЛЕ cleanup — иначе fd станет недействительным
+            // пока libusb ещё использует его.
+            try { connToClose?.close() } catch (_: Exception) {}
 
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
@@ -1010,6 +1030,40 @@ object GlobalUtils {
             NativeAudioPlayer.nativeGetFilterVolume()
         } catch (e: Exception) {
             currentVolumePercent
+        }
+    }
+
+    /**
+     * Перемотка текущего трека к позиции positionMs.
+     * Потокобезопасно: устанавливает атомарный флаг в нативном слое.
+     * Decode-поток выполнит seek + flush ring buffer между пакетами.
+     */
+    fun seekTo(positionMs: Long): Boolean {
+        return try {
+            nativePlayer?.seekTo(positionMs) ?: false
+        } catch (e: Exception) {
+            logError("Error seeking to $positionMs ms", e)
+            false
+        }
+    }
+
+    /**
+     * Установить длительность кольцевого буфера (мс) для следующего открытия устройства.
+     * Влияет на задержку изменения громкости: меньше ms → быстрее реакция.
+     * Допустимые значения: 50..2000 мс. Сохраняется в AppSettings.bufferSize.
+     * Вызывается из экрана настроек.
+     */
+    fun setBufferMs(ms: Int) {
+        val clamped = ms.coerceIn(50, 2000)
+        // Применяем в нативный слой немедленно (вступит в силу при следующем nativeInit)
+        NativeAudioPlayer.nativeSetBufferMs(clamped)
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                database.appSettingsDao().updateBufferSize(clamped)
+                logDebug("Buffer duration saved: ${clamped} ms")
+            } catch (e: Exception) {
+                logError("Error saving buffer ms", e)
+            }
         }
     }
 

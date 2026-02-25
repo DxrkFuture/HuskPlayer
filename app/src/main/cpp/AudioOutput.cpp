@@ -218,6 +218,13 @@ bool AudioOutput::openLibUsb() {
         return false;
     }
 
+    // ── Configure ring buffer duration from config ─────────────────────────────
+    // config_.bufferMs = 0 означает «использовать умолчание» (DEFAULT_RING_BUFFER_MS).
+    if (config_.bufferMs > 0) {
+        usbDriver_->setBufferMs(config_.bufferMs);
+        LOGI("Ring buffer set to %d ms (from config)", config_.bufferMs);
+    }
+
     // ── Allocate ISO transfers ────────────────────────────────────────────────
     if (!usbDriver_->setup_transfers()) {
         LOGE("setup_transfers failed");

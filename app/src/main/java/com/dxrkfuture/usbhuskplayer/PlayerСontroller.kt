@@ -188,4 +188,15 @@ object PlayerController {
 
     fun hasNext(): Boolean = _currentIndex.value < _trackList.value.size - 1
     fun hasPrev(): Boolean = _currentIndex.value > 0
+
+    /**
+     * Перемотка текущего трека к позиции positionMs.
+     * Не требует mutex — атомарная операция в нативном слое.
+     * Также обновляет pausedPositionMs чтобы при следующей паузе сохранилась
+     * правильная позиция.
+     */
+    fun seekTo(positionMs: Long): Boolean {
+        pausedPositionMs = positionMs  // обновляем на случай паузы сразу после seek
+        return GlobalUtils.seekTo(positionMs)
+    }
 }

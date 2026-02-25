@@ -37,6 +37,23 @@ std::atomic<bool> g_stop_requested{false};
 // Текущий путь к файлу для воспроизведения
 std::string g_currentFilePath;
 
+// ── Seek support ──────────────────────────────────────────────────────────────
+// nativeSeek() устанавливает эти атомики из Kotlin-потока.
+// nativeDecodeAndPlay() читает их в начале каждого пакета, выполняет seekTo,
+// сбрасывает кольцевой буфер и снимает флаг — всё в decode-потоке без локов.
+std::atomic<bool>    g_seek_requested{false};
+std::atomic<int64_t> g_seek_position_ms{0};
+
+// ── Pending volume ────────────────────────────────────────────────────────────
+// Если setFilterVolume вызывается ДО инициализации плеера (g_filter == null),
+// значение сохраняется здесь и применяется при следующем nativeInit().
+std::atomic<int> g_pending_volume{100};
+
+// ── Buffer duration ───────────────────────────────────────────────────────────
+// Настраивается из Settings screen через nativeSetBufferMs().
+// 0 = использовать DEFAULT_RING_BUFFER_MS (200 мс).
+std::atomic<int> g_buffer_ms{0};
+
 // FD от UsbDeviceConnection, выданный Java-слоем перед nativeInit для USB устройств
 static int g_pendingUsbFd = -1;
 
@@ -437,6 +454,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
     outputConfig.sampleRate = (sampleRate > 0) ? sampleRate : info.sampleRate;
     outputConfig.channels = (channels > 0) ? channels : info.channels;
     outputConfig.bitsPerSample = (bitDepth > 0) ? bitDepth : info.bitDepth;
+    // Передаём размер буфера из настроек (0 = использовать DEFAULT_RING_BUFFER_MS)
+    outputConfig.bufferMs = g_buffer_ms.load(std::memory_order_relaxed);
 
     // Создаем вывод
     g_output = std::make_unique<AudioOutput>();
@@ -449,11 +468,16 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         return JNI_FALSE;
     }
 
-    // ── Создаём фильтр СНАЧАЛА ────────────────────────────────────────────────
+    // Создаём фильтр СНАЧАЛА ────────────────────────────────────────────────
     g_filter = std::make_unique<AudioFilter>();
     if (!g_filter->init(info.sampleRate, info.channels, info.format)) {
         LOGD("Filter initialization failed, continuing without filter");
         g_filter.reset();
+    }
+
+    // Применяем ожидающий уровень громкости (мог быть установлен до init)
+    if (g_filter) {
+        g_filter->setVolume(g_pending_volume.load(std::memory_order_relaxed));
     }
 
     // ── Потом определяем реальный формат ЦАП и настраиваем SWR + rawFormat ────
@@ -526,6 +550,27 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
         return -4;  // Стоп запрошен
     }
 
+    // ── Seek: выполняем в decode-потоке, сбрасываем кольцевой буфер ──────────
+    // nativeSeek() устанавливает флаг из Kotlin-потока.
+    // Здесь (в decode-потоке, между пакетами) мы безопасно выполняем seek.
+    if (g_seek_requested.load(std::memory_order_acquire)) {
+        int64_t seekMs = g_seek_position_ms.load(std::memory_order_relaxed);
+        g_seek_requested.store(false, std::memory_order_release);  // снимаем флаг ДО seekTo
+
+        if (g_decoder->seekTo(seekMs)) {
+            // Сбрасываем кольцевой буфер чтобы не воспроизводились стые данные
+            if (g_output && g_output->isOpen()) {
+                // Доступ к ring_buf_.flush через flush_ring_buffer()
+                auto* usbDrv = g_output->getUsbDriver();
+                if (usbDrv) usbDrv->flush_ring_buffer();
+            }
+            LOGD("Seek to %ld ms complete, ring buffer flushed", seekMs);
+        } else {
+            LOGE("Seek to %ld ms failed", seekMs);
+        }
+        return 0;  // возвращаем 0 — не конец файла, просто seeked
+    }
+
     // Decode one FFmpeg frame
     std::vector<uint8_t> decodedBuffer;
     if (!g_decoder->decodePacket(decodedBuffer)) {
@@ -563,9 +608,21 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
         return JNI_FALSE;
     }
 
-    LOGD("Seeking to position: %ld ms", positionMs);
-    bool result = g_decoder->seekTo(positionMs);
-    return result ? JNI_TRUE : JNI_FALSE;
+    LOGD("Seek requested: %ld ms", positionMs);
+
+    if (g_output && g_output->isOpen()) {
+        // Воспроизведение активно — устанавливаем атомарный флаг.
+        // decode-поток выполнит seekTo + flush ring buffer между пакетами
+        // (в nativeDecodeAndPlay), что гарантирует thread-safety без локов.
+        g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
+        g_seek_requested.store(true, std::memory_order_release);
+    } else {
+        // Воспроизведение не активно — seekTo безопасно вызвать напрямую
+        bool ok = g_decoder->seekTo(positionMs);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
+
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1157,14 +1214,18 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolumeChan
 
 // Устанавливает громкость 0..200 (100 = unity, 0 = mute, 200 = +6dB).
 // Потокобезопасно: AudioFilter::setVolume() использует std::atomic.
+// Если g_filter ещё не создан (до nativeInit или после nativeCleanup),
+// значение сохраняется в g_pending_volume и применяется при следующем nativeInit().
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetFilterVolume(
         JNIEnv* env, jobject thiz, jint volumePercent) {
 
+    // Всегда сохраняем — применится при следующем nativeInit() если фильтр не готов
+    g_pending_volume.store((int)volumePercent, std::memory_order_relaxed);
+
     if (!g_filter) {
-        LOGD("nativeSetFilterVolume: filter not initialized, volume=%d", (int)volumePercent);
-        // Сохраняем значение чтобы применить при следующей инициализации
-        return JNI_FALSE;
+        LOGD("nativeSetFilterVolume: filter not ready, saved pending volume=%d", (int)volumePercent);
+        return JNI_FALSE;  // false = не применено сейчас, но сохранено
     }
 
     g_filter->setVolume((int)volumePercent);
@@ -1178,4 +1239,15 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFilterVolume(
 
     if (!g_filter) return 100;  // Значение по умолчанию
     return (jint)g_filter->getVolume();
+}
+
+// Устанавливает длительность кольцевого буфера (мс) для следующего открытия устройства.
+// Вызывается из Settings screen. Значение применяется при следующем nativeInit().
+// Допустимые значения: 50..2000. Меньше = быстрее реакция на изменение громкости/seek.
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetBufferMs(
+        JNIEnv* env, jobject thiz, jint bufferMs) {
+    int clamped = bufferMs < 50 ? 50 : (bufferMs > 2000 ? 2000 : (int)bufferMs);
+    g_buffer_ms.store(clamped, std::memory_order_relaxed);
+    LOGD("nativeSetBufferMs: %d ms (takes effect on next nativeInit)", clamped);
 }

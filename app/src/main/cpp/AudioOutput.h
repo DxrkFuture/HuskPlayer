@@ -16,6 +16,9 @@ public:
     // control code in native-lib.cpp).
     libusb_device_handle* getUsbHandle() const;
 
+    // Direct access to the USB driver (used by nativeDecodeAndPlay for seek flush).
+    UsbAudioEnhancedDriver* getUsbDriver() const { return usbDriver_.get(); }
+
     // Volume control (device parameter is kept for API compatibility).
     bool setVolume(const std::string& device, int volumePercent);
     int  getVolume(const std::string& device);
