@@ -7,7 +7,6 @@ import android.os.Build
 import android.util.Base64  // Изменение: импорт Android Base64 вместо Apache Commons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -23,6 +22,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.io.File
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 
 data class AudioDevice(
     val name: String,
@@ -60,8 +64,8 @@ object GlobalUtils {
     private lateinit var appContext: Context
 
     // Для управления воспроизведением
-    private var playbackJob: Job? = null
-    private var currentPlaybackState: PlaybackState? = null
+    @Volatile private var playbackJob: Job? = null
+    @Volatile private var currentPlaybackState: PlaybackState? = null
     private val playbackMutex = Mutex()
 
     // Flow для отслеживания состояния воспроизведения
@@ -72,15 +76,29 @@ object GlobalUtils {
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // Текущий нативный плеер (для USB режима)
-    private var nativePlayer: NativeAudioPlayer? = null
+    @Volatile private var nativePlayer: NativeAudioPlayer? = null
 
     // Оптимизированное сканирование с пагинацией
     private const val SCAN_BATCH_SIZE = 10
+
+    // Текущий уровень громкости (0..200), 100 = unity gain
+    private var currentVolumePercent: Int = 100
+
+    // AudioFocus для корректной реакции на звонки/уведомления
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusLock = Any()
+    private var playbackPausedByFocus = false
 
     // Инициализация базы данных
     fun initDatabase(context: Context) {
         appContext = context.applicationContext
         database = AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    suspend fun loadSavedSettings() = withContext(Dispatchers.IO) {
+        val repo = SettingsRepository(database.SettingsDao())
+        currentVolumePercent = repo.loadVolume()
+        // при необходимости загрузить DAC конфиг
     }
 
     fun getAudioDevices(): List<AudioDevice> = runBlocking {
@@ -683,54 +701,55 @@ object GlobalUtils {
             logDebug("Metadata: sampleRate=${metadata.sampleRate}, channels=${metadata.channels}, bits=${metadata.bitsPerSample}")
 
             // ТЕСТИРОВАНИЕ: Сначала протестируем декодирование
-            logDebug("=== TESTING AUDIO DECODING ===")
-            try {
-                // Тест 1: Получаем информацию о файле
-                val fileInfo = nativePlayer?.getFileInfo(audioFile.path)
-                if (fileInfo != null) {
-                    logDebug("File info from decoder:")
-                    fileInfo.forEach { (key, value) ->
-                        logDebug("  $key: $value")
-                    }
-                } else {
-                    logError("Failed to get file info")
-                }
-
-                // Тест 2: Декодируем небольшой кусок
-                val rawData = withContext(Dispatchers.IO) {
-                    nativePlayer?.testDecodeFile(audioFile.path, 512)
-                }
-
-                if (rawData != null) {
-                    logDebug("Successfully decoded ${rawData.size} bytes")
-
-                    // Анализируем данные
-                    if (rawData.size >= 16) {
-                        val hexString = rawData.take(16).joinToString(" ") {
-                            "%02x".format(it)
-                        }
-                        logDebug("First 16 bytes (hex): $hexString")
-
-                        // Если это 16-bit PCM
-                        if (metadata.bitsPerSample == 16 && rawData.size >= 8) {
-                            val samples = mutableListOf<Int>()
-                            for (i in 0 until minOf(4, rawData.size / 2)) {
-                                val sample = ((rawData[i*2 + 1].toInt() and 0xFF) shl 8) or
-                                        (rawData[i*2].toInt() and 0xFF)
-                                samples.add(if (sample > 32767) sample - 65536 else sample)
-                            }
-                            logDebug("First 4 samples (16-bit signed): $samples")
-                        }
-                    }
-                } else {
-                    logError("Failed to decode test data")
-                }
-            } catch (e: Exception) {
-                logError("Error in decoding test", e)
-                return@withLock false
-            }
-
-            logDebug("=== TEST COMPLETE, INITIALIZING PLAYBACK ===")
+//                logDebug("=== TESTING AUDIO DECODING ===")
+//                try {
+//                    // Тест 1: Получаем информацию о файле
+//                    val fileInfo = nativePlayer?.getFileInfo(audioFile.path)
+//                    if (fileInfo != null) {
+//                        logDebug("File info from decoder:")
+//                        fileInfo.forEach { (key, value) ->
+//                            logDebug("  $key: $value")
+//                        }
+//                    } else {
+//                        logError("Failed to get file info")
+//                    }
+//
+//                    // Тест 2: Декодируем небольшой кусок
+//                    val rawData = withContext(Dispatchers.IO) {
+//                        nativePlayer?.testDecodeFile(audioFile.path, 512)
+//                    }
+//
+//                    if (rawData != null) {
+//                        logDebug("Successfully decoded ${rawData.size} bytes")
+//
+//                        // Анализируем данные
+//                        if (rawData.size >= 16) {
+//                            val hexString = rawData.take(16).joinToString(" ") {
+//                                "%02x".format(it)
+//                            }
+//                            logDebug("First 16 bytes (hex): $hexString")
+//
+//                            // Если это 16-bit PCM
+//                            if (metadata.bitsPerSample == 16 && rawData.size >= 8) {
+//                                val samples = mutableListOf<Int>()
+//                                for (i in 0 until minOf(4, rawData.size / 2)) {
+//                                    val sample = ((rawData[i * 2 + 1].toInt() and 0xFF) shl 8) or
+//                                            (rawData[i * 2].toInt() and 0xFF)
+//                                    samples.add(if (sample > 32767) sample - 65536 else sample)
+//                                }
+//                                logDebug("First 4 samples (16-bit signed): $samples")
+//                            }
+//                        }
+//                    } else {
+//                        logError("Failed to decode test data")
+//                    }
+//                } catch (e: Exception) {
+//                    logError("Error in decoding test", e)
+//                    return@withLock false
+//                }
+//
+//                logDebug("=== TEST COMPLETE, INITIALIZING PLAYBACK ===")
+//
 
             // Для USB устройств: проверяем разрешение и передаём FD в нативный слой
             if (deviceId.startsWith("usb_")) {
@@ -791,6 +810,13 @@ object GlobalUtils {
 
             logDebug("Native player initialized successfully")
 
+            if (!requestAudioFocus(context)) {
+                logError("Could not obtain audio focus")
+                // Можно продолжить — AudioFocus не обязателен, но желателен
+            }
+            // Восстанавливаем текущую громкость для нового плеера
+            NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
+
             // Запускаем воспроизведение в отдельной корутине
             playbackJob = playbackScope.launch {
                 try {
@@ -822,37 +848,49 @@ object GlobalUtils {
                     while (isActive && isPlaying.value) {
                         val result = nativePlayer?.play(4096) ?: -1
                         when (result) {
-                            -2 -> {
-                                logDebug("End of file reached after $packetCount packets")
-                                break
-                            }
-                            -4 -> {
-                                // Драйвер остановлен (stopPlayback) или ошибка записи
-                                logDebug("Playback stopped or write error at packet $packetCount")
-                                break
-                            }
                             0 -> {
                                 packetCount++
                                 if (packetCount % 200 == 0) {
                                     logDebug("Played $packetCount packets")
                                 }
-                                // Не делаем delay — push_audio_blocking уже обеспечивает
-                                // правильный темп. Только проверяем отмену корутины.
+                            }
+                            -2 -> {
+                                logDebug("End of file reached after $packetCount packets")
+                                break
+                            }
+                            -4 -> {
+                                logDebug("Playback stopped or write error at packet $packetCount")
+                                break
+                            }
+                            -1 -> {
+                                // nativePlayer == null (уже очищен stopPlaybackInternal),
+                                // прерываем цикл — иначе будем спиннить без толку
+                                logDebug("nativePlayer is null, exiting loop")
+                                break
+                            }
+                            else -> {
+                                logDebug("Unexpected result=$result, stopping")
+                                break
                             }
                         }
-                        // Даём корутине возможность обработать cancel() без блокировки
                         yield()
                     }
 
                     logDebug("Playback loop ended. Total packets: $packetCount")
                 } catch (e: Exception) {
-                    logError("Playback error", e)
+                    if (e !is kotlinx.coroutines.CancellationException) {
+                        logError("Playback error", e)
+                    }
                 } finally {
-                    logDebug("Cleaning up player...")
-                    nativePlayer?.cleanup()
-                    setPlayingState(false)
+                    // ВАЖНО: withContext(NonCancellable) гарантирует выполнение
+                    // setPlayingState даже если корутина была отменена (cancel()).
+                    // Без NonCancellable, withContext(Dispatchers.Main) в cancelled
+                    // корутине бросает CancellationException и isPlaying остаётся true,
+                    // что вызывает "показывает play → сразу pause" на следующем запуске.
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        setPlayingState(false)
+                    }
                     currentPlaybackState = null
-                    logDebug("Playback cleanup complete")
                 }
             }
 
@@ -865,6 +903,7 @@ object GlobalUtils {
             return@withLock false
         }
     }
+
 
 
     suspend fun stopPlayback(): Boolean = withContext(Dispatchers.IO) {
@@ -892,25 +931,42 @@ object GlobalUtils {
 
     // Внутренняя функция остановки
     private suspend fun stopPlaybackInternal(): Boolean {
-        try {
+        return try {
             logDebug("=== STOPPING PLAYBACK INTERNAL ===")
 
-            // Отменяем job воспроизведения
-            playbackJob?.cancel()
-            playbackJob = null
+            val jobToJoin = playbackJob
+            val playerToCleanup = nativePlayer
 
-            // Очищаем нативный плеер
-            nativePlayer?.cleanup()
+            // Обнуляем поля сразу — чтобы finally в playbackJob их не трогал
+            playbackJob = null
             nativePlayer = null
 
-            // Обновляем состояние
+            // ЭТАП 1: Сигнализируем нативному слою остановиться.
+            // nativeStop() вызывает usbDriver_->stop(), который устанавливает
+            // stop_requested_ = true → push_audio_blocking() вернёт -1 → корутина
+            // выйдет из нативного вызова и сможет обработать cancel().
+            playerToCleanup?.stop()
+
+            // ЭТАП 2: Отменяем корутину и ждём её завершения.
+            // join() гарантирует что finally блок playbackJob полностью завершился
+            // прежде чем мы продолжим. Без этого — use-after-free в C++.
+            jobToJoin?.cancel()
+            jobToJoin?.join()  // ← КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ
+
+            // ЭТАП 3: Теперь нативный код точно не работает — безопасно освобождаем.
+            playerToCleanup?.cleanup()
+
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
 
-            return true
+            // Освобождаем AudioFocus
+            releaseAudioFocus()
+
+            logDebug("stopPlaybackInternal: done")
+            true
         } catch (e: Exception) {
             logError("Error in stopPlaybackInternal", e)
-            return false
+            false
         }
     }
 
@@ -934,129 +990,37 @@ object GlobalUtils {
         return currentPlaybackState
     }
 
-    // Заглушки для функций громкости (нужно будет реализовать через USB control transfers)
-    fun getVolumeChannels(device: String): Map<String, Map<String, Int>> {
-        logDebug(">>> START getVolumeChannels for device: $device")
-        // Возвращаем пустую карту, так как для USB это сложнее реализовать
-        return emptyMap()
-    }
-
-    fun setDeviceVolume(device: String, volumePercent: Int): Boolean {
+    /**
+     * Устанавливает программную громкость через AudioFilter.
+     * @param volumePercent 0..200 (100 = без изменений, 0 = mute, 200 = +6dB)
+     */
+    fun setFilterVolume(volumePercent: Int): Boolean {
+        val clamped = volumePercent.coerceIn(0, 200)
+        currentVolumePercent = clamped
         return try {
-            logDebug("Setting device volume: $device to $volumePercent%")
-            // Пытаемся установить громкость через нативный плеер
-            nativePlayer?.setVolume(device, volumePercent) ?: false
+            NativeAudioPlayer.nativeSetFilterVolume(clamped)
         } catch (e: Exception) {
-            logError("Error setting volume", e)
+            logError("Error setting filter volume", e)
             false
         }
     }
 
-    fun getDeviceVolume(device: String): Int {
+    fun getFilterVolume(): Int {
         return try {
-            logDebug("Getting volume for device: $device")
-            // Возвращаем дефолтное значение
-            50
+            NativeAudioPlayer.nativeGetFilterVolume()
         } catch (e: Exception) {
-            logError("Error getting volume", e)
-            50
+            currentVolumePercent
         }
     }
 
-    fun setVolumeChannel(
-        device: String,
-        controlName: String,
-        channel: String,
-        volumePercent: Int
-    ): Boolean {
-        // Для USB пока не реализовано
-        logDebug("setVolumeChannel not implemented for USB")
-        return false
+    /** Увеличить громкость на step% (для кнопки VOL+) */
+    fun volumeUp(step: Int = 10): Boolean {
+        return setFilterVolume(currentVolumePercent + step)
     }
 
-    // USB-специфичные методы управления громкостью
-    fun getUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>> {
-        return try {
-            val nativePlayer = NativeAudioPlayer()
-            val channels = mutableMapOf<String, Map<String, Int>>()
-
-            // Получаем поддерживаемые контролы через JNI
-            // В реальной реализации это будет вызывать нативную функцию
-            // Пока используем заглушку с базовыми контролами
-            channels["Master"] = mapOf(
-                "Left" to 50,
-                "Right" to 50
-            )
-
-            // Пытаемся получить дополнительные контролы через USB
-            try {
-                // Можно добавить логику для получения реальных контролов
-                // через USB Audio Class descriptors
-                channels["Headphone"] = mapOf(
-                    "Left" to 50,
-                    "Right" to 50
-                )
-                channels["Speaker"] = mapOf(
-                    "Mono" to 50
-                )
-            } catch (e: Exception) {
-                logDebug("Could not get additional USB volume controls: ${e.message}")
-            }
-
-            channels
-        } catch (e: Exception) {
-            logError("Error getting USB volume channels", e)
-            emptyMap()
-        }
-    }
-
-    fun setUsbDeviceVolume(handle: Long, volumePercent: Int): Boolean {
-        return try {
-            logDebug("Setting USB device volume to $volumePercent%")
-
-            // Пытаемся установить громкость через нативный код
-            // Если нативный код не поддерживает, используем альтернативный метод
-            val success = NativeAudioPlayer().setVolume("usb_audio", volumePercent)
-
-            if (!success) {
-                // Альтернативный метод: отправляем USB control transfer
-                setUsbVolumeViaControlTransfer(handle, volumePercent)
-            } else {
-                true
-            }
-        } catch (e: Exception) {
-            logError("Error setting USB device volume", e)
-            false
-        }
-    }
-
-    fun getUsbDeviceVolume(handle: Long): Int {
-        return try {
-            // Пытаемся получить громкость через нативный код
-            // Заглушка - возвращаем 50%
-            // В реальной реализации это будет читать текущее значение через USB
-            50
-        } catch (e: Exception) {
-            logError("Error getting USB device volume", e)
-            50
-        }
-    }
-
-    fun setUsbVolumeChannel(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean {
-        return try {
-            logDebug("Setting USB volume channel: $controlName.$channel = $volumePercent%")
-
-            // В зависимости от контрола выбираем стратегию
-            when (controlName) {
-                "Master" -> setUsbMasterVolume(handle, channel, volumePercent)
-                "Headphone" -> setUsbHeadphoneVolume(handle, channel, volumePercent)
-                "Speaker" -> setUsbSpeakerVolume(handle, volumePercent)
-                else -> false
-            }
-        } catch (e: Exception) {
-            logError("Error setting USB volume channel", e)
-            false
-        }
+    /** Уменьшить громкость на step% (для кнопки VOL-) */
+    fun volumeDown(step: Int = 10): Boolean {
+        return setFilterVolume(currentVolumePercent - step)
     }
 
     // Вспомогательные методы для USB Audio Class
@@ -1231,6 +1195,85 @@ object GlobalUtils {
 
         } catch (e: Exception) {
             logError("Error testing audio decoding", e)
+        }
+    }
+    // ── AUDIO FOCUS ───────────────────────────────────────────────────────────────
+
+    private fun requestAudioFocus(context: Context): Boolean {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener { focusChange ->
+                    handleAudioFocusChange(focusChange)
+                }
+                .build()
+
+            audioFocusRequest = focusRequest
+            val result = audioManager.requestAudioFocus(focusRequest)
+            result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            val result = audioManager.requestAudioFocus(
+                { focusChange -> handleAudioFocusChange(focusChange) },
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+            result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun releaseAudioFocus() {
+        try {
+            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (e: Exception) {
+            logError("Error releasing audio focus", e)
+        }
+    }
+
+    private fun handleAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                // Телефонный звонок или другое приложение захватило фокус надолго
+                logDebug("AudioFocus: LOSS — stopping playback")
+                playbackScope.launch { stopPlayback() }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // Короткая потеря фокуса (навигация, уведомление с звуком)
+                // Убавляем громкость до нуля, не останавливая поток — буфер продолжает
+                // заполняться, ЦАП не получает прерывания, звука нет.
+                logDebug("AudioFocus: LOSS_TRANSIENT — muting")
+                NativeAudioPlayer.nativeSetFilterVolume(0)
+                playbackPausedByFocus = true
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Краткое уведомление — приглушаем на 30%
+                logDebug("AudioFocus: DUCK — setting volume to 30%")
+                NativeAudioPlayer.nativeSetFilterVolume(30)
+                playbackPausedByFocus = true
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                // Фокус вернулся — восстанавливаем громкость
+                logDebug("AudioFocus: GAIN — restoring volume to $currentVolumePercent%")
+                if (playbackPausedByFocus) {
+                    NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
+                    playbackPausedByFocus = false
+                }
+            }
         }
     }
 }

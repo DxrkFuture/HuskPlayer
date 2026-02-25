@@ -1,5 +1,6 @@
 package com.dxrkfuture.usbhuskplayer
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,22 +59,32 @@ fun SearchScreen(onTrackSelected: (AudioFile) -> Unit) {
                 SearchFilter.ARTISTS -> "ARTIST"
                 else -> "NAME"
             }
-            db.audioMetadataDao().search(query.trim(), sort).map { e ->
-                AudioFile(
-                    name = e.title ?: e.path.substringAfterLast('/'),
-                    path = e.path,
-                    extension = e.path.substringAfterLast('.', ""),
-                    lastModified = e.lastModified,
-                    metadata = buildMap {
-                        e.artist?.let { put("artist", it) }
-                        e.album?.let { put("album", it) }
-                        e.coverPath?.let { put("coverPath", it) }
-                        put("sampleRate", e.sampleRate.toString())
-                        put("bitsPerSample", e.bitsPerSample.toString())
-                        put("duration", e.duration.toString())
+            db.audioMetadataDao().search(
+                query.trim()
+            )
+                .let { list ->
+                    when (sort) {
+                        "ALBUM"  -> list.sortedBy { it.album.lowercase() }
+                        "ARTIST" -> list.sortedBy { it.artist.lowercase() }
+                        else     -> list.sortedBy { it.title.lowercase() }
                     }
-                )
-            }
+                }
+                .map { e ->
+                    AudioFile(
+                        name = e.title.ifBlank { e.path.substringAfterLast('/') },
+                        path = e.path,
+                        extension = e.path.substringAfterLast('.', ""),
+                        lastModified = e.lastModified,
+                        metadata = buildMap {
+                            if (e.artist.isNotBlank()) put("artist", e.artist)
+                            if (e.album.isNotBlank())  put("album", e.album)
+                            e.coverPath?.let { put("coverPath", it) }
+                            put("sampleRate",    e.sampleRate.toString())
+                            put("bitsPerSample", e.bitsPerSample.toString())
+                            put("duration",      e.duration.toString())
+                        }
+                    )
+                }
         }
         isSearching = false
     }
@@ -162,7 +173,7 @@ private fun SearchResultRow(
     track: AudioFile, isActive: Boolean, isCurrentlyPlaying: Boolean, onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    var cover by remember(track.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var cover by remember(track.path) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(track.path) {
         cover = withContext(Dispatchers.IO) {
             ImageUtils.getCoverThumbnail(context, track.path, track.metadata["coverPath"])

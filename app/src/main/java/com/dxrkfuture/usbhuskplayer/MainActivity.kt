@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,21 +30,68 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.DebugModule
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PermissionUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
+import com.dxrkfuture.usbhuskplayer.Utils.VolumeOverlay
+import com.dxrkfuture.usbhuskplayer.Utils.VolumeOverlayController
 import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
 import com.dxrkfuture.usbhuskplayer.ui.theme.AlsaPlayerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.media.AudioManager
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private const val VOLUME_STEP = 10
+        const val VOLUME_MIN  = VolumeOverlayController.VOLUME_MIN
+        const val VOLUME_MAX  = VolumeOverlayController.VOLUME_MAX
+    }
+
+    // ── Перехват аппаратных кнопок громкости ──────────────────────────────────
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+
+        return when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                val newVol = (GlobalUtils.getFilterVolume() + VOLUME_STEP).coerceAtMost(VOLUME_MAX)
+                GlobalUtils.setFilterVolume(newVol)
+                VolumeOverlayController.show(newVol)   // показываем оверлей
+                true
+            }
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                val newVol = (GlobalUtils.getFilterVolume() - VOLUME_STEP).coerceAtLeast(VOLUME_MIN)
+                GlobalUtils.setFilterVolume(newVol)
+                VolumeOverlayController.show(newVol)   // показываем оверлей
+                true
+            }
+            else -> super.onKeyDown(keyCode, event)
+        }
+    }
+
+    // Подавляем системный звук «клика» от кнопок громкости
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (!GlobalUtils.isPlaying.value) return super.onKeyUp(keyCode, event)
+        return when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN -> true
+            else -> super.onKeyUp(keyCode, event)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        VolumeOverlayController.syncFromGlobal()
+    }
+
+    // ── Launchers ─────────────────────────────────────────────────────────────
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {}
@@ -52,6 +100,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { checkPermissions() }
 
+    // ── USB BroadcastReceiver ─────────────────────────────────────────────────
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -69,7 +118,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DebugModule.getInstance().initialize(applicationContext)
         GlobalUtils.initDatabase(applicationContext)
+        lifecycleScope.launch {
+            GlobalUtils.loadSavedSettings()
+            VolumeOverlayController.syncFromGlobal()
+        }
         checkPermissions()
+
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -77,7 +131,10 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, RECEIVER_EXPORTED)
+        } else {
+
         }
+
         enableEdgeToEdge()
         setContent {
             AlsaPlayerTheme {
@@ -177,7 +234,6 @@ private fun MainScaffold(deviceId: String) {
 
     val currentTrack by PlayerController.currentTrack.collectAsState()
 
-    // Resolve device ID from DB if the passed one is stale
     suspend fun resolveDeviceId(): String = if (deviceId.isNotBlank()) deviceId
     else withContext(Dispatchers.IO) { db.appSettingsDao().getSettings()?.deviceId ?: "" }
 
@@ -192,49 +248,63 @@ private fun MainScaffold(deviceId: String) {
         }
     }
 
-    Scaffold(
-        bottomBar = {
-            Column {
-                // Mini player sits directly above the bottom nav
-                AnimatedVisibility(
-                    visible = currentTrack != null,
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it }
-                ) {
-                    MiniPlayer(
-                        deviceId = deviceId,
-                        onExpand = { isPlayerExpanded = true }
-                    )
-                }
+    // ── Весь экран в Box чтобы VolumeOverlay плавал поверх всего ─────────────
+    Box(modifier = Modifier.fillMaxSize()) {
 
-                NavigationBar(tonalElevation = 4.dp) {
-                    navItems.forEach { item ->
-                        NavigationBarItem(
-                            selected = activeTab == item.tab,
-                            onClick = { activeTab = item.tab },
-                            icon = { Icon(item.icon, item.label) },
-                            label = { Text(item.label) }
+        // ── Основной Scaffold ─────────────────────────────────────────────────
+        Scaffold(
+            bottomBar = {
+                Column {
+                    AnimatedVisibility(
+                        visible = currentTrack != null,
+                        enter = slideInVertically { it },
+                        exit = slideOutVertically { it }
+                    ) {
+                        MiniPlayer(
+                            deviceId = deviceId,
+                            onExpand = { isPlayerExpanded = true }
                         )
+                    }
+                    NavigationBar(tonalElevation = 4.dp) {
+                        navItems.forEach { item ->
+                            NavigationBarItem(
+                                selected = activeTab == item.tab,
+                                onClick = { activeTab = item.tab },
+                                icon = { Icon(item.icon, item.label) },
+                                label = { Text(item.label) }
+                            )
+                        }
                     }
                 }
             }
-        }
-    ) { innerPadding ->
-        Box(Modifier.fillMaxSize().padding(innerPadding)) {
-            when (activeTab) {
-                NavTab.LIBRARY -> LibraryScreen(onTrackSelected = ::onTrackSelected)
-                NavTab.SEARCH  -> SearchScreen(onTrackSelected = ::onTrackSelected)
-                NavTab.SETTINGS -> SettingsScreen()
+        ) { innerPadding ->
+            Box(Modifier.fillMaxSize().padding(innerPadding)) {
+                when (activeTab) {
+                    NavTab.LIBRARY  -> LibraryScreen(onTrackSelected = ::onTrackSelected)
+                    NavTab.SEARCH   -> SearchScreen(onTrackSelected = ::onTrackSelected)
+                    NavTab.SETTINGS -> SettingsScreen()
+                }
             }
         }
+
+        // ── VolumeOverlay — поверх всего, прижат к верху с отступом статус-бара
+        // Появляется при изменении громкости кнопками или из слайдера
+        VolumeOverlay(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 4.dp)
+            // Чтобы тапы сквозь невидимый оверлей проходили к контенту ниже,
+            // AnimatedVisibility сам скрывает view — здесь ничего лишнего нет
+        )
     }
 
-    // Expanded player as full-screen dialog
+    // ── Expanded player ───────────────────────────────────────────────────────
     if (isPlayerExpanded) {
         ExpandedPlayer(deviceId = deviceId, onDismiss = { isPlayerExpanded = false })
     }
 }
 
-// Keep legacy alias for backward compat
 @Composable
 fun AlsaPlayerApp(modifier: Modifier = Modifier) = HuskPlayerApp()

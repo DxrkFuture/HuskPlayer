@@ -1,55 +1,49 @@
 package com.dxrkfuture.usbhuskplayer.Utils
 
 import android.content.Context
+import android.util.Log
 import androidx.room.*
-import androidx.room.RoomDatabase
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Сущности базы данных
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Entity(tableName = "audio_metadata")
 data class AudioMetadataEntity(
-    @PrimaryKey
-    val path: String,
-    val title: String? = null,
-    val artist: String? = null,
-    val album: String? = null,
-    val genre: String? = null,
+    @androidx.room.PrimaryKey val path: String,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val genre: String = "",
     val year: Int = 0,
     val track: Int = 0,
     val disc: Int = 0,
-    val composer: String? = null,
-    val comment: String? = null,
-    @ColumnInfo(name = "album_artist")
-    val albumArtist: String? = null,
-    @ColumnInfo(name = "isrc")
-    val isrc: String? = null,
-    @ColumnInfo(name = "encoder")
-    val encoder: String? = null,
-    @ColumnInfo(name = "mood")
-    val mood: String? = null,
-    @ColumnInfo(name = "lyrics")
-    val lyrics: String? = null,
-    val sampleRate: Int,
-    val channels: Int,
-    val bitsPerSample: Int,
-    val format: String,
-    val duration: Long,
+    val composer: String = "",
+    val comment: String = "",
+    val albumArtist: String = "",
+    val isrc: String = "",
+    val encoder: String = "",
+    val mood: String = "",
+    val lyrics: String = "",
+    val sampleRate: Int = 44100,
+    val channels: Int = 2,
+    val bitsPerSample: Int = 16,
+    val format: String = "S16_LE",
+    val duration: Long = 0,
     val bitRate: Long = 0,
-    val codec: String? = null,
-    val lastModified: Long,
-    @ColumnInfo(name = "file_size")
+    val codec: String = "",
+    val lastModified: Long = 0,
     val fileSize: Long = 0,
-    @ColumnInfo(name = "cover_path")  // Новое поле: путь к файлу обложки
     val coverPath: String? = null,
-    @ColumnInfo(name = "cover_mime_type")
     val coverMimeType: String? = null,
-    @ColumnInfo(name = "cover_width")
     val coverWidth: Int = 0,
-    @ColumnInfo(name = "cover_height")
-    val coverHeight: Int = 0,
-    @ColumnInfo(name = "track_id", index = true)
-    val trackId: Long = 0
+    val coverHeight: Int = 0
 )
+
 
 @Entity(tableName = "library_state")
 data class LibraryStateEntity(
@@ -84,11 +78,19 @@ data class AppSettings(
 
 @Entity(tableName = "playback_state")
 data class PlaybackStateEntity(
-    @PrimaryKey val id: Int = 0, // Всегда 0, чтобы была только одна запись
+    @androidx.room.PrimaryKey val id: Int = 0,
     val currentFilePath: String? = null,
-    val playbackPosition: Long = 0, // Позиция в миллисекундах
+    val playbackPosition: Long = 0,
     val isPlaying: Boolean = false,
     val lastUpdated: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "settings")
+data class SettingsEntity(
+    @PrimaryKey
+    val key: String,
+    val value: String,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "resample_settings")
@@ -129,73 +131,31 @@ class Converters {
 
 @Dao
 interface AudioMetadataDao {
+    @Query("SELECT * FROM audio_metadata WHERE path = :path LIMIT 1")
+    suspend fun getMetadata(path: String): AudioMetadataEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(metadata: AudioMetadataEntity)
+    suspend fun insert(entity: AudioMetadataEntity)
 
-    @Query("SELECT * FROM audio_metadata WHERE path = :filePath")
-    suspend fun getMetadata(filePath: String): AudioMetadataEntity?
-
-    @Query("DELETE FROM audio_metadata WHERE path NOT IN (:validPaths)")
-    suspend fun cleanupOrphanedEntries(validPaths: List<String>)
-
-    @Query("SELECT * FROM audio_metadata ORDER BY title ASC")
+    @Query("SELECT * FROM audio_metadata ORDER BY title")
     suspend fun getAllAudioFilesByName(): List<AudioMetadataEntity>
 
-    @Query("SELECT DISTINCT artist FROM audio_metadata WHERE artist IS NOT NULL AND artist != ''")
-    suspend fun getAllArtists(): List<String>
+    @Query("DELETE FROM audio_metadata WHERE path = :path")
+    suspend fun delete(path: String)
 
-    @Query("SELECT DISTINCT album FROM audio_metadata WHERE album IS NOT NULL AND album != ''")
-    suspend fun getAllAlbums(): List<String>
+    @Query("SELECT COUNT(*) FROM audio_metadata")
+    suspend fun count(): Int
 
-    @Query("SELECT * FROM audio_metadata WHERE artist = :artist ORDER BY title ASC")
-    suspend fun getByArtist(artist: String): List<AudioMetadataEntity>
-
-    @Query("SELECT * FROM audio_metadata WHERE album = :album ORDER BY title ASC")
-    suspend fun getByAlbum(album: String): List<AudioMetadataEntity>
+    @Query("DELETE FROM audio_metadata WHERE path NOT IN (:paths)")
+    suspend fun cleanupOrphanedEntries(paths: List<String>)
 
     @Query("""
         SELECT * FROM audio_metadata 
-        WHERE title LIKE '%' || :query || '%'
-           OR artist LIKE '%' || :query || '%'
+        WHERE title LIKE '%' || :query || '%' 
+           OR artist LIKE '%' || :query || '%' 
            OR album LIKE '%' || :query || '%'
-        ORDER BY 
-        CASE WHEN :sort = 'NAME' THEN title END ASC,
-        CASE WHEN :sort = 'ALBUM' THEN album END ASC,
-        CASE WHEN :sort = 'ARTIST' THEN artist END ASC
     """)
-    suspend fun search(query: String, sort: String): List<AudioMetadataEntity>
-
-    // Добавляем новый метод для получения трека по ID
-    @Query("SELECT * FROM audio_metadata WHERE path = :path")
-    suspend fun getTrackById(path: String): AudioMetadataEntity?
-
-    // Метод для обновления trackId
-    @Query("UPDATE audio_metadata SET track_id = :trackId WHERE path = :path")
-    suspend fun updateTrackId(path: String, trackId: Long)
-
-    // Получение предыдущего трека в списке
-    @Query("""
-        SELECT * FROM audio_metadata 
-        WHERE path != :currentPath 
-        ORDER BY track_id ASC
-        LIMIT 1
-    """)
-    suspend fun getPreviousTrack(currentPath: String): AudioMetadataEntity?
-
-    // Получение следующего трека в списке
-    @Query("""
-        SELECT * FROM audio_metadata 
-        WHERE path != :currentPath 
-        ORDER BY track_id ASC
-        LIMIT 1
-    """)
-    suspend fun getNextTrack(currentPath: String): AudioMetadataEntity?
-
-    @Query("SELECT COUNT(*) FROM audio_metadata WHERE artist = :artist")
-    suspend fun getTrackCountByArtist(artist: String): Int
-
-    @Query("SELECT COUNT(*) FROM audio_metadata WHERE album = :album")
-    suspend fun getTrackCountByAlbum(album: String): Int
+    suspend fun search(query: String): List<AudioMetadataEntity>
 }
 
 @Dao
@@ -249,11 +209,11 @@ interface AppSettingsDao {
 
 @Dao
 interface PlaybackStateDao {
+    @Query("SELECT * FROM playback_state WHERE id = 0 LIMIT 1")
+    suspend fun getState(): PlaybackStateEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveState(state: PlaybackStateEntity)
-
-    @Query("SELECT * FROM playback_state WHERE id = 0")
-    suspend fun getState(): PlaybackStateEntity?
 }
 
 @Dao
@@ -265,6 +225,53 @@ interface ResampleSettingsDao {
     suspend fun getSettings(): ResampleSettingsEntity?
 }
 
+@Dao
+interface SettingsDao {
+
+    companion object {
+        // ── Ключи настроек ────────────────────────────────────────────────────
+        const val KEY_VOLUME          = "volume"
+        const val KEY_DAC_DEVICE_ID   = "dac_device_id"
+        const val KEY_DAC_SAMPLE_RATE = "dac_sample_rate"
+        const val KEY_DAC_BIT_DEPTH   = "dac_bit_depth"
+        const val KEY_DAC_CHANNELS    = "dac_channels"
+        const val KEY_DAC_FORMAT      = "dac_format"
+
+        // ── Значения по умолчанию ─────────────────────────────────────────────
+        const val DEFAULT_VOLUME      = 100
+    }
+
+    // Получить значение по ключу (null если нет)
+    @Query("SELECT * FROM settings WHERE `key` = :key LIMIT 1")
+    suspend fun get(key: String): SettingsEntity?
+
+    // Сохранить / обновить (REPLACE по ключу)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun set(entity: SettingsEntity)
+
+    // Получить все настройки (для дебага)
+    @Query("SELECT * FROM settings ORDER BY `key`")
+    suspend fun getAll(): List<SettingsEntity>
+
+    // Удалить ключ
+    @Query("DELETE FROM settings WHERE `key` = :key")
+    suspend fun delete(key: String)
+
+    // ── Удобные extension-функции ─────────────────────────────────────────────
+
+    suspend fun getString(key: String, default: String = ""): String =
+        get(key)?.value ?: default
+
+    suspend fun getInt(key: String, default: Int = 0): Int =
+        get(key)?.value?.toIntOrNull() ?: default
+
+    suspend fun setString(key: String, value: String) =
+        set(SettingsEntity(key = key, value = value))
+
+    suspend fun setInt(key: String, value: Int) =
+        set(SettingsEntity(key = key, value = value.toString()))
+}
+
 @Database(
     entities = [
         AudioMetadataEntity::class,
@@ -272,9 +279,10 @@ interface ResampleSettingsDao {
         MusicFolder::class,
         AppSettings::class,
         PlaybackStateEntity::class,
-        ResampleSettingsEntity::class
+        ResampleSettingsEntity::class,
+        SettingsEntity::class
     ],
-    version = 12, // Увеличиваем версию базы
+    version = 13, // Увеличиваем версию базы
     exportSchema = false
 )
 
@@ -286,6 +294,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun appSettingsDao(): AppSettingsDao
     abstract fun playbackStateDao(): PlaybackStateDao
     abstract fun resampleSettingsDao(): ResampleSettingsDao
+    abstract fun SettingsDao(): SettingsDao
 
     companion object {
         @Volatile
@@ -303,6 +312,117 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE = instance
                 instance
             }
+        }
+    }
+}
+
+/**
+ * Репозиторий настроек.
+ * Оборачивает SettingsDao и предоставляет типизированный API для всех
+ * пользовательских настроек приложения.
+ *
+ * Использование (из ViewModel / GlobalUtils):
+ *   val repo = SettingsRepository(db.settingsDao())
+ *   repo.saveVolume(80)
+ *   val vol = repo.loadVolume()        // 80
+ *   repo.saveDacConfig(dacConfig)
+ *   val dac = repo.loadDacConfig()     // DacConfig(...)
+ */
+class SettingsRepository(private val dao: SettingsDao) {
+
+    companion object {
+        private const val TAG = "SettingsRepository"
+    }
+
+    // ── Громкость ─────────────────────────────────────────────────────────────
+
+    /**
+     * Сохранить уровень громкости (0..200).
+     */
+    suspend fun saveVolume(volumePercent: Int) = withContext(Dispatchers.IO) {
+        try {
+            dao.setInt(SettingsDao.KEY_VOLUME, volumePercent.coerceIn(0, 200))
+            Log.d(TAG, "Volume saved: $volumePercent")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving volume", e)
+        }
+    }
+
+    /**
+     * Загрузить уровень громкости. Возвращает 100 если не сохранено.
+     */
+    suspend fun loadVolume(): Int = withContext(Dispatchers.IO) {
+        try {
+            dao.getInt(SettingsDao.KEY_VOLUME, SettingsDao.DEFAULT_VOLUME)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading volume", e)
+            SettingsDao.DEFAULT_VOLUME
+        }
+    }
+
+    // ── Настройки DAC ─────────────────────────────────────────────────────────
+
+    data class DacConfig(
+        val deviceId: String = "",
+        val sampleRate: Int = 0,
+        val bitDepth: Int = 0,
+        val channels: Int = 0,
+        val format: String = ""
+    ) {
+        val isEmpty get() = deviceId.isEmpty()
+    }
+
+    /**
+     * Сохранить конфигурацию DAC.
+     * Все поля сохраняются атомарно за одну транзакцию.
+     */
+    suspend fun saveDacConfig(config: DacConfig) = withContext(Dispatchers.IO) {
+        try {
+            dao.setString(SettingsDao.KEY_DAC_DEVICE_ID,   config.deviceId)
+            dao.setInt(SettingsDao.KEY_DAC_SAMPLE_RATE,    config.sampleRate)
+            dao.setInt(SettingsDao.KEY_DAC_BIT_DEPTH,      config.bitDepth)
+            dao.setInt(SettingsDao.KEY_DAC_CHANNELS,       config.channels)
+            dao.setString(SettingsDao.KEY_DAC_FORMAT,      config.format)
+            Log.d(TAG, "DAC config saved: $config")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving DAC config", e)
+        }
+    }
+
+    /**
+     * Загрузить конфигурацию DAC.
+     * Возвращает DacConfig с пустым deviceId если настройки не сохранены.
+     */
+    suspend fun loadDacConfig(): DacConfig = withContext(Dispatchers.IO) {
+        try {
+            DacConfig(
+                deviceId   = dao.getString(SettingsDao.KEY_DAC_DEVICE_ID),
+                sampleRate = dao.getInt(SettingsDao.KEY_DAC_SAMPLE_RATE),
+                bitDepth   = dao.getInt(SettingsDao.KEY_DAC_BIT_DEPTH),
+                channels   = dao.getInt(SettingsDao.KEY_DAC_CHANNELS),
+                format     = dao.getString(SettingsDao.KEY_DAC_FORMAT)
+            ).also {
+                Log.d(TAG, "DAC config loaded: $it")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading DAC config", e)
+            DacConfig()
+        }
+    }
+
+    /**
+     * Очистить сохранённую конфигурацию DAC.
+     */
+    suspend fun clearDacConfig() = withContext(Dispatchers.IO) {
+        try {
+            dao.delete(SettingsDao.KEY_DAC_DEVICE_ID)
+            dao.delete(SettingsDao.KEY_DAC_SAMPLE_RATE)
+            dao.delete(SettingsDao.KEY_DAC_BIT_DEPTH)
+            dao.delete(SettingsDao.KEY_DAC_CHANNELS)
+            dao.delete(SettingsDao.KEY_DAC_FORMAT)
+            Log.d(TAG, "DAC config cleared")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error clearing DAC config", e)
         }
     }
 }

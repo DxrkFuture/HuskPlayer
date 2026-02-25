@@ -21,6 +21,7 @@
 #define LOG_TAG "NativeAudio"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 
 // Глобальные объекты для ALSA режима
@@ -31,6 +32,7 @@ std::unique_ptr<AudioFilter> g_filter;
 // Глобальные объекты для USB режима
 std::map<jlong, std::unique_ptr<AudioOutput>> usbOutputs;
 jlong nextUsbHandle = 1;
+std::atomic<bool> g_stop_requested{false};
 
 // Текущий путь к файлу для воспроизведения
 std::string g_currentFilePath;
@@ -359,11 +361,22 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         jstring jFilePath, jstring jDevice,
         jint sampleRate, jint channels, jint bitDepth) {
 
+    // ── ВСЕГДА сбрасываем флаг остановки при новой инициализации ─────────────
+    // Без этого, если cleanup не был вызван между stop и init,
+    // nativeDecodeAndPlay немедленно вернёт -4 и воспроизведение встанет.
+    g_stop_requested.store(false, std::memory_order_relaxed);
+
     const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
     const char* device = env->GetStringUTFChars(jDevice, nullptr);
 
     LOGD("nativeInit: file=%s, device=%s, rate=%d, ch=%d, bits=%d",
          filepath, device, sampleRate, channels, bitDepth);
+
+    // Сбрасываем флаг остановки — критично для корректного возобновления
+    // воспроизведения после паузы/смены трека. Без этого nativeDecodeAndPlay()
+    // немедленно вернёт -4 при первом же вызове.
+    g_stop_requested.store(false, std::memory_order_relaxed);
+
 
     // Сохраняем путь к файлу
     g_currentFilePath = filepath;
@@ -436,33 +449,61 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         return JNI_FALSE;
     }
 
-    // If the device selected a different sample rate (e.g. file is 44100 Hz but
-    // the DAC only supports 88200 Hz+), configure the decoder's SWR resampler so
-    // audio is upsampled before entering the ring buffer.  Without this the ISO
-    // transfers drain at the device clock rate while the data was encoded at the
-    // file rate — causing the music to play back at the wrong speed.
-    {
-        const UsbAudioFormat* actualFmt = g_output->getActualFormat();
-        if (actualFmt) {
-            int devRate = actualFmt->sample_rate;
-            if (devRate > 0 && devRate != info.sampleRate) {
-                LOGD("SWR needed: file=%d Hz -> device=%d Hz — configuring resampler",
-                     info.sampleRate, devRate);
-                // Output format matches the device alt-setting bit depth
-                AVSampleFormat outFmt = AV_SAMPLE_FMT_S16;
-                if (actualFmt->bit_depth == 32) outFmt = AV_SAMPLE_FMT_S32;
-                g_decoder->setOutputFormat(devRate, info.channels, outFmt);
-            } else {
-                LOGD("No SWR needed: file rate matches device rate (%d Hz)", info.sampleRate);
-            }
-        }
-    }
-
-    // Создаем фильтр (опционально)
+    // ── Создаём фильтр СНАЧАЛА ────────────────────────────────────────────────
     g_filter = std::make_unique<AudioFilter>();
     if (!g_filter->init(info.sampleRate, info.channels, info.format)) {
         LOGD("Filter initialization failed, continuing without filter");
         g_filter.reset();
+    }
+
+    // ── Потом определяем реальный формат ЦАП и настраиваем SWR + rawFormat ────
+    {
+        const UsbAudioFormat* actualFmt = g_output->getActualFormat();
+        if (actualFmt) {
+            // 1. Настраиваем rawFormat для AudioFilter (громкость в правильном формате)
+            if (g_filter) {
+                RawSampleFormat rawFmt = RawSampleFormat::UNKNOWN;
+                switch (actualFmt->format_type) {
+                    case UsbAudioFormatType::PCM_S16_LE:  rawFmt = RawSampleFormat::S16_LE;  break;
+                    case UsbAudioFormatType::PCM_S24_3LE: rawFmt = RawSampleFormat::S24_3LE; break;
+                    case UsbAudioFormatType::PCM_S24_LE:  rawFmt = RawSampleFormat::S24_LE;  break;
+                    case UsbAudioFormatType::PCM_S32_LE:  rawFmt = RawSampleFormat::S32_LE;  break;
+                    default: break;
+                }
+                if (rawFmt != RawSampleFormat::UNKNOWN) {
+                    g_filter->setRawFormat(rawFmt);
+                    LOGI("Filter raw format set to %d", (int)rawFmt);
+                }
+            }
+
+            // 2. Настраиваем SWR в декодере если частота/битность ЦАП отличается от файла
+            //    БЕЗ этого аудио играет с неправильной скоростью (ускорение/замедление).
+            int dacRate    = actualFmt->sample_rate;
+            int dacCh      = info.channels;   // каналы не меняем
+            AVSampleFormat dacFmt = AV_SAMPLE_FMT_NONE;
+            switch (actualFmt->format_type) {
+                case UsbAudioFormatType::PCM_S16_LE:
+                    dacFmt = AV_SAMPLE_FMT_S16; break;
+                case UsbAudioFormatType::PCM_S24_3LE:
+                case UsbAudioFormatType::PCM_S24_LE:
+                case UsbAudioFormatType::PCM_S32_LE:
+                    dacFmt = AV_SAMPLE_FMT_S32; break;
+                default:
+                    dacFmt = info.format; break;
+            }
+
+            bool needsResample = (dacRate != info.sampleRate) ||
+                                 (dacFmt  != info.format);
+            if (needsResample && dacFmt != AV_SAMPLE_FMT_NONE) {
+                if (!g_decoder->setOutputFormat(dacRate, dacCh, dacFmt)) {
+                    LOGE("setOutputFormat failed — audio will play at wrong speed!");
+                } else {
+                    LOGI("SWR configured: file %d Hz %s → DAC %d Hz %s",
+                         info.sampleRate, av_get_sample_fmt_name(info.format),
+                         dacRate,         av_get_sample_fmt_name(dacFmt));
+                }
+            }
+        }
     }
 
     env->ReleaseStringUTFChars(jFilePath, filepath);
@@ -479,6 +520,10 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
     if (!g_decoder || !g_output) {
         LOGE("Player not initialized");
         return -1;
+    }
+
+    if (g_stop_requested.load(std::memory_order_relaxed)) {
+        return -4;  // Стоп запрошен
     }
 
     // Decode one FFmpeg frame
@@ -524,13 +569,31 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
+        JNIEnv* env, jobject thiz) {
+
+    LOGD("nativeStop: signalling driver to stop");
+    g_stop_requested.store(true, std::memory_order_relaxed);
+
+    // Останавливаем USB драйвер — push_audio_blocking() проверяет is_running()
+    // и вернёт -1, что позволит корутине выйти из нативного вызова.
+    if (g_output && g_output->isOpen()) {
+        g_output->close();  // close() → closeLibUsb() → usbDriver_->stop() + join
+        LOGD("nativeStop: output closed");
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
         JNIEnv* env, jobject thiz) {
 
-    LOGD("Cleaning up native audio player");
+    LOGD("nativeCleanup: releasing resources");
 
+    g_stop_requested.store(false, std::memory_order_relaxed);
+
+    // g_output уже закрыт nativeStop(), но на случай прямого вызова cleanup:
     if (g_output) {
-        g_output->close();
+        if (g_output->isOpen()) g_output->close();
         g_output.reset();
     }
 
@@ -544,6 +607,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
     }
 
     g_currentFilePath.clear();
+    LOGD("nativeCleanup: done");
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1089,4 +1153,29 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolumeChan
     // в зависимости от возможностей устройства
 
     return result;
+}
+
+// Устанавливает громкость 0..200 (100 = unity, 0 = mute, 200 = +6dB).
+// Потокобезопасно: AudioFilter::setVolume() использует std::atomic.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetFilterVolume(
+        JNIEnv* env, jobject thiz, jint volumePercent) {
+
+    if (!g_filter) {
+        LOGD("nativeSetFilterVolume: filter not initialized, volume=%d", (int)volumePercent);
+        // Сохраняем значение чтобы применить при следующей инициализации
+        return JNI_FALSE;
+    }
+
+    g_filter->setVolume((int)volumePercent);
+    LOGD("nativeSetFilterVolume: set to %d%%", (int)volumePercent);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFilterVolume(
+        JNIEnv* env, jobject thiz) {
+
+    if (!g_filter) return 100;  // Значение по умолчанию
+    return (jint)g_filter->getVolume();
 }

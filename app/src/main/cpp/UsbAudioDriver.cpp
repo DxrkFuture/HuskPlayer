@@ -759,29 +759,42 @@ void UsbAudioEnhancedDriver::start() {
 // ─── stop ────────────────────────────────────────────────────────────────────
 
 void UsbAudioEnhancedDriver::stop() {
-    std::atomic<bool> stopping_{false};
+    // Защита от повторного вызова — теперь stopping_ является полем класса,
+    // поэтому CAS работает между потоками.
+    bool expected = false;
+    if (!stopping_.compare_exchange_strong(expected, true,
+                                           std::memory_order_acq_rel)) {
+        LOGD("stop: already stopping, skipping");
+        return;
+    }
 
-    if (!running_.load() || stopping_.exchange(true)) return;
+    if (!running_.load(std::memory_order_acquire)) {
+        stopping_.store(false, std::memory_order_release);
+        return;
+    }
+
     LOGI("stop: cancelling %zu transfers...", transfers_.size());
 
-    stop_requested_ = true;
-    running_ = false;
+    stop_requested_.store(true, std::memory_order_release);
+    running_.store(false, std::memory_order_release);
 
-    // Отменяем все передачи
+    // Отменяем все ISO-передачи
     for (auto* t : transfers_) {
         if (t) libusb_cancel_transfer(t);
     }
     if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
 
-    // Даём время на обработку отмен (колбэки могут ещё выполняться)
+    // Даём время колбэкам обработать отмену
     sleep_ms(50);
 
-    // **ВАЖНО**: дожидаемся завершения потока событий
+    // Дожидаемся завершения event_thread_ — КРИТИЧНО:
+    // transfer_callback обращается к ring_buf_ и transfers_, которые будут
+    // уничтожены в close(). Без join() это use-after-free.
     if (event_thread_.joinable()) {
         event_thread_.join();
     }
 
-    // Теперь можно безопасно обрабатывать оставшиеся события (если нужно)
+    // Финальная обработка оставшихся событий
     if (ctx_) {
         struct timeval tv = {0, 10000};
         for (int i = 0; i < 10; i++) {
@@ -791,8 +804,9 @@ void UsbAudioEnhancedDriver::stop() {
 
     uint32_t uc = underrun_count_.load();
     if (uc > 0) LOGW("stop: %u underrun(s) occurred", uc);
-    else LOGI("stop: clean playback (0 underruns)");
-    stopping_ = false;
+    else        LOGI("stop: clean playback (0 underruns)");
+
+    stopping_.store(false, std::memory_order_release);
 }
 
 // ─── push_audio ──────────────────────────────────────────────────────────────

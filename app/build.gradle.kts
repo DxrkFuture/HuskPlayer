@@ -119,6 +119,7 @@ dependencies {
     implementation(libs.androidx.junit.ktx)
     implementation(libs.firebase.crashlytics.buildtools)
     implementation(libs.androidx.navigation.runtime.android)
+    implementation(libs.androidx.appcompat)
     testImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)
@@ -131,4 +132,5 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.code.gson:gson:2.10.1")
+    implementation("androidx.media:media:1.7.0")
 }

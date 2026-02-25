@@ -31,13 +31,21 @@ object PlayerController {
     // Delegated from GlobalUtils so all consumers observe the same source
     val isPlaying: StateFlow<Boolean> get() = GlobalUtils.isPlaying
 
+    // ── Saved pause position ───────────────────────────────────────────────────
+    // Сохраняется при паузе, сбрасывается при смене трека или нажатии play с 0.
+    // Используем volatile + отдельное поле (не currentPlaybackState из GlobalUtils,
+    // т.к. тот обнуляется в finally-блоке воспроизводящей корутины).
+    @Volatile
+    private var pausedTrackPath: String? = null
+    @Volatile
+    private var pausedPositionMs: Long = 0L
+
     // ── Internal guard ─────────────────────────────────────────────────────────
     private val mutex = Mutex()
 
     // ── Track list ─────────────────────────────────────────────────────────────
     fun setTrackList(tracks: List<AudioFile>) {
         _trackList.value = tracks
-        // Restore index for current track
         val current = _currentTrack.value
         if (current != null) {
             _currentIndex.value = tracks.indexOfFirst { it.path == current.path }
@@ -49,26 +57,53 @@ object PlayerController {
     /** Start playing a specific track from the beginning. */
     suspend fun play(track: AudioFile, deviceId: String, context: Context): Boolean =
         mutex.withLock {
-            _currentTrack.value = track
-            _currentIndex.value = _trackList.value.indexOfFirst { it.path == track.path }
+            // Сменили трек — сбрасываем сохранённую позицию
+            pausedTrackPath  = null
+            pausedPositionMs = 0L
+
+            _currentTrack.value  = track
+            _currentIndex.value  = _trackList.value.indexOfFirst { it.path == track.path }
             withContext(Dispatchers.IO) {
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
         }
 
-    /** Toggle play / pause for the current track. */
+    /**
+     * Toggle play / pause for the current track.
+     *
+     * PAUSE → сохраняем текущую позицию и полностью останавливаем нативный слой.
+     * RESUME → восстанавливаем позицию и запускаем заново.
+     *
+     * Важно: isPlaying.value проверяется ВНУТРИ mutex, поэтому гонок нет:
+     * следующий togglePlayPause дождётся этого вызова полностью.
+     */
     suspend fun togglePlayPause(deviceId: String, context: Context): Boolean =
         mutex.withLock {
             if (isPlaying.value) {
+                // ── ПАУЗА ─────────────────────────────────────────────────────
+                // Сохраняем позицию ДО остановки — stopPlayback обнуляет GlobalUtils state
+                val state = GlobalUtils.getPlaybackState()
+                if (state != null && _currentTrack.value?.path == state.currentFilePath) {
+                    pausedTrackPath  = state.currentFilePath
+                    pausedPositionMs = state.playbackPosition
+                }
+
                 withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
                 true
+
             } else {
+                // ── ВОЗОБНОВЛЕНИЕ ─────────────────────────────────────────────
                 val track = _currentTrack.value ?: return@withLock false
-                val savedPos = GlobalUtils.getPlaybackState()
-                    ?.takeIf { it.currentFilePath == track.path }
-                    ?.playbackPosition ?: 0L
+
+                // Восстанавливаем позицию если пауза была на этом же треке
+                val resumePos = if (pausedTrackPath == track.path) pausedPositionMs else 0L
+
+                // Сбрасываем после использования
+                pausedTrackPath  = null
+                pausedPositionMs = 0L
+
                 withContext(Dispatchers.IO) {
-                    GlobalUtils.playAudioFile(track, deviceId, savedPos, context)
+                    GlobalUtils.playAudioFile(track, deviceId, resumePos, context)
                 }
             }
         }
@@ -80,6 +115,10 @@ object PlayerController {
             val next = _currentIndex.value + 1
             if (next >= list.size) return@withLock false
             val track = list[next]
+
+            pausedTrackPath  = null
+            pausedPositionMs = 0L
+
             _currentTrack.value = track
             _currentIndex.value = next
             withContext(Dispatchers.IO) {
@@ -95,6 +134,10 @@ object PlayerController {
             val prev = _currentIndex.value - 1
             if (prev < 0) return@withLock false
             val track = list[prev]
+
+            pausedTrackPath  = null
+            pausedPositionMs = 0L
+
             _currentTrack.value = track
             _currentIndex.value = prev
             withContext(Dispatchers.IO) {
@@ -105,6 +148,8 @@ object PlayerController {
 
     /** Stop playback. */
     suspend fun stop() = mutex.withLock {
+        pausedTrackPath  = null
+        pausedPositionMs = 0L
         withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
     }
 
