@@ -183,77 +183,107 @@ fun SetupScreen(onComplete: () -> Unit) {
         }
 
         // Actions
+        // Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (step > 0 && !isScanning) {
-                OutlinedButton(
-                    onClick = { step-- },
+            if (step == 0) {
+                // Шаг выбора устройства: две кнопки
+                Button(
+                    onClick = {
+                        // Выбрано "Мне только посмотреть" – пропускаем выбор устройства
+                        selectedDevice = null
+                        step = 1
+                    },
                     modifier = Modifier.weight(1f)
-                ) { Text("Назад") }
-            }
-
-            Button(
-                onClick = {
-                    when (step) {
-                        0 -> if (selectedDevice != null) step = 1
+                ) {
+                    Text("Мне только посмотреть")
+                }
+                Button(
+                    onClick = {
+                        // Обычное "Далее" с выбранным устройством
+                        if (selectedDevice != null) step = 1
                         else error = "Выберите аудиоустройство"
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = selectedDevice != null
+                ) {
+                    Text("Далее")
+                }
+            } else {
+                // Шаги 1 и 2: стандартные кнопки "Назад" и "Далее"/"Готово"
+                if (step > 0 && !isScanning) {
+                    OutlinedButton(
+                        onClick = { step-- },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Назад") }
+                }
 
-                        1 -> step = 2.also {
-                            // Start scan
-                            isScanning = true
-                            scanDone = false
-                            scope.launch {
-                                try {
-                                    // Save settings
-                                    val device = selectedDevice!!
-                                    val settings = AppSettings(
-                                        id = 0,
-                                        deviceId = device.id,
-                                        musicFolder = musicFolder,
-                                        lastPlayedFile = "",
-                                        debug = false
-                                    )
-                                    withContext(Dispatchers.IO) {
-                                        db.appSettingsDao().saveSettings(settings)
-                                        db.musicFolderDao().deleteAll()
-                                        db.musicFolderDao().insert(MusicFolder(musicFolder))
+                Button(
+                    onClick = {
+                        when (step) {
+                            1 -> {
+                                // Переход к сканированию
+                                step = 2
+                                isScanning = true
+                                scanDone = false
+                                scope.launch {
+                                    try {
+                                        // Сохраняем настройки, учитывая возможность null-устройства
+                                        val deviceId = selectedDevice?.id ?: "default"
+                                        val settings = AppSettings(
+                                            id = 0,
+                                            deviceId = deviceId,
+                                            musicFolder = musicFolder,
+                                            lastPlayedFile = "",
+                                            debug = false
+                                        )
+                                        withContext(Dispatchers.IO) {
+                                            db.appSettingsDao().saveSettings(settings)
+                                            db.musicFolderDao().deleteAll()
+                                            db.musicFolderDao().insert(MusicFolder(musicFolder))
+                                        }
+                                        GlobalUtils.scanMusicLibraryOptimized(
+                                            musicFolder = musicFolder,
+                                            onProgress = { cur, total ->
+                                                scanProgress = cur
+                                                scanTotal = total
+                                            },
+                                            onBatchProcessed = {}
+                                        )
+                                        scanDone = true
+                                        isScanning = false
+                                    } catch (e: Exception) {
+                                        logError("Scan error", e)
+                                        isScanning = false
+                                        error = "Ошибка сканирования: ${e.message}"
                                     }
-                                    GlobalUtils.scanMusicLibraryOptimized(
-                                        musicFolder = musicFolder,
-                                        onProgress = { cur, total ->
-                                            scanProgress = cur; scanTotal = total
-                                        },
-                                        onBatchProcessed = {}
-                                    )
-                                    scanDone = true
-                                    isScanning = false
-                                } catch (e: Exception) {
-                                    logError("Scan error", e)
-                                    isScanning = false
-                                    error = "Ошибка сканирования: ${e.message}"
                                 }
                             }
+                            2 -> {
+                                if (scanDone) onComplete()
+                                else if (!isScanning) onComplete()
+                            }
                         }
-
-                        2 -> if (scanDone) onComplete()
-                        else if (!isScanning) onComplete()
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !isScanning && when (step) {
+                        1 -> true // для перехода на сканирование всегда можно, даже без выбранного устройства
+                        else -> true
                     }
-                },
-                modifier = Modifier.weight(if (step > 0 && !isScanning) 1f else 1f),
-                enabled = !isScanning
-            ) {
-                Text(
-                    when {
-                        step == 2 && isScanning -> "Сканирование..."
-                        step == 2 -> "Готово"
-                        step == 1 -> "Далее"
-                        else -> "Далее"
-                    }
-                )
+                ) {
+                    Text(
+                        when {
+                            step == 2 && isScanning -> "Сканирование..."
+                            step == 2 -> "Готово"
+                            step == 1 -> "Далее"
+                            else -> "Далее"
+                        }
+                    )
+                }
             }
         }
     }

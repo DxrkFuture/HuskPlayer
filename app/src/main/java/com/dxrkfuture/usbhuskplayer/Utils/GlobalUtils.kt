@@ -68,10 +68,13 @@ object GlobalUtils {
     @Volatile private var currentPlaybackState: PlaybackState? = null
     private val playbackMutex = Mutex()
 
-    // USB соединение — хранится отдельно чтобы явно закрывать при остановке.
-    // Если не закрывать явно, GC может задержать закрытие, и следующий
-    // usbManager.openDevice() вернёт null → воспроизведение не запустится.
+    // USB соединение — держим живым между stop/play если устройство то же самое.
+    // ВАЖНО: НЕ закрываем при обычной остановке — libusb на некоторых устройствах
+    // не успевает освободить интерфейс до libusb_exit(), и повторный
+    // usbManager.openDevice() возвращает null → воспроизведение не запускается.
+    // Закрываем только при смене deviceId или уничтожении приложения.
     @Volatile private var activeUsbConnection: android.hardware.usb.UsbDeviceConnection? = null
+    @Volatile private var activeUsbDeviceId: String? = null
 
     // Flow для отслеживания состояния воспроизведения
     private val _isPlaying = MutableStateFlow(false)
@@ -84,7 +87,7 @@ object GlobalUtils {
     @Volatile private var nativePlayer: NativeAudioPlayer? = null
 
     // Оптимизированное сканирование с пагинацией
-    private const val SCAN_BATCH_SIZE = 10
+    private const val SCAN_BATCH_SIZE = 100
 
     // Текущий уровень громкости (0..200), 100 = unity gain
     private var currentVolumePercent: Int = 100
@@ -93,6 +96,12 @@ object GlobalUtils {
     private var audioFocusRequest: AudioFocusRequest? = null
     private val audioFocusLock = Any()
     private var playbackPausedByFocus = false
+
+    // Флаг «переключаем трек» — пока true, AUDIOFOCUS_LOSS игнорируется.
+    // Без этого: releaseAudioFocus() → requestAudioFocus() → Android асинхронно
+    // доставляет LOSS новому listener'у → handleAudioFocusChange вызывает
+    // stopPlayback() → убивает только что запущенное воспроизведение.
+    @Volatile private var isSwitchingTracks = false
 
     // Инициализация базы данных
     fun initDatabase(context: Context) {
@@ -344,13 +353,13 @@ object GlobalUtils {
 
                     processedCount++
 
-                    // Обновляем прогресс каждые 10 файлов или на последнем файле
-                    if (processedCount - lastProgressUpdateCount >= 10 || index == audioFiles.size - 1) {
+                    // Обновляем прогресс каждые SCAN_BATCH_SIZE файлов или на последнем файле
+                    if (processedCount - lastProgressUpdateCount >= SCAN_BATCH_SIZE || index == audioFiles.size - 1) {
                         onProgress(processedCount, totalFiles)
                         lastProgressUpdateCount = processedCount
 
                         // Небольшая пауза для обновления UI (если обработали 10 файлов)
-                        if (processedCount % 10 == 0) {
+                        if (processedCount % SCAN_BATCH_SIZE == 0) {
                             delay(10) // Минимальная задержка
                         }
                     }
@@ -700,8 +709,16 @@ object GlobalUtils {
             logDebug("File: ${audioFile.name}")
             logDebug("Device: $deviceId")
 
-            // Сначала останавливаем предыдущее воспроизведение
-            stopPlaybackInternal()
+            // Устанавливаем флаг ДО остановки: пока он true, AUDIOFOCUS_LOSS
+            // не будет вызывать stopPlayback() — иначе Android может асинхронно
+            // доставить LOSS новому listener'у после releaseAudioFocus() + requestAudioFocus().
+            isSwitchingTracks = true
+            try {
+                // Сначала останавливаем предыдущее воспроизведение
+                stopPlaybackInternal()
+            } finally {
+                // Сбросим ПОСЛЕ requestAudioFocus() чуть ниже
+            }
 
             // Создаем новый нативный плеер
             nativePlayer = NativeAudioPlayer()
@@ -779,29 +796,57 @@ object GlobalUtils {
                     return@withLock false
                 }
 
-                // Открываем соединение чтобы получить FD
-                val connection = usbManager.openDevice(usbDevice)
-                if (connection == null) {
-                    logError("Failed to open UsbDeviceConnection for: $deviceId")
-                    return@withLock false
+                // Переиспользуем существующее соединение если устройство то же самое.
+                // Это критично: повторный openDevice() может вернуть null пока libusb
+                // не освободил интерфейс от предыдущей сессии.
+                val connection = if (activeUsbConnection != null && activeUsbDeviceId == deviceId) {
+                    logDebug("Reusing existing USB connection for device: $deviceId")
+                    activeUsbConnection!!
+                } else {
+                    // Другое устройство или первый запуск — закрываем старое и открываем новое
+                    try { activeUsbConnection?.close() } catch (_: Exception) {}
+                    activeUsbConnection = null
+                    activeUsbDeviceId = null
+
+                    val conn = usbManager.openDevice(usbDevice)
+                    if (conn == null) {
+                        logError("Failed to open UsbDeviceConnection for: $deviceId")
+                        return@withLock false
+                    }
+                    activeUsbConnection = conn
+                    activeUsbDeviceId = deviceId
+                    conn
                 }
 
                 val fd = connection.fileDescriptor
-                logDebug("USB device opened, fd=$fd")
+                logDebug("USB device fd=$fd")
 
                 if (fd <= 0) {
-                    logError("Invalid USB file descriptor: fd=$fd")
-                    connection.close()
-                    return@withLock false
+                    // fd стал невалидным (устройство переподключено?) — сбрасываем и пробуем заново
+                    logError("Invalid USB file descriptor: fd=$fd — closing stale connection")
+                    try { connection.close() } catch (_: Exception) {}
+                    activeUsbConnection = null
+                    activeUsbDeviceId = null
+                    val conn = usbManager.openDevice(usbDevice) ?: run {
+                        logError("Retry openDevice failed for: $deviceId")
+                        return@withLock false
+                    }
+                    activeUsbConnection = conn
+                    activeUsbDeviceId = deviceId
+                    val newFd = conn.fileDescriptor
+                    if (newFd <= 0) {
+                        logError("Retry fd also invalid: $newFd")
+                        return@withLock false
+                    }
+                    logDebug("Retry USB fd=$newFd")
+                    nativePlayer!!.setUsbConnection(conn)
+                    NativeAudioPlayer.nativeSetPendingUsbFd(newFd)
+                } else {
+                    nativePlayer!!.setUsbConnection(connection)
+                    NativeAudioPlayer.nativeSetPendingUsbFd(fd)
                 }
 
-                // Сохраняем connection чтобы FD оставался валидным во время воспроизведения
-                nativePlayer!!.setUsbConnection(connection)
-                activeUsbConnection = connection  // сохраняем для явного закрытия при stopPlaybackInternal
-
-                // Передаём FD нативному слою — nativeInit подхватит его при открытии USB
-                NativeAudioPlayer.nativeSetPendingUsbFd(fd)
-                logDebug("USB fd=$fd set for device: $deviceId")
+                logDebug("USB fd set for device: $deviceId")
             }
 
             // Инициализируем плеер
@@ -825,6 +870,13 @@ object GlobalUtils {
                 logError("Could not obtain audio focus")
                 // Можно продолжить — AudioFocus не обязателен, но желателен
             }
+            // AudioFocus запрошен — теперь LOSS снова будет обрабатываться нормально.
+            // Короткая задержка перед сбросом флага: AudioManager доставляет
+            // AUDIOFOCUS_LOSS асинхронно через Handler, обычно это < 50 мс.
+            // Ждём чуть дольше чтобы гарантированно перехватить "ложный" LOSS
+            // до того как флаг будет снят.
+            kotlinx.coroutines.delay(150)
+            isSwitchingTracks = false
             // Восстанавливаем текущую громкость для нового плеера
             NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
 
@@ -910,6 +962,7 @@ object GlobalUtils {
 
         } catch (e: Exception) {
             logError("Error starting playback", e)
+            isSwitchingTracks = false  // сбрасываем флаг при любой ошибке
             setPlayingState(false)
             return@withLock false
         }
@@ -947,34 +1000,22 @@ object GlobalUtils {
 
             val jobToJoin = playbackJob
             val playerToCleanup = nativePlayer
-            // Явно закрываем USB connection ДО того как GC сделает это неизвестно когда.
-            // Без этого повторный usbManager.openDevice() может вернуть null →
-            // playAudioFile вернёт false → кнопка play "ничего не делает".
-            val connToClose = activeUsbConnection
+            // НЕ закрываем activeUsbConnection здесь — переиспользуем при следующем play.
+            // Смотри комментарий у activeUsbConnection выше.
 
             playbackJob = null
             nativePlayer = null
-            activeUsbConnection = null
 
             // ЭТАП 1: Сигнализируем нативному слою остановиться.
-            // nativeStop() вызывает usbDriver_->stop(), который устанавливает
-            // stop_requested_ = true → push_audio_blocking() вернёт -1 → корутина
-            // выйдет из нативного вызова и сможет обработать cancel().
             playerToCleanup?.stop()
 
             // ЭТАП 2: Отменяем корутину и ждём её завершения.
-            // join() гарантирует что finally блок playbackJob полностью завершился
-            // прежде чем мы продолжим. Без этого — use-after-free в C++.
             jobToJoin?.cancel()
-            jobToJoin?.join()  // ← КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ
+            jobToJoin?.join()
 
-            // ЭТАП 3: Теперь нативный код точно не работает — безопасно освобождаем.
+            // ЭТАП 3: Безопасно освобождаем нативные ресурсы (декодер, libusb context).
+            // UsbDeviceConnection намеренно оставляем открытым для переиспользования.
             playerToCleanup?.cleanup()
-
-            // ЭТАП 4: Закрываем USB connection после cleanup нативного слоя.
-            // Важно делать это ПОСЛЕ cleanup — иначе fd станет недействительным
-            // пока libusb ещё использует его.
-            try { connToClose?.close() } catch (_: Exception) {}
 
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
@@ -988,6 +1029,13 @@ object GlobalUtils {
             logError("Error in stopPlaybackInternal", e)
             false
         }
+    }
+
+    /** Закрыть USB соединение принудительно (смена устройства / выход из приложения). */
+    fun closeActiveUsbConnection() {
+        try { activeUsbConnection?.close() } catch (_: Exception) {}
+        activeUsbConnection = null
+        activeUsbDeviceId = null
     }
 
     // Сохранение состояния воспроизведения
@@ -1008,6 +1056,32 @@ object GlobalUtils {
     // Получение состояния воспроизведения
     fun getPlaybackState(): PlaybackState? {
         return currentPlaybackState
+    }
+
+    /**
+     * Возвращает AudioFile текущего трека — для onPlay() в MediaSession.
+     */
+    fun getCurrentAudioFile(): AudioFile? {
+        val path = currentPlaybackState?.currentFilePath ?: return null
+        val name = path.substringAfterLast('/')
+        val ext  = name.substringAfterLast('.', "")
+        return AudioFile(name = name, path = path, extension = ext)
+    }
+
+    /**
+     * Возвращает ID USB-устройства текущего сеанса.
+     */
+    fun getCurrentDeviceId(): String? = activeUsbDeviceId
+
+    /**
+     * Длительность текущего трека в миллисекундах.
+     * Берётся из кэша метаданных — не блокирует.
+     * Возвращает 0 если метаданные ещё не загружены.
+     */
+    fun getCurrentTrackDurationMs(): Long {
+        val path = currentPlaybackState?.currentFilePath ?: return 0L
+        // metadataCache — ConcurrentHashMap<String, AudioMetadataEntity>
+        return metadataCache[path]?.duration ?: 0L
     }
 
     /**
@@ -1302,19 +1376,32 @@ object GlobalUtils {
     private fun handleAudioFocusChange(focusChange: Int) {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
+                // Проверяем флаг: если идёт переключение трека — это "ложный" LOSS
+                // вызванный тем что мы только что abandon+request AudioFocus.
+                // Реагировать на него нельзя — убьём только что запущенное воспроизведение.
+                if (isSwitchingTracks) {
+                    logDebug("AudioFocus: LOSS ignored (track switching in progress)")
+                    return
+                }
                 // Телефонный звонок или другое приложение захватило фокус надолго
                 logDebug("AudioFocus: LOSS — stopping playback")
                 playbackScope.launch { stopPlayback() }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (isSwitchingTracks) {
+                    logDebug("AudioFocus: LOSS_TRANSIENT ignored (track switching)")
+                    return
+                }
                 // Короткая потеря фокуса (навигация, уведомление с звуком)
-                // Убавляем громкость до нуля, не останавливая поток — буфер продолжает
-                // заполняться, ЦАП не получает прерывания, звука нет.
                 logDebug("AudioFocus: LOSS_TRANSIENT — muting")
                 NativeAudioPlayer.nativeSetFilterVolume(0)
                 playbackPausedByFocus = true
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (isSwitchingTracks) {
+                    logDebug("AudioFocus: DUCK ignored (track switching)")
+                    return
+                }
                 // Краткое уведомление — приглушаем на 30%
                 logDebug("AudioFocus: DUCK — setting volume to 30%")
                 NativeAudioPlayer.nativeSetFilterVolume(30)

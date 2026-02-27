@@ -24,6 +24,11 @@ import com.dxrkfuture.usbhuskplayer.Utils.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.graphics.drawable.Icon
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
+
 
 private enum class SettingsPage { MAIN, PLAYER_AUDIO, CONTENT, ABOUT }
 
@@ -159,15 +164,38 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
     fun loadDevices() {
         scope.launch {
             isLoadingDevices = true
-            audioDevices = GlobalUtils.getAudioDevices()
+            val devices = GlobalUtils.getAudioDevices()
+            audioDevices = devices
             isLoadingDevices = false
+            // После обновления списка устройств — восстанавливаем выбранное,
+            // если selectedDevice уже был задан (например после первой загрузки).
+            // Это нужно на случай нажатия кнопки «Обновить».
+            val current = selectedDevice
+            if (current != null) {
+                selectedDevice = devices.find { it.id == current.id } ?: current
+            }
         }
     }
 
     LaunchedEffect(Unit) {
         val settings = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
         bufferSize = settings?.bufferSize?.toString() ?: "1024"
-        loadDevices()
+
+        // Загружаем устройства и сразу восстанавливаем сохранённый выбор
+        isLoadingDevices = true
+        val devices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
+        audioDevices = devices
+        isLoadingDevices = false
+
+        // Восстанавливаем выбранное устройство из базы данных
+        val savedDeviceId = settings?.deviceId
+        if (!savedDeviceId.isNullOrBlank()) {
+            selectedDevice = devices.find { it.id == savedDeviceId }
+            if (selectedDevice == null) {
+                logDebug("Saved deviceId '$savedDeviceId' not found in current device list")
+            }
+        }
+
         val saved = withContext(Dispatchers.IO) { db.resampleSettingsDao().getSettings() }
         saved?.let { resampleSettings = ResampleSettings(it.sampleRateMap, it.bitDepthMap, it.formatMap) }
     }
@@ -528,10 +556,11 @@ private fun AboutPage(onBack: () -> Unit) {
                     .padding(4.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val icon: Painter = painterResource(id = R.drawable.husklogo)
                 Icon(
-                    Icons.Default.HeadsetMic,
-                    null,
-                    Modifier.size(80.dp),
+                    painter = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(96.dp),
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
@@ -549,7 +578,7 @@ private fun AboutPage(onBack: () -> Unit) {
             OutlinedButton(onClick = {
                 val intent = android.content.Intent(
                     android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://buymeacoffee.com")
+                    android.net.Uri.parse("https://donate.stream/dxrkfuture")
                 )
                 try { context.startActivity(intent) } catch (e: Exception) { }
             }) {

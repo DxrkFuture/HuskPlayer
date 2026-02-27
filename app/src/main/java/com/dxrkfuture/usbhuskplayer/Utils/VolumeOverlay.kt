@@ -229,8 +229,8 @@ private fun VolumeOverlayCard(volume: Int) {
                         .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Делаем маленькие риски для 0%, 50%, 100%
-                    listOf("", "50%", "100%", "").forEachIndexed { i, label ->
+                    // Делаем маленькие риски для 0%, 30%, 70%
+                    listOf("", "30%", "70%", "").forEachIndexed { i, label ->
                         Text(
                             text = label,
                             fontSize = 9.sp,

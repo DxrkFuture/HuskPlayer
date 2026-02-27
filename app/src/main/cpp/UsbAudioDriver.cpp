@@ -477,29 +477,107 @@ void UsbAudioEnhancedDriver::close() {
 }
 
 // ─── find_best_format ────────────────────────────────────────────────────────
+//
+// Стратегия выбора формата DAC для заданного source_rate / bit_depth:
+//
+//  1. Точное совпадение rate + bit_depth                       → идеально
+//  2. Точное совпадение rate, любой bit_depth (конверсия бит)  → отлично
+//  3. То же семейство (44.1k ↔ 88.2k ↔ 176.4k ↔ 352.8k  или
+//                      48k   ↔ 96k  ↔ 192k  ↔ 384k),
+//     любой rate/bit_depth — выбираем по score:
+//       score = −|rate_ratio − 1| * 10  (меньше отклонение → выше score)
+//             + (bit_depth_dac == bit_depth_src ? +2 : 0)
+//             + (bit_depth_dac >  bit_depth_src ? +1 : 0)
+//     Это гарантирует минимальный ресемплинг внутри одного семейства.
+//  4. Любой rate/bit_depth — та же оценка, но без штрафа за смену семейства.
+//     Нужно для DAC, у которых только одно семейство (например, только 44.1k),
+//     а трек в 48k-семействе — выбираем ближайший по rate.
+//  5. Жёсткий fallback: первый не-DSD формат (как было раньше).
+//
+// Так для 192 kHz/32-bit на ЦАП с только {88k,176k,352k}/32-bit
+// будет выбран 176kHz/32-bit (ratio=0.917, ближе всего к 1.0),
+// а не 88kHz/16-bit как раньше.
+
+static int sample_rate_family(int rate) {
+    // Возвращает «базу» семейства: 44100 или 48000.
+    // Стандартные кратные: 44100*n или 48000*n (n = 1,2,4,8,16,…)
+    // Простой способ: делим до тех пор пока > 50000.
+    while (rate > 50000) rate /= 2;
+    // Округляем к ближайшей базе
+    return (abs(rate - 44100) < abs(rate - 48000)) ? 44100 : 48000;
+}
 
 const UsbAudioFormat* UsbAudioEnhancedDriver::find_best_format(
         int sample_rate, int bit_depth, bool want_dsd) const
 {
-    // 1. Exact match on all parameters
+    if (available_formats_.empty()) return nullptr;
+
+    // 1. Точное совпадение rate + bit_depth
     for (const auto& f : available_formats_) {
         if (f.sample_rate == sample_rate && f.bit_depth == bit_depth && f.is_dsd == want_dsd)
             return &f;
     }
 
-    // 2. Match sample rate only (bit depth can be converted later if needed)
+    // 2. Точное совпадение rate, любой bit_depth
     for (const auto& f : available_formats_) {
         if (f.sample_rate == sample_rate && f.is_dsd == want_dsd) {
-            LOGI("find_best_format: using %s (bit depth %d instead of %d)",
-                 f.name.c_str(), f.bit_depth, bit_depth);
+            LOGI("find_best_format: using %s (bit depth %d→%d, rate exact)",
+                 f.name.c_str(), bit_depth, f.bit_depth);
             return &f;
         }
     }
 
-    // 3. Fallback: first non-DSD format
+    // Вспомогательная лямбда — score для кандидата (выше = лучше)
+    // rate_ratio = dac_rate / src_rate; идеал = 1.0
+    // Мы предпочитаем ближайший к source_rate сверху (upsampling лучше downsampling),
+    // но downsampling в ближайший тоже лучше чем в самый далёкий.
+    auto score = [&](const UsbAudioFormat& f) -> float {
+        float ratio = (float)f.sample_rate / (float)sample_rate;
+        // Штраф за отклонение от 1.0; upsampling чуть предпочтительнее downsampling
+        float penalty = (ratio >= 1.0f)
+                        ? (ratio - 1.0f)            // upsampling: небольшой штраф
+                        : (1.0f / ratio - 1.0f) * 1.2f; // downsampling: чуть хуже
+        float s = -penalty * 10.0f;
+        if (f.bit_depth == bit_depth) s += 2.0f;  // точный bit depth
+        else if (f.bit_depth > bit_depth) s += 1.0f; // можно усечь без потерь
+        return s;
+    };
+
+    int src_family = sample_rate_family(sample_rate);
+
+    // 3. То же семейство частот (нет смены клока), лучший score
+    const UsbAudioFormat* best = nullptr;
+    float best_score = -1e9f;
+    for (const auto& f : available_formats_) {
+        if (f.is_dsd != want_dsd) continue;
+        if (sample_rate_family(f.sample_rate) != src_family) continue;
+        float s = score(f);
+        if (s > best_score) { best_score = s; best = &f; }
+    }
+    if (best) {
+        LOGI("find_best_format: same family → %s (src %d Hz %d-bit)",
+             best->name.c_str(), sample_rate, bit_depth);
+        return best;
+    }
+
+    // 4. Любое семейство — лучший score (DAC не поддерживает нужное семейство)
+    best = nullptr; best_score = -1e9f;
+    for (const auto& f : available_formats_) {
+        if (f.is_dsd != want_dsd) continue;
+        float s = score(f);
+        if (s > best_score) { best_score = s; best = &f; }
+    }
+    if (best) {
+        LOGW("find_best_format: cross-family fallback → %s (src %d Hz %d-bit, family %d→%d)",
+             best->name.c_str(), sample_rate, bit_depth,
+             src_family, sample_rate_family(best->sample_rate));
+        return best;
+    }
+
+    // 5. Абсолютный fallback: первый не-DSD формат
     for (const auto& f : available_formats_) {
         if (!f.is_dsd) {
-            LOGW("find_best_format: fallback to %s", f.name.c_str());
+            LOGW("find_best_format: last resort fallback to %s", f.name.c_str());
             return &f;
         }
     }

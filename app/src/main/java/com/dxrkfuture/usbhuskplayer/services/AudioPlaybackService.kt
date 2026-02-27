@@ -14,6 +14,9 @@ import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.content.pm.ServiceInfo
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
@@ -22,13 +25,14 @@ import androidx.core.content.ContextCompat
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.NativeAudioPlayer
-import dalvik.system.ZipPathValidator.setCallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -129,7 +133,11 @@ class AudioPlaybackService : Service() {
 
     // ── Текущий трек ──────────────────────────────────────────────────────────
     private var currentTrackName: String = "Воспроизведение"
+    private var currentTrackDurationMs: Long = 0L
+    private var playbackStartedAtElapsed: Long = 0L   // SystemClock.elapsedRealtime() в момент старта
+    private var playbackStartPositionMs: Long = 0L    // стартовая позиция (для seek)
     private var isServiceStarted = false
+    private var positionUpdateJob: Job? = null
 
     // ─────────────────────────────────────────────────────────────────────────
     // Lifecycle
@@ -222,8 +230,18 @@ class AudioPlaybackService : Service() {
             // Продолжаем — AudioFocus не обязателен
         }
 
+        // Обновляем метаданные сессии ДО начала воспроизведения.
+        // Это критично: Android выдаёт повышенный приоритет потокам процесса
+        // только если MediaSession имеет состояние PLAYING + заполненные метаданные.
+        // Без setMetadata() планировщик игнорирует сессию, event_thread остаётся
+        // на обычном приоритете → underrun'ы под нагрузкой.
+        playbackStartPositionMs = startPositionMs
+        playbackStartedAtElapsed = SystemClock.elapsedRealtime()
+        updateMediaSessionMetadata(fileName, durationMs = 0L)
+        startPositionUpdateLoop()
+
         serviceScope.launch {
-            val audioFile = com.dxrkfuture.usbhuskplayer.Utils.AudioFile(
+            val audioFile = AudioFile(
                 name = fileName,
                 path = filePath,
                 extension = filePath.substringAfterLast('.', "")
@@ -236,7 +254,14 @@ class AudioPlaybackService : Service() {
                 context = applicationContext
             )
 
-            if (!success) {
+            if (success) {
+                // Обновляем длительность из метаданных если доступна
+                val durationMs = GlobalUtils.getCurrentTrackDurationMs()
+                if (durationMs > 0) {
+                    currentTrackDurationMs = durationMs
+                    updateMediaSessionMetadata(fileName, durationMs)
+                }
+            } else {
                 Log.e(TAG, "playAudioFile failed")
                 stopSelf()
             }
@@ -253,6 +278,8 @@ class AudioPlaybackService : Service() {
     }
 
     private fun handleStop() {
+        positionUpdateJob?.cancel()
+        positionUpdateJob = null
         serviceScope.launch {
             GlobalUtils.stopPlayback()
             releaseAudioFocus()
@@ -417,7 +444,20 @@ class AudioPlaybackService : Service() {
 
     private fun startForegroundWithNotification() {
         if (!isServiceStarted) {
-            startForeground(NOTIFICATION_ID, buildNotification(isPlaying = false))
+            val notification = buildNotification(isPlaying = false)
+            // На API 29+ нужно явно указывать тип сервиса.
+            // Без FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK Android не засчитывает
+            // сервис как медиа-воспроизведение → не выдаёт повышенный планировщик
+            // приоритет audio-потокам процесса → underrun'ы.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
             isServiceStarted = true
         }
     }
@@ -436,8 +476,16 @@ class AudioPlaybackService : Service() {
         mediaSession = MediaSessionCompat(this, "AudioPlaybackService").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    // TODO: реализовать resume
                     Log.d(TAG, "MediaSession: onPlay")
+                    // Возобновляем с текущей позиции
+                    val resumeFile = GlobalUtils.getCurrentAudioFile()
+                    val deviceId = GlobalUtils.getCurrentDeviceId()
+                    if (resumeFile != null && deviceId != null) {
+                        val posMs = currentPositionMs()
+                        AudioPlaybackService.startService(
+                            applicationContext, resumeFile, deviceId, posMs
+                        )
+                    }
                 }
                 override fun onPause() {
                     handlePause()
@@ -456,18 +504,69 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    /**
+     * Устанавливает метаданные трека в MediaSession.
+     *
+     * Это ОБЯЗАТЕЛЬНО для получения повышенного приоритета от Android:
+     * планировщик ART/бядро выдаёт SCHED_FIFO или повышенный nice-level
+     * аудио-потокам только если сессия помечена как активная медиа-сессия
+     * с заполненными метаданными + состоянием PLAYING.
+     */
+    private fun updateMediaSessionMetadata(title: String, durationMs: Long) {
+        val metadata = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "USB DAC")
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION,
+                if (durationMs > 0) durationMs else -1L)
+            .build()
+        mediaSession.setMetadata(metadata)
+    }
+
+    /** Вычисляет текущую позицию воспроизведения в мс */
+    private fun currentPositionMs(): Long {
+        if (!GlobalUtils.isPlaying.value) return playbackStartPositionMs
+        val elapsed = SystemClock.elapsedRealtime() - playbackStartedAtElapsed
+        return playbackStartPositionMs + elapsed
+    }
+
+    /**
+     * Запускает корутину которая каждую секунду обновляет позицию в PlaybackState.
+     *
+     * Зачем: Android Media Router и системные службы читают позицию из PlaybackState
+     * чтобы убедиться что воспроизведение идёт. Статичная позиция
+     * (PLAYBACK_POSITION_UNKNOWN) может привести к тому что система посчитает
+     * сессию «застрявшей» и снизит её приоритет.
+     */
+    private fun startPositionUpdateLoop() {
+        positionUpdateJob?.cancel()
+        positionUpdateJob = serviceScope.launch {
+            while (isActive) {
+                updateMediaSessionState(GlobalUtils.isPlaying.value)
+                delay(1000L)
+            }
+        }
+    }
+
     private fun updateMediaSessionState(isPlaying: Boolean) {
         val state = if (isPlaying) PlaybackStateCompat.STATE_PLAYING
         else           PlaybackStateCompat.STATE_PAUSED
 
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+                PlaybackStateCompat.ACTION_PAUSE or
+                PlaybackStateCompat.ACTION_STOP or
+                PlaybackStateCompat.ACTION_PLAY_PAUSE
+
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
-                .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1f)
-                .setActions(
-                    PlaybackStateCompat.ACTION_PLAY or
-                            PlaybackStateCompat.ACTION_PAUSE or
-                            PlaybackStateCompat.ACTION_STOP
+                .setState(
+                    state,
+                    // Реальная позиция: Android использует её для проверки что
+                    // воспроизведение действительно идёт. POSITION_UNKNOWN = никакого приоритета.
+                    currentPositionMs(),
+                    1.0f,
+                    SystemClock.elapsedRealtime()
                 )
+                .setActions(actions)
                 .build()
         )
     }

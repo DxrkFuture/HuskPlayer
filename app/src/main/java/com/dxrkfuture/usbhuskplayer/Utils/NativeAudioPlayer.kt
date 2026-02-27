@@ -117,13 +117,18 @@ class NativeAudioPlayer {
         }
     }
 
-    // Вызывается ПОСЛЕ join playbackJob — безопасно освобождает всё.
+    // Вызывается ПОСЛЕ join playbackJob — безопасно освобождает нативные ресурсы.
+    // UsbDeviceConnection НЕ закрывается здесь — им управляет GlobalUtils
+    // (переиспользуется между stop/play циклами для того же устройства).
     fun cleanup() {
         if (isInitialized) {
             nativeCleanup()
             isInitialized = false
         }
-        closeUsbDevice()
+        // Не закрываем usbConnection — GlobalUtils.closeActiveUsbConnection() делает это
+        // явно при смене устройства или выходе из приложения.
+        usbConnection = null
+        usbHandle = 0
     }
 
     fun setVolume(device: String, volumePercent: Int): Boolean {
