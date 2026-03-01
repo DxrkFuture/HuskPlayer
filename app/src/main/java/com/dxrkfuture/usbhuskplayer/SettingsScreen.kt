@@ -28,9 +28,10 @@ import android.graphics.drawable.Icon
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import java.io.File
 
 
-private enum class SettingsPage { MAIN, PLAYER_AUDIO, CONTENT, ABOUT }
+private enum class SettingsPage { MAIN, PLAYER_AUDIO, CONTENT, ABOUT, DEBUG }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,20 +42,24 @@ fun SettingsScreen() {
         SettingsPage.MAIN -> SettingsMain(
             onPlayerAudio = { page = SettingsPage.PLAYER_AUDIO },
             onContent = { page = SettingsPage.CONTENT },
-            onAbout = { page = SettingsPage.ABOUT }
+            onAbout = { page = SettingsPage.ABOUT },
+            onDebug = { page = SettingsPage.DEBUG }
         )
         SettingsPage.PLAYER_AUDIO -> PlayerAudioSettings(onBack = { page = SettingsPage.MAIN })
         SettingsPage.CONTENT -> ContentSettings(onBack = { page = SettingsPage.MAIN })
         SettingsPage.ABOUT -> AboutPage(onBack = { page = SettingsPage.MAIN })
+        SettingsPage.DEBUG -> DebugSettings(onBack = { page = SettingsPage.MAIN })
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsMain(
     onPlayerAudio: () -> Unit,
     onContent: () -> Unit,
-    onAbout: () -> Unit
+    onAbout: () -> Unit,
+    onDebug: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("Настройки") }) }
@@ -88,6 +93,12 @@ private fun SettingsMain(
                     title = "О приложении",
                     subtitle = "Версия, разработчик",
                     onClick = onAbout
+                )
+                SettingsItem(
+                    icon = Icons.Default.BugReport,
+                    title = "Отладка",
+                    subtitle = "Логирование, диагностика",
+                    onClick = onDebug
                 )
             }
         }
@@ -590,6 +601,189 @@ private fun AboutPage(onBack: () -> Unit) {
         }
     }
 }
+
+// ─── Debug ─────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DebugSettings(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val debugModule = DebugModule.getInstance()
+    val isDebugEnabled by debugModule.getDebugStateFlow().collectAsState()
+
+    var logPath by remember { mutableStateOf<String?>(null) }
+    var showClearConfirmation by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        logPath = debugModule.getLogFilePath()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Отладка") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+
+            // Переключатель отладки
+            Card(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Включить отладку", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Запись логов в файл",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
+                        )
+                    }
+                    Switch(
+                        checked = isDebugEnabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                debugModule.setDebugEnabled(enabled, context)
+                                logPath = debugModule.getLogFilePath()
+                            }
+                        }
+                    )
+                }
+            }
+
+            if (isDebugEnabled) {
+                // Путь к лог-файлу
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Файл лога", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            logPath ?: "Недоступно",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.7f),
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Кнопка поделиться
+                            Button(
+                                onClick = {
+                                    try {
+                                        val file = logPath?.let { File(it) }
+                                        if (file?.exists() == true) {
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file
+                                            )
+                                            val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Отправить лог"))
+                                        } else {
+                                            Toast.makeText(context, "Лог-файл не найден", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                                        logError("Share log failed", e)
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Share, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Поделиться")
+                            }
+
+                            // Кнопка очистить
+                            Button(
+                                onClick = { showClearConfirmation = true },
+                                enabled = logPath != null && File(logPath!!).exists(),
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            ) {
+                                Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Очистить")
+                            }
+                        }
+                    }
+                }
+
+                // Предупреждение о производительности
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer ?: MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, null, Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "Включение отладки может снизить производительность и заполнить память устройства. Используйте только при необходимости.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.7f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Диалог подтверждения очистки
+    if (showClearConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmation = false },
+            title = { Text("Очистить лог") },
+            text = { Text("Вы уверены? Лог-файл будет полностью удалён.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            debugModule.clearLogFile()
+                            logPath = debugModule.getLogFilePath()
+                            showClearConfirmation = false
+                            Toast.makeText(context, "Лог очищен", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmation = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+}
+
 
 @Composable
 private fun SectionTitle(text: String) {

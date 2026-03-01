@@ -15,9 +15,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.1"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
+        
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
             cmake {
@@ -115,11 +113,11 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.ui.tooling.preview)
-    implementation(libs.androidx.monitor)
-    implementation(libs.androidx.junit.ktx)
     implementation(libs.firebase.crashlytics.buildtools)
     implementation(libs.androidx.navigation.runtime.android)
     implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.junit.ktx)
+    implementation(libs.androidx.monitor)
     testImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)

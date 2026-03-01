@@ -49,7 +49,7 @@ class DebugModule private constructor() {
 
 
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
-    private val logTag = "AlsaPlayer"
+    private val logTag = "Husk Player"
     private val logQueue = ConcurrentLinkedQueue<String>()
     private val isWriting = AtomicBoolean(false)
     private var logFile: File? = null
@@ -133,7 +133,7 @@ class DebugModule private constructor() {
 
                             if (debugEnabled) {
                                 clearOldLog()
-                                Log.d(logTag, "[DEBUG] Debug logging enabled - writing to /storage/emulated/0/AlsaPlayer-debug.log")
+                                Log.d(logTag, "[DEBUG] Debug logging enabled - writing to /storage/emulated/0/HuskPlayer-debug.log")
                             } else {
                                 Log.d(logTag, "[DEBUG] Debug logging disabled")
                             }
@@ -194,7 +194,7 @@ class DebugModule private constructor() {
         if (logFile == null || !logFile!!.exists()) {
             try {
                 appContext?.let { context ->
-                    val fileName = "AlsaPlayer-debug.log"
+                    val fileName = "HuskPlayer-debug.log"
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         // Для Android 10+ используем собственную директорию приложения
@@ -285,6 +285,26 @@ class DebugModule private constructor() {
         }
     }
 
+    /**
+     * Очищает файл лога (удаляет и создаёт новый пустой).
+     */
+    suspend fun clearLogFile() {
+        withContext(Dispatchers.IO) {
+            try {
+                val file = getLogFile()
+                file?.let {
+                    if (it.exists()) {
+                        it.delete()
+                    }
+                    it.createNewFile()
+                    queueLogEntry("[SYSTEM] Log cleared at ${dateFormat.format(Date())}")
+                }
+            } catch (e: Exception) {
+                Log.e(logTag, "[ERROR] Failed to clear log file", e)
+            }
+        }
+    }
+
     private fun queueLogEntry(message: String) {
         logQueue.offer(message)
     }
@@ -303,15 +323,10 @@ class DebugModule private constructor() {
             if (!enabled) {
                 val settings = database?.appSettingsDao()?.getSettings()
                 val updatedSettings = settings?.copy(debug = enabled)
-                    ?: AppSettings(
-                        id = 0,
-                        deviceId = "default",
-                        musicFolder = "",
-                        lastPlayedFile = "",
-                        debug = enabled
-                    )
 
-                database?.appSettingsDao()?.saveSettings(updatedSettings)
+                if (updatedSettings != null) {
+                    database?.appSettingsDao()?.saveSettings(updatedSettings)
+                }
                 _isDebugEnabled.value = enabled // Обновляем StateFlow
                 Log.d(logTag, "[DEBUG] Debug mode set to: $enabled")
                 return true

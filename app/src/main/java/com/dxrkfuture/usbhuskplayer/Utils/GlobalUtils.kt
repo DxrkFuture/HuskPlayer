@@ -22,11 +22,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.io.File
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
+import android.widget.Toast
 import kotlinx.coroutines.Job
+import android.os.SystemClock
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlin.coroutines.cancellation.CancellationException
 
 data class AudioDevice(
     val name: String,
@@ -80,8 +81,16 @@ object GlobalUtils {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
-    // Собственный scope для операций воспроизведения
-    private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Выделенный однопоточный диспетчер для воспроизведения.
+    // КРИТИЧНО: Dispatchers.IO — пул потоков. После yield() корутина может
+    // возобновиться на другом потоке, где setThreadPriority уже не действует.
+    // Один поток гарантирует, что THREAD_PRIORITY_AUDIO сохраняется всегда.
+    private val playbackThread = java.util.concurrent.Executors
+        .newSingleThreadExecutor { r ->
+            Thread(r, "HuskAudioThread").also { it.priority = Thread.MAX_PRIORITY }
+        }
+    private val playbackDispatcher = playbackThread.asCoroutineDispatcher()
+    private val playbackScope = CoroutineScope(SupervisorJob() + playbackDispatcher)
 
     // Текущий нативный плеер (для USB режима)
     @Volatile private var nativePlayer: NativeAudioPlayer? = null
@@ -92,16 +101,14 @@ object GlobalUtils {
     // Текущий уровень громкости (0..200), 100 = unity gain
     private var currentVolumePercent: Int = 100
 
-    // AudioFocus для корректной реакции на звонки/уведомления
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private val audioFocusLock = Any()
-    private var playbackPausedByFocus = false
 
-    // Флаг «переключаем трек» — пока true, AUDIOFOCUS_LOSS игнорируется.
-    // Без этого: releaseAudioFocus() → requestAudioFocus() → Android асинхронно
-    // доставляет LOSS новому listener'у → handleAudioFocusChange вызывает
-    // stopPlayback() → убивает только что запущенное воспроизведение.
-    @Volatile private var isSwitchingTracks = false
+    // ── Трекинг реальной позиции воспроизведения ──────────────────────────────
+    // playbackStartPositionMs — позиция в треке (мс) на момент старта
+    // playbackStartElapsedMs  — SystemClock.elapsedRealtime() на момент старта
+    // Текущая позиция = playbackStartPositionMs + (elapsedRealtime - playbackStartElapsedMs)
+    // Сбрасываются в stopPlaybackInternal(), обновляются в playAudioFile().
+    @Volatile private var playbackStartPositionMs: Long = 0L
+    @Volatile private var playbackStartElapsedMs: Long  = 0L
 
     // Инициализация базы данных
     fun initDatabase(context: Context) {
@@ -706,84 +713,50 @@ object GlobalUtils {
     ): Boolean = playbackMutex.withLock {
         try {
             logDebug("=== STARTING PLAYBACK ===")
-            logDebug("File: ${audioFile.name}")
-            logDebug("Device: $deviceId")
+            logDebug("Request: file=${audioFile.path}, startPositionMs=$startPositionMs, deviceId=$deviceId")
+            logDebug("Current state BEFORE: file=${currentPlaybackState?.currentFilePath}, pos=${currentPlaybackState?.playbackPosition}, isPlaying=${currentPlaybackState?.isPlaying}")
+            logDebug("playbackStartPositionMs=$playbackStartPositionMs, playbackStartElapsedMs=$playbackStartElapsedMs")
 
-            // Устанавливаем флаг ДО остановки: пока он true, AUDIOFOCUS_LOSS
-            // не будет вызывать stopPlayback() — иначе Android может асинхронно
-            // доставить LOSS новому listener'у после releaseAudioFocus() + requestAudioFocus().
-            isSwitchingTracks = true
-            try {
-                // Сначала останавливаем предыдущее воспроизведение
-                stopPlaybackInternal()
-            } finally {
-                // Сбросим ПОСЛЕ requestAudioFocus() чуть ниже
+            // 1. Если это новый трек (отличается от текущего), сбрасываем стартовую позицию в 0
+            var actualStartPosition = startPositionMs
+            if (currentPlaybackState?.currentFilePath != audioFile.path) {
+                actualStartPosition = 0L
+                logDebug("New track detected, forcing startPositionMs=0 (was $startPositionMs)")
+            } else {
+                logDebug("Same track, keeping startPositionMs=$startPositionMs")
             }
 
-            // Создаем новый нативный плеер
-            nativePlayer = NativeAudioPlayer()
+            // 2. Сразу устанавливаем состояние "трек выбран, пауза"
+            currentPlaybackState = PlaybackState(audioFile.path, actualStartPosition, false)
+            playbackStartPositionMs = actualStartPosition
+            playbackStartElapsedMs = 0L
+            _isPlaying.value = false
 
-            // Получаем метаданные
+            logDebug("State AFTER set: file=${currentPlaybackState?.currentFilePath}, pos=${currentPlaybackState?.playbackPosition}, playbackStartPositionMs=$playbackStartPositionMs")
+
+            // 3. Получаем и кэшируем метаданные
             val metadata = getOrCreateMetadata(audioFile)
+            metadataCache[audioFile.path] = metadata
             logDebug("Metadata: sampleRate=${metadata.sampleRate}, channels=${metadata.channels}, bits=${metadata.bitsPerSample}")
 
-            // ТЕСТИРОВАНИЕ: Сначала протестируем декодирование
-//                logDebug("=== TESTING AUDIO DECODING ===")
-//                try {
-//                    // Тест 1: Получаем информацию о файле
-//                    val fileInfo = nativePlayer?.getFileInfo(audioFile.path)
-//                    if (fileInfo != null) {
-//                        logDebug("File info from decoder:")
-//                        fileInfo.forEach { (key, value) ->
-//                            logDebug("  $key: $value")
-//                        }
-//                    } else {
-//                        logError("Failed to get file info")
-//                    }
-//
-//                    // Тест 2: Декодируем небольшой кусок
-//                    val rawData = withContext(Dispatchers.IO) {
-//                        nativePlayer?.testDecodeFile(audioFile.path, 512)
-//                    }
-//
-//                    if (rawData != null) {
-//                        logDebug("Successfully decoded ${rawData.size} bytes")
-//
-//                        // Анализируем данные
-//                        if (rawData.size >= 16) {
-//                            val hexString = rawData.take(16).joinToString(" ") {
-//                                "%02x".format(it)
-//                            }
-//                            logDebug("First 16 bytes (hex): $hexString")
-//
-//                            // Если это 16-bit PCM
-//                            if (metadata.bitsPerSample == 16 && rawData.size >= 8) {
-//                                val samples = mutableListOf<Int>()
-//                                for (i in 0 until minOf(4, rawData.size / 2)) {
-//                                    val sample = ((rawData[i * 2 + 1].toInt() and 0xFF) shl 8) or
-//                                            (rawData[i * 2].toInt() and 0xFF)
-//                                    samples.add(if (sample > 32767) sample - 65536 else sample)
-//                                }
-//                                logDebug("First 4 samples (16-bit signed): $samples")
-//                            }
-//                        }
-//                    } else {
-//                        logError("Failed to decode test data")
-//                    }
-//                } catch (e: Exception) {
-//                    logError("Error in decoding test", e)
-//                    return@withLock false
-//                }
-//
-//                logDebug("=== TEST COMPLETE, INITIALIZING PLAYBACK ===")
-//
-
-            // Для USB устройств: проверяем разрешение и передаём FD в нативный слой
+            // 3. Инициализация USB (если нужно) и нативного плеера
             if (deviceId.startsWith("usb_")) {
                 val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
-                val usbDevice = usbManager.deviceList.values.find { device ->
-                    "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}" == deviceId
+                val usbDevice = usbManager.deviceList.values.find {
+                    "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" == deviceId
                 }
+                if (usbDevice == null) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            appContext,
+                            "Устройство вывода не доступно или не найдено",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@withLock false
+                }
+                nativePlayer = NativeAudioPlayer()
+
 
                 if (usbDevice == null) {
                     logError("USB device not found in system: $deviceId")
@@ -849,7 +822,7 @@ object GlobalUtils {
                 logDebug("USB fd set for device: $deviceId")
             }
 
-            // Инициализируем плеер
+            // 4. Инициализация плеера
             val initialized = nativePlayer?.initialize(
                 context = context,
                 audioFile = audioFile,
@@ -861,109 +834,48 @@ object GlobalUtils {
 
             if (!initialized) {
                 logError("Failed to initialize native player for device: $deviceId")
-                return@withLock false
+                return@withLock false   // состояние остаётся "пауза" с правильной позицией
             }
 
-            logDebug("Native player initialized successfully")
-
-            if (!requestAudioFocus(context)) {
-                logError("Could not obtain audio focus")
-                // Можно продолжить — AudioFocus не обязателен, но желателен
-            }
-            // AudioFocus запрошен — теперь LOSS снова будет обрабатываться нормально.
-            // Короткая задержка перед сбросом флага: AudioManager доставляет
-            // AUDIOFOCUS_LOSS асинхронно через Handler, обычно это < 50 мс.
-            // Ждём чуть дольше чтобы гарантированно перехватить "ложный" LOSS
-            // до того как флаг будет снят.
-            kotlinx.coroutines.delay(150)
-            isSwitchingTracks = false
-            // Восстанавливаем текущую громкость для нового плеера
-            NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
-
-            // Запускаем воспроизведение в отдельной корутине
+            // 5. Запуск корутины воспроизведения
             playbackJob = playbackScope.launch {
                 try {
-                    // Поднимаем приоритет потока до THREAD_PRIORITY_AUDIO (-16).
-                    // Это критично: без этого Android может вытеснить поток на десятки
-                    // миллисекунд при уведомлениях/UI — буфер успеет опустеть.
-                    android.os.Process.setThreadPriority(
-                        android.os.Process.THREAD_PRIORITY_AUDIO
-                    )
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
 
+                    // Теперь реально начинаем воспроизведение
                     setPlayingState(true)
-                    currentPlaybackState = PlaybackState(
-                        audioFile.path,
-                        startPositionMs,
-                        true
-                    )
+                    playbackStartPositionMs = startPositionMs
+                    playbackStartElapsedMs = SystemClock.elapsedRealtime()
+                    currentPlaybackState = PlaybackState(audioFile.path, startPositionMs, true)
 
                     logDebug("Starting playback loop...")
                     var packetCount = 0
-
-                    // Цикл декодирования — без фиксированных задержек.
-                    //
-                    // play() → nativeDecodeAndPlay() → AudioOutput::write() →
-                    //   push_audio_blocking() — блокируется в нативном коде
-                    //   (nanosleep 0.5 мс) пока в кольцевом буфере нет места.
-                    //
-                    // Благодаря этому поток автоматически синхронизируется с
-                    // тактовой частотой ЦАП без JVM-планировщика в критическом пути.
                     while (isActive && isPlaying.value) {
                         val result = nativePlayer?.play(4096) ?: -1
                         when (result) {
-                            0 -> {
-                                packetCount++
-                                if (packetCount % 200 == 0) {
-                                    logDebug("Played $packetCount packets")
-                                }
-                            }
-                            -2 -> {
-                                logDebug("End of file reached after $packetCount packets")
-                                break
-                            }
-                            -4 -> {
-                                logDebug("Playback stopped or write error at packet $packetCount")
-                                break
-                            }
-                            -1 -> {
-                                // nativePlayer == null (уже очищен stopPlaybackInternal),
-                                // прерываем цикл — иначе будем спиннить без толку
-                                logDebug("nativePlayer is null, exiting loop")
-                                break
-                            }
-                            else -> {
-                                logDebug("Unexpected result=$result, stopping")
-                                break
-                            }
+                            0 -> packetCount++
+                            -2 -> { logDebug("End of file"); break }
+                            -4 -> { logDebug("Playback stopped"); break }
+                            -1 -> { logDebug("nativePlayer is null"); break }
+                            else -> break
                         }
-                        yield()
                     }
-
-                    logDebug("Playback loop ended. Total packets: $packetCount")
                 } catch (e: Exception) {
-                    if (e !is kotlinx.coroutines.CancellationException) {
-                        logError("Playback error", e)
-                    }
+                    if (e !is CancellationException) logError("Playback error", e)
                 } finally {
-                    // ВАЖНО: withContext(NonCancellable) гарантирует выполнение
-                    // setPlayingState даже если корутина была отменена (cancel()).
-                    // Без NonCancellable, withContext(Dispatchers.Main) в cancelled
-                    // корутине бросает CancellationException и isPlaying остаётся true,
-                    // что вызывает "показывает play → сразу pause" на следующем запуске.
-                    withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(NonCancellable) {
                         setPlayingState(false)
                     }
-                    currentPlaybackState = null
+                    // Не сбрасываем playbackStartPositionMs – это сделает stopPlaybackInternal
                 }
             }
 
-            logDebug("=== PLAYBACK STARTED SUCCESSFULLY IN TEST MODE ===")
+            logDebug("=== PLAYBACK STARTED SUCCESSFULLY ===")
             return@withLock true
 
         } catch (e: Exception) {
             logError("Error starting playback", e)
-            isSwitchingTracks = false  // сбрасываем флаг при любой ошибке
-            setPlayingState(false)
+            // При ошибке состояние уже "пауза" с корректной позицией
             return@withLock false
         }
     }
@@ -1000,30 +912,28 @@ object GlobalUtils {
 
             val jobToJoin = playbackJob
             val playerToCleanup = nativePlayer
-            // НЕ закрываем activeUsbConnection здесь — переиспользуем при следующем play.
-            // Смотри комментарий у activeUsbConnection выше.
 
             playbackJob = null
             nativePlayer = null
 
-            // ЭТАП 1: Сигнализируем нативному слою остановиться.
             playerToCleanup?.stop()
-
-            // ЭТАП 2: Отменяем корутину и ждём её завершения.
             jobToJoin?.cancel()
             jobToJoin?.join()
-
-            // ЭТАП 3: Безопасно освобождаем нативные ресурсы (декодер, libusb context).
-            // UsbDeviceConnection намеренно оставляем открытым для переиспользования.
             playerToCleanup?.cleanup()
+
+            // Вычисляем позицию паузы только если воспроизведение было активно
+            val pausePositionMs = if (playbackStartElapsedMs != 0L) {
+                playbackStartPositionMs + (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
+            } else {
+                playbackStartPositionMs // воспроизведение не начиналось
+            }
 
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
+            playbackStartPositionMs = pausePositionMs
+            playbackStartElapsedMs = 0L
 
-            // Освобождаем AudioFocus
-            releaseAudioFocus()
-
-            logDebug("stopPlaybackInternal: done")
+            logDebug("stopPlaybackInternal: done, pausePositionMs=$pausePositionMs")
             true
         } catch (e: Exception) {
             logError("Error in stopPlaybackInternal", e)
@@ -1085,6 +995,18 @@ object GlobalUtils {
     }
 
     /**
+     * Текущая позиция воспроизведения в миллисекундах.
+     * Вычисляется на основе elapsedRealtime — не блокирует, O(1).
+     * Возвращает 0 если ничего не играет.
+     */
+    fun getCurrentPositionMs(): Long {
+        if (!isPlaying.value) return playbackStartPositionMs
+        val elapsed = SystemClock.elapsedRealtime() - playbackStartElapsedMs
+        return (playbackStartPositionMs + elapsed)
+            .coerceAtMost(getCurrentTrackDurationMs().takeIf { it > 0 } ?: Long.MAX_VALUE)
+    }
+
+    /**
      * Устанавливает программную громкость через AudioFilter.
      * @param volumePercent 0..200 (100 = без изменений, 0 = mute, 200 = +6dB)
      */
@@ -1108,13 +1030,21 @@ object GlobalUtils {
     }
 
     /**
-     * Перемотка текущего трека к позиции positionMs.
-     * Потокобезопасно: устанавливает атомарный флаг в нативном слое.
-     * Decode-поток выполнит seek + flush ring buffer между пакетами.
+     * Обновляет внутренние переменные позиции после успешного seek.
+     * Должна вызываться после того, как seek реально выполнен (в нативном слое).
      */
+    private fun updatePlaybackPositionAfterSeek(positionMs: Long) {
+        playbackStartPositionMs = positionMs
+        playbackStartElapsedMs = SystemClock.elapsedRealtime()
+    }
+
     fun seekTo(positionMs: Long): Boolean {
         return try {
-            nativePlayer?.seekTo(positionMs) ?: false
+            val success = nativePlayer?.seekTo(positionMs) ?: false
+            if (success) {
+                updatePlaybackPositionAfterSeek(positionMs)
+            }
+            success
         } catch (e: Exception) {
             logError("Error seeking to $positionMs ms", e)
             false
@@ -1246,175 +1176,12 @@ object GlobalUtils {
         }
     }
 
-
-    // НОВЫЙ МЕТОД: Протестировать декодирование файла
-    suspend fun testAudioDecoding(context: Context, audioFile: AudioFile) {
-        try {
-            logDebug("=== TESTING AUDIO DECODING ===")
-            logDebug("File: ${audioFile.name}")
-            logDebug("Path: ${audioFile.path}")
-
-            // Получаем метаданные из базы
-            val metadata = database.audioMetadataDao().getMetadata(audioFile.path)
-            if (metadata != null) {
-                logDebug("Metadata from DB:")
-                logDebug("  Sample Rate: ${metadata.sampleRate}")
-                logDebug("  Channels: ${metadata.channels}")
-                logDebug("  Bit Depth: ${metadata.bitsPerSample}")
-                logDebug("  Duration: ${metadata.duration} ms")
-                logDebug("  Format: ${metadata.format}")
-                logDebug("  Codec: ${metadata.codec}")
-            }
-
-            // Используем NativeAudioPlayer для тестирования декодирования
-            val nativePlayer = NativeAudioPlayer()
-
-            // 1. Получаем информацию через декодер
-            val fileInfo = nativePlayer.getFileInfo(audioFile.path)
-            if (fileInfo != null) {
-                logDebug("Decoder file info:")
-                fileInfo.forEach { (key, value) ->
-                    logDebug("  $key: $value")
-                }
-            }
-
-            // 2. Тестируем декодирование (первые 1024 сэмпла)
-            val rawData = nativePlayer.testDecodeFile(audioFile.path, 1024)
-            if (rawData != null) {
-                logDebug("Decoded ${rawData.size} bytes of raw audio data")
-
-                // Анализируем первые несколько байт
-                if (rawData.size >= 16) {
-                    val hexString = rawData.take(16).joinToString(" ") {
-                        "%02x".format(it)
-                    }
-                    logDebug("First 16 bytes (hex): $hexString")
-
-                    // Если это 16-bit PCM, интерпретируем как сэмплы
-                    metadata?.let { meta ->
-                        if (meta.bitsPerSample == 16 && rawData.size >= 8) {
-                            val samples = mutableListOf<Int>()
-                            for (i in 0 until minOf(4, rawData.size / 2)) {
-                                val sample = ((rawData[i*2 + 1].toInt() and 0xFF) shl 8) or
-                                        (rawData[i*2].toInt() and 0xFF)
-                                samples.add(if (sample > 32767) sample - 65536 else sample)
-                            }
-                            logDebug("First 4 samples (16-bit signed): $samples")
-                        }
-                    }
-                }
-
-                // Сохраняем в файл для дальнейшего анализа
-                val outputFile = File(context.cacheDir, "test_${audioFile.name}.raw")
-                outputFile.writeBytes(rawData)
-                logDebug("Raw data saved to: ${outputFile.absolutePath}")
-                logDebug("File size: ${outputFile.length()} bytes")
-            }
-
-            // 3. Дамп полных сырых данных (первые 100 пакетов)
-            val dumpFile = File(context.cacheDir, "dump_${audioFile.name}.raw")
-            val success = nativePlayer.dumpRawAudioToFile(audioFile.path, dumpFile.absolutePath)
-            if (success) {
-                logDebug("Full dump saved to: ${dumpFile.absolutePath}")
-                logDebug("Dump file size: ${dumpFile.length()} bytes")
-            }
-
-            logDebug("=== TEST COMPLETE ===")
-
-        } catch (e: Exception) {
-            logError("Error testing audio decoding", e)
-        }
-    }
-    // ── AUDIO FOCUS ───────────────────────────────────────────────────────────────
-
-    private fun requestAudioFocus(context: Context): Boolean {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }
-                .build()
-
-            audioFocusRequest = focusRequest
-            val result = audioManager.requestAudioFocus(focusRequest)
-            result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            val result = audioManager.requestAudioFocus(
-                { focusChange -> handleAudioFocusChange(focusChange) },
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-            result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
+    /**
+     * Возвращает имя исполнителя текущего трека.
+     */
+    fun getCurrentArtist(): String {
+        val path = currentPlaybackState?.currentFilePath ?: return "USB DAC"
+        return metadataCache[path]?.artist ?: "Неизвестный"
     }
 
-    private fun releaseAudioFocus() {
-        try {
-            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-                audioFocusRequest = null
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(null)
-            }
-        } catch (e: Exception) {
-            logError("Error releasing audio focus", e)
-        }
-    }
-
-    private fun handleAudioFocusChange(focusChange: Int) {
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                // Проверяем флаг: если идёт переключение трека — это "ложный" LOSS
-                // вызванный тем что мы только что abandon+request AudioFocus.
-                // Реагировать на него нельзя — убьём только что запущенное воспроизведение.
-                if (isSwitchingTracks) {
-                    logDebug("AudioFocus: LOSS ignored (track switching in progress)")
-                    return
-                }
-                // Телефонный звонок или другое приложение захватило фокус надолго
-                logDebug("AudioFocus: LOSS — stopping playback")
-                playbackScope.launch { stopPlayback() }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (isSwitchingTracks) {
-                    logDebug("AudioFocus: LOSS_TRANSIENT ignored (track switching)")
-                    return
-                }
-                // Короткая потеря фокуса (навигация, уведомление с звуком)
-                logDebug("AudioFocus: LOSS_TRANSIENT — muting")
-                NativeAudioPlayer.nativeSetFilterVolume(0)
-                playbackPausedByFocus = true
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (isSwitchingTracks) {
-                    logDebug("AudioFocus: DUCK ignored (track switching)")
-                    return
-                }
-                // Краткое уведомление — приглушаем на 30%
-                logDebug("AudioFocus: DUCK — setting volume to 30%")
-                NativeAudioPlayer.nativeSetFilterVolume(30)
-                playbackPausedByFocus = true
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                // Фокус вернулся — восстанавливаем громкость
-                logDebug("AudioFocus: GAIN — restoring volume to $currentVolumePercent%")
-                if (playbackPausedByFocus) {
-                    NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
-                    playbackPausedByFocus = false
-                }
-            }
-        }
-    }
 }

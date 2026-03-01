@@ -36,7 +36,6 @@ import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.logError
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -178,8 +177,6 @@ fun ExpandedPlayer(
 
     var cover by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var metadata by remember { mutableStateOf<AudioMetadataEntity?>(null) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var isSeeking by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showMetadata by remember { mutableStateOf(false) }
 
@@ -187,24 +184,9 @@ fun ExpandedPlayer(
 
     // Load cover + metadata
     LaunchedEffect(track.path) {
-        progress = 0f
         withContext(Dispatchers.IO) {
             metadata = db.audioMetadataDao().getMetadata(track.path)
             cover = ImageUtils.getCoverForPlayer(context, track.path, track.metadata["coverPath"])
-        }
-    }
-
-    // Progress updater
-    LaunchedEffect(isPlaying, track.path) {
-        if (!isPlaying) return@LaunchedEffect
-        val duration = metadata?.duration ?: return@LaunchedEffect
-        if (duration <= 0) return@LaunchedEffect
-        while (isPlaying && !isSeeking) {
-            delay(500)
-            val state = com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils.getPlaybackState()
-            if (state?.currentFilePath == track.path && duration > 0) {
-                progress = (state.playbackPosition.toFloat() / duration).coerceIn(0f, 1f)
-            }
         }
     }
 
@@ -314,25 +296,7 @@ fun ExpandedPlayer(
                 Spacer(Modifier.height(16.dp))
 
                 // Progress slider
-                val duration = metadata?.duration ?: 0L
-                Slider(
-                    value = progress,
-                    onValueChange = { isSeeking = true; progress = it },
-                    onValueChangeFinished = { isSeeking = false },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    Text(
-                        formatMs((progress * duration).toLong()),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
-                    )
-                    Text(
-                        formatMs(duration),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
-                    )
-                }
+                PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
 
                 Spacer(Modifier.height(12.dp))
 

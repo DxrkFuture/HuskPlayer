@@ -63,9 +63,14 @@ object PlayerController {
 
             _currentTrack.value  = track
             _currentIndex.value  = _trackList.value.indexOfFirst { it.path == track.path }
-            withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
+            if (result) {
+                // Запускаем foreground service → уведомление + CPU-приоритет при выключенном экране
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+            }
+            result
         }
 
     /**
@@ -81,12 +86,10 @@ object PlayerController {
         mutex.withLock {
             if (isPlaying.value) {
                 // ── ПАУЗА ─────────────────────────────────────────────────────
-                // Сохраняем позицию ДО остановки — stopPlayback обнуляет GlobalUtils state
-                val state = GlobalUtils.getPlaybackState()
-                if (state != null && _currentTrack.value?.path == state.currentFilePath) {
-                    pausedTrackPath  = state.currentFilePath
-                    pausedPositionMs = state.playbackPosition
-                }
+                // Сохраняем РЕАЛЬНУЮ позицию через GlobalUtils.getCurrentPositionMs()
+                val currentPos = GlobalUtils.getCurrentPositionMs()
+                pausedTrackPath = _currentTrack.value?.path
+                pausedPositionMs = currentPos
 
                 withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
                 true
@@ -95,16 +98,18 @@ object PlayerController {
                 // ── ВОЗОБНОВЛЕНИЕ ─────────────────────────────────────────────
                 val track = _currentTrack.value ?: return@withLock false
 
-                // Восстанавливаем позицию если пауза была на этом же треке
                 val resumePos = if (pausedTrackPath == track.path) pausedPositionMs else 0L
 
-                // Сбрасываем после использования
                 pausedTrackPath  = null
                 pausedPositionMs = 0L
 
-                withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     GlobalUtils.playAudioFile(track, deviceId, resumePos, context)
                 }
+                if (result) {
+                    com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+                }
+                result
             }
         }
 
@@ -121,10 +126,14 @@ object PlayerController {
 
             _currentTrack.value = track
             _currentIndex.value = next
-            withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 GlobalUtils.stopPlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
+            if (result) {
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+            }
+            result
         }
 
     /** Skip to the previous track. No-op if at the start. */
@@ -140,17 +149,24 @@ object PlayerController {
 
             _currentTrack.value = track
             _currentIndex.value = prev
-            withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 GlobalUtils.stopPlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
+            if (result) {
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+            }
+            result
         }
 
     /** Stop playback. */
-    suspend fun stop() = mutex.withLock {
+    suspend fun stop(context: Context? = null) = mutex.withLock {
         pausedTrackPath  = null
         pausedPositionMs = 0L
         withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
+        context?.let {
+            com.dxrkfuture.usbhuskplayer.AudioPlaybackService.stopService(it)
+        }
     }
 
     /** Restore state from DB on app start. */

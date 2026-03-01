@@ -68,12 +68,12 @@ data class MusicFolder(
 @Entity(tableName = "app_settings")
 data class AppSettings(
     @PrimaryKey val id: Int = 0,
-    val deviceId: String,
-    val musicFolder: String,
-    val lastPlayedFile: String,
+    val deviceId: String = "",
+    val musicFolder: String = "",
+    val lastPlayedFile: String = "",
     val debug: Boolean = false,
-    @ColumnInfo(name = "buffer_size") // Добавляем новое поле для размера буфера
-    val bufferSize: Int = 1024 // Значение по умолчанию
+    @ColumnInfo(name = "buffer_size")
+    val bufferSize: Int = 1024
 )
 
 @Entity(tableName = "playback_state")

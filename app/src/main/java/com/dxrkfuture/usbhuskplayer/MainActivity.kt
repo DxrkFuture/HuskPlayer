@@ -1,11 +1,15 @@
 package com.dxrkfuture.usbhuskplayer
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,8 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
+import com.dxrkfuture.usbhuskplayer.Utils.AppSettings
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.DebugModule
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
@@ -45,7 +51,7 @@ import com.dxrkfuture.usbhuskplayer.ui.theme.AlsaPlayerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.media.AudioManager
+import android.content.Context.RECEIVER_EXPORTED
 
 class MainActivity : ComponentActivity() {
 
@@ -57,18 +63,17 @@ class MainActivity : ComponentActivity() {
 
     // ── Перехват аппаратных кнопок громкости ──────────────────────────────────
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
                 val newVol = (GlobalUtils.getFilterVolume() + VOLUME_STEP).coerceAtMost(VOLUME_MAX)
                 GlobalUtils.setFilterVolume(newVol)
-                VolumeOverlayController.show(newVol)   // показываем оверлей
+                VolumeOverlayController.show(newVol)
                 true
             }
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
                 val newVol = (GlobalUtils.getFilterVolume() - VOLUME_STEP).coerceAtLeast(VOLUME_MIN)
                 GlobalUtils.setFilterVolume(newVol)
-                VolumeOverlayController.show(newVol)   // показываем оверлей
+                VolumeOverlayController.show(newVol)
                 true
             }
             else -> super.onKeyDown(keyCode, event)
@@ -100,6 +105,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { checkPermissions() }
 
+    // Launcher для разрешения POST_NOTIFICATIONS (Android 13+)
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (!isGranted) {
+            logDebug("Notification permission denied")
+        }
+    }
+
     // ── USB BroadcastReceiver ─────────────────────────────────────────────────
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -107,13 +121,66 @@ class MainActivity : ComponentActivity() {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     @Suppress("DEPRECATION")
                     val dev: UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                    logDebug("USB attached: ${dev?.deviceName}")
+                    dev?.let { handleUsbDeviceAttached(it) }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> logDebug("USB detached")
             }
         }
     }
 
+    /**
+     * Вызывается при подключении USB-устройства.
+     * Если это аудио-DAC — автоматически сохраняет его как активное устройство в БД.
+     * Не перезаписывает настройки если то же самое устройство уже выбрано.
+     */
+    private fun handleUsbDeviceAttached(device: UsbDevice) {
+        // Проверяем: audio class (1) на уровне устройства или хотя бы одного интерфейса
+        val isAudio = device.deviceClass == 1 ||
+                (0 until device.interfaceCount).any { device.getInterface(it).interfaceClass == 1 }
+
+        if (!isAudio) {
+            logDebug("USB attached (non-audio, skipping): ${device.deviceName}")
+            return
+        }
+
+        val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
+        val deviceName = buildString {
+            append(device.manufacturerName ?: "Unknown")
+            append(" ")
+            append(device.productName ?: "USB Device")
+        }.trim()
+
+        logDebug("USB audio attached: $deviceName → $deviceId")
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val db = AppDatabase.getDatabase(applicationContext)
+                val current = db.appSettingsDao().getSettings()
+
+                if (current?.deviceId == deviceId) {
+                    logDebug("USB device already saved, skipping: $deviceId")
+                    return@launch
+                }
+
+                val updated = current?.copy(deviceId = deviceId)
+                    ?: AppSettings(deviceId = deviceId)
+                db.appSettingsDao().saveSettings(updated)
+                logDebug("Auto-saved USB device: $deviceName → $deviceId")
+
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        applicationContext,
+                        "Устройство подключено: $deviceName",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                logError("handleUsbDeviceAttached: DB error", e)
+            }
+        }
+    }
+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DebugModule.getInstance().initialize(applicationContext)
@@ -124,15 +191,23 @@ class MainActivity : ComponentActivity() {
         }
         checkPermissions()
 
+        // Запрос разрешения на уведомления для Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction("com.dxrkfuture.usbhuskplayer.USB_PERMISSION")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { // API 31+
             registerReceiver(usbReceiver, filter, RECEIVER_EXPORTED)
         } else {
-
+            registerReceiver(usbReceiver, filter)
         }
 
         enableEdgeToEdge()
@@ -288,15 +363,12 @@ private fun MainScaffold(deviceId: String) {
         }
 
         // ── VolumeOverlay — поверх всего, прижат к верху с отступом статус-бара
-        // Появляется при изменении громкости кнопками или из слайдера
         VolumeOverlay(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(top = 4.dp)
-            // Чтобы тапы сквозь невидимый оверлей проходили к контенту ниже,
-            // AnimatedVisibility сам скрывает view — здесь ничего лишнего нет
         )
     }
 

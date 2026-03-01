@@ -198,8 +198,12 @@ AudioMetadataNative AudioMetadataScanner::scanFile(const std::string& filepath) 
 
     // Также проверяем метаданные во ВСЕХ потоках
     for (unsigned int i = 0; i < fmtCtx->nb_streams; i++) {
-        if (i != audioStreamIndex && fmtCtx->streams[i]->metadata) {
-            parseTags(fmtCtx->streams[i]->metadata, metadata);
+        if (i == (unsigned int)audioStreamIndex) continue;
+        AVStream* s = fmtCtx->streams[i];
+        // Пропускаем стрим обложки — его title = "Cover" перебивает реальный тег
+        if (s->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
+        if (s->metadata) {
+            parseTags(s->metadata, metadata);
         }
     }
 

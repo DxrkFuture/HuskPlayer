@@ -7,15 +7,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
 import android.content.pm.ServiceInfo
+import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.NativeAudioPlayer
+import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,22 +35,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * AudioPlaybackService — Foreground Service для воспроизведения аудио.
  *
+ * Режимы работы:
+ * ─────────────
+ * ACTION_PLAY           — полное воспроизведение через GlobalUtils (MediaSession callback)
+ * ACTION_START_FOREGROUND — только foreground + уведомление + MediaSession.
+ *                           Используется из PlayerController: он сам уже запустил
+ *                           GlobalUtils.playAudioFile(), сервис нужен только чтобы
+ *                           держать процесс в приоритете при выключенном экране.
+ *
  * Зачем нужен:
  * ─────────────
- * 1. Android убивает фоновые процессы при нехватке памяти или после
- *    сворачивания через несколько минут. Foreground Service защищён от этого.
- * 2. Уведомление держит CPU-wake-lock — поток декодирования не вытесняется
- *    планировщиком при уведомлениях, звонках и блокировке экрана.
+ * 1. Android убивает фоновые процессы при нехватке памяти / сворачивании.
+ *    Foreground Service с типом MEDIA_PLAYBACK защищён от этого.
+ * 2. FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK → ядро Linux выдаёт повышенный
+ *    приоритет планировщика аудио-потокам процесса → нет underrun'ов при
+ *    выключенном экране или под нагрузкой.
  * 3. MediaSession даёт управление с экрана блокировки и через Bluetooth.
  *
- * Как подключить:
- * ────────────────
- * В AndroidManifest.xml добавить:
- *
+ * AndroidManifest.xml:
  *   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
  *   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
  *   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -58,14 +66,6 @@ import kotlinx.coroutines.launch
  *       android:name=".AudioPlaybackService"
  *       android:foregroundServiceType="mediaPlayback"
  *       android:exported="false" />
- *
- * Запуск из Activity:
- *
- *   // Запустить
- *   AudioPlaybackService.startService(context, audioFile, deviceId)
- *
- *   // Остановить
- *   AudioPlaybackService.stopService(context)
  */
 class AudioPlaybackService : Service() {
 
@@ -75,20 +75,39 @@ class AudioPlaybackService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "audio_playback_channel"
         private const val NOTIFICATION_ID = 1001
 
-        // Intent Actions
-        const val ACTION_PLAY   = "com.dxrkfuture.usbhuskplayer.ACTION_PLAY"
-        const val ACTION_PAUSE  = "com.dxrkfuture.usbhuskplayer.ACTION_PAUSE"
-        const val ACTION_STOP   = "com.dxrkfuture.usbhuskplayer.ACTION_STOP"
-        const val ACTION_VOL_UP = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_UP"
-        const val ACTION_VOL_DN = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_DOWN"
+        // ── Intent Actions ────────────────────────────────────────────────────
+        const val ACTION_PLAY             = "com.dxrkfuture.usbhuskplayer.ACTION_PLAY"
+        const val ACTION_PAUSE            = "com.dxrkfuture.usbhuskplayer.ACTION_PAUSE"
+        const val ACTION_STOP             = "com.dxrkfuture.usbhuskplayer.ACTION_STOP"
+        const val ACTION_NEXT             = "com.dxrkfuture.usbhuskplayer.ACTION_NEXT"
+        const val ACTION_PREV             = "com.dxrkfuture.usbhuskplayer.ACTION_PREV"
+        const val ACTION_VOL_UP           = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_UP"
+        const val ACTION_VOL_DN           = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_DOWN"
 
-        // Intent Extras
+        /**
+         * Запустить сервис в foreground без запуска воспроизведения.
+         * Используется из PlayerController, который управляет воспроизведением сам.
+         * Гарантирует CPU-приоритет и уведомление при выключенном экране.
+         */
+        const val ACTION_START_FOREGROUND = "com.dxrkfuture.usbhuskplayer.ACTION_START_FOREGROUND"
+
+        // ── Intent Extras ─────────────────────────────────────────────────────
         const val EXTRA_AUDIO_FILE_PATH = "audio_file_path"
         const val EXTRA_AUDIO_FILE_NAME = "audio_file_name"
         const val EXTRA_DEVICE_ID       = "device_id"
         const val EXTRA_START_POS       = "start_position_ms"
 
-        /** Запустить сервис и начать воспроизведение */
+        /** Запустить сервис в foreground-режиме без повторного запуска воспроизведения. */
+        fun bringToForeground(context: Context, audioFile: AudioFile) {
+            val intent = Intent(context, AudioPlaybackService::class.java).apply {
+                action = ACTION_START_FOREGROUND
+                putExtra(EXTRA_AUDIO_FILE_NAME, audioFile.name)
+                putExtra(EXTRA_AUDIO_FILE_PATH, audioFile.path)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Запустить сервис и начать воспроизведение (используется из MediaSession). */
         fun startService(
             context: Context,
             audioFile: AudioFile,
@@ -105,7 +124,7 @@ class AudioPlaybackService : Service() {
             ContextCompat.startForegroundService(context, intent)
         }
 
-        /** Остановить сервис */
+        /** Остановить сервис. */
         fun stopService(context: Context) {
             context.startService(Intent(context, AudioPlaybackService::class.java).apply {
                 action = ACTION_STOP
@@ -113,14 +132,13 @@ class AudioPlaybackService : Service() {
         }
     }
 
-    // ── Binder для привязки Activity к сервису ────────────────────────────────
+    // ── Binder ────────────────────────────────────────────────────────────────
     inner class LocalBinder : Binder() {
         fun getService() = this@AudioPlaybackService
     }
-
     private val binder = LocalBinder()
 
-    // ── Coroutine scope сервиса ───────────────────────────────────────────────
+    // ── Coroutine scope ───────────────────────────────────────────────────────
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     // ── MediaSession ──────────────────────────────────────────────────────────
@@ -131,11 +149,18 @@ class AudioPlaybackService : Service() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var volumeBeforeDuck: Int = 100
 
-    // ── Текущий трек ──────────────────────────────────────────────────────────
-    private var currentTrackName: String = "Воспроизведение"
+    // WakeLock для частичного удержания CPU
+    private val wakeLock: PowerManager.WakeLock by lazy {
+        (getSystemService(Context.POWER_SERVICE) as PowerManager).run {
+            newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuskPlayer:AudioPlayback").apply {
+                setReferenceCounted(false)
+            }
+        }
+    }
+
+    // ── State ─────────────────────────────────────────────────────────────────
+    private var currentTrackName: String  = "Воспроизведение"
     private var currentTrackDurationMs: Long = 0L
-    private var playbackStartedAtElapsed: Long = 0L   // SystemClock.elapsedRealtime() в момент старта
-    private var playbackStartPositionMs: Long = 0L    // стартовая позиция (для seek)
     private var isServiceStarted = false
     private var positionUpdateJob: Job? = null
 
@@ -148,15 +173,18 @@ class AudioPlaybackService : Service() {
         Log.d(TAG, "onCreate")
 
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
-
         createNotificationChannel()
         initMediaSession()
 
-        // Подписываемся на изменения состояния воспроизведения для обновления уведомления
+        // Синхронизируем уведомление с состоянием GlobalUtils — работает для
+        // ОБОИХ режимов (ACTION_PLAY и ACTION_START_FOREGROUND).
         serviceScope.launch {
             GlobalUtils.isPlaying.collectLatest { playing ->
                 updateNotification(isPlaying = playing)
                 updateMediaSessionState(playing)
+                // При окончании трека (playing → false и уже не будет resume) —
+                // снимаем foreground чтобы уведомление стало смахиваемым.
+                // Сам сервис не останавливаем — PlayerController вызовет stopService().
             }
         }
     }
@@ -165,38 +193,78 @@ class AudioPlaybackService : Service() {
         Log.d(TAG, "onStartCommand: action=${intent?.action}")
 
         when (intent?.action) {
+
+            ACTION_START_FOREGROUND -> {
+                val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME) ?: "Воспроизведение"
+                val artist = GlobalUtils.getCurrentArtist()
+                currentTrackName = fileName
+
+                // ── КРИТИЧНО: без wakeLock CPU засыпает между декод-итерациями
+                // при выключенном экране → ring buffer дренируется → ЦАП выдаёт шум.
+                // PlayerController использует этот путь (bringToForeground),
+                // поэтому wake lock ОБЯЗАН быть здесь, а не только в ACTION_PLAY.
+                if (!wakeLock.isHeld) {
+                    wakeLock.acquire(4 * 60 * 60 * 1000L) // макс. 4 часа — на случай краша
+                }
+
+                startForegroundWithNotification()
+
+                // Загружаем реальную длительность — она доступна сразу после nativeInit()
+                val durationMs = GlobalUtils.getCurrentTrackDurationMs()
+                currentTrackDurationMs = durationMs
+                updateMediaSessionMetadata(fileName, artist, durationMs)
+                startPositionUpdateLoop()
+            }
+
             ACTION_PLAY -> {
                 val filePath = intent.getStringExtra(EXTRA_AUDIO_FILE_PATH) ?: return START_NOT_STICKY
                 val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME) ?: "Неизвестный трек"
-                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: return START_NOT_STICKY
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)       ?: return START_NOT_STICKY
                 val startPos = intent.getLongExtra(EXTRA_START_POS, 0L)
+                val artist = GlobalUtils.getCurrentArtist()
 
                 currentTrackName = fileName
+
                 startForegroundWithNotification()
+                updateMediaSessionMetadata(fileName, artist, durationMs = 0L)
+                startPositionUpdateLoop()
                 startPlayback(filePath, fileName, deviceId, startPos)
             }
-            ACTION_PAUSE -> {
-                handlePause()
+
+            ACTION_PAUSE -> handlePause()
+
+            ACTION_STOP  -> handleStop()
+
+            ACTION_NEXT  -> {
+                val deviceId = GlobalUtils.getCurrentDeviceId() ?: return START_STICKY
+                serviceScope.launch {
+                    PlayerController.playNext(deviceId, applicationContext)
+                }
             }
-            ACTION_STOP -> {
-                handleStop()
+
+            ACTION_PREV  -> {
+                val deviceId = GlobalUtils.getCurrentDeviceId() ?: return START_STICKY
+                serviceScope.launch {
+                    PlayerController.playPrevious(deviceId, applicationContext)
+                }
             }
+
             ACTION_VOL_UP -> {
                 GlobalUtils.volumeUp(step = 10)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
+
             ACTION_VOL_DN -> {
                 GlobalUtils.volumeDown(step = 10)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
+
             else -> {
-                // Сервис перезапущен системой после убийства — восстанавливаем
+                // Сервис перезапущен системой — восстанавливаем foreground.
                 startForegroundWithNotification()
             }
         }
 
-        // START_STICKY: если система убьёт сервис, она перезапустит его
-        // (без Intent — будем показывать "приостановлено" в уведомлении)
         return START_STICKY
     }
 
@@ -206,17 +274,15 @@ class AudioPlaybackService : Service() {
         super.onDestroy()
         Log.d(TAG, "onDestroy")
 
-        serviceScope.launch {
-            GlobalUtils.stopPlayback()
-        }
-
+        positionUpdateJob?.cancel()
+        serviceScope.launch { GlobalUtils.stopPlayback() }
         releaseAudioFocus()
         mediaSession.release()
         serviceScope.cancel()
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Управление воспроизведением
+    // Playback (только для ACTION_PLAY — MediaSession callbacks)
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun startPlayback(
@@ -225,41 +291,31 @@ class AudioPlaybackService : Service() {
         deviceId: String,
         startPositionMs: Long
     ) {
-        if (!requestAudioFocus()) {
-            Log.w(TAG, "Could not obtain audio focus")
-            // Продолжаем — AudioFocus не обязателен
+        requestAudioFocus()
+        if (!wakeLock.isHeld) {
+            wakeLock.acquire(4 * 60 * 60 * 1000L)
         }
-
-        // Обновляем метаданные сессии ДО начала воспроизведения.
-        // Это критично: Android выдаёт повышенный приоритет потокам процесса
-        // только если MediaSession имеет состояние PLAYING + заполненные метаданные.
-        // Без setMetadata() планировщик игнорирует сессию, event_thread остаётся
-        // на обычном приоритете → underrun'ы под нагрузкой.
-        playbackStartPositionMs = startPositionMs
-        playbackStartedAtElapsed = SystemClock.elapsedRealtime()
-        updateMediaSessionMetadata(fileName, durationMs = 0L)
-        startPositionUpdateLoop()
 
         serviceScope.launch {
             val audioFile = AudioFile(
-                name = fileName,
-                path = filePath,
+                name      = fileName,
+                path      = filePath,
                 extension = filePath.substringAfterLast('.', "")
             )
 
             val success = GlobalUtils.playAudioFile(
-                audioFile = audioFile,
-                deviceId = deviceId,
+                audioFile       = audioFile,
+                deviceId        = deviceId,
                 startPositionMs = startPositionMs,
-                context = applicationContext
+                context         = applicationContext
             )
 
             if (success) {
-                // Обновляем длительность из метаданных если доступна
                 val durationMs = GlobalUtils.getCurrentTrackDurationMs()
                 if (durationMs > 0) {
                     currentTrackDurationMs = durationMs
-                    updateMediaSessionMetadata(fileName, durationMs)
+                    val artist = GlobalUtils.getCurrentArtist()
+                    updateMediaSessionMetadata(fileName, artist, durationMs)
                 }
             } else {
                 Log.e(TAG, "playAudioFile failed")
@@ -269,20 +325,21 @@ class AudioPlaybackService : Service() {
     }
 
     private fun handlePause() {
+        val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
         serviceScope.launch {
-            // TODO: реализовать паузу в GlobalUtils (сейчас только стоп)
-            // Пока что: снижаем громкость до нуля — буфер продолжает работать
-            NativeAudioPlayer.nativeSetFilterVolume(0)
-            updateNotification(isPlaying = false)
+            PlayerController.togglePlayPause(deviceId, applicationContext)
+            // Уведомление обновится автоматически через collectLatest(isPlaying)
         }
     }
 
     private fun handleStop() {
         positionUpdateJob?.cancel()
         positionUpdateJob = null
+        isServiceStarted  = false
         serviceScope.launch {
             GlobalUtils.stopPlayback()
             releaseAudioFocus()
+            wakeLock.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -330,79 +387,70 @@ class AudioPlaybackService : Service() {
         val currentVolume = GlobalUtils.getFilterVolume()
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // Долгосрочная потеря — звонок и т.д. Останавливаем.
                 Log.d(TAG, "AudioFocus LOSS — stopping")
                 handleStop()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Кратковременная — навигация, уведомление со звуком.
-                // Глушим через фильтр: поток не прерывается, ЦАП не перезапускается.
-                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — muting")
-                volumeBeforeDuck = currentVolume
-                NativeAudioPlayer.nativeSetFilterVolume(0)
+                // Для USB DAC: не глушим, просто логируем
+                // DAC не конкурирует за аудиофокус с другими USB-устройствами
+                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — ignoring for USB DAC")
+                // volumeBeforeDuck = currentVolume
+                //NativeAudioPlayer.nativeSetFilterVolume(0)
+
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // Приглушить (навигационные подсказки и т.д.)
-                Log.d(TAG, "AudioFocus DUCK — ducking to 25%")
+                Log.d(TAG, "AudioFocus DUCK — 25%")
                 volumeBeforeDuck = currentVolume
                 NativeAudioPlayer.nativeSetFilterVolume(25)
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                // Фокус возвращён — восстанавливаем громкость
-                Log.d(TAG, "AudioFocus GAIN — restoring volume to $volumeBeforeDuck%")
+                Log.d(TAG, "AudioFocus GAIN — restoring $volumeBeforeDuck%")
                 NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
             }
         }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Уведомление
+    // Notification
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "Воспроизведение аудио",
-                NotificationManager.IMPORTANCE_LOW  // LOW = без звука уведомления
+                "Husk Player", // TODO
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "USB DAC Audio Player"
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(isPlaying: Boolean): Notification {
         val openAppIntent = PendingIntent.getActivity(
-            this,
-            0,
+            this, 0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        // Action: Stop
         val stopIntent = PendingIntent.getService(
             this, 1,
             Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        // Action: Vol-
-        val volDownIntent = PendingIntent.getService(
+        val prevIntent = PendingIntent.getService(
             this, 2,
-            Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_VOL_DN },
+            Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_PREV },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        // Action: Vol+
-        val volUpIntent = PendingIntent.getService(
+        val nextIntent = PendingIntent.getService(
             this, 3,
-            Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_VOL_UP },
+            Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_NEXT },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -410,32 +458,20 @@ class AudioPlaybackService : Service() {
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle(currentTrackName)
-            .setContentText(if (isPlaying) "Воспроизведение • 🔊 $volumeText" else "Пауза • 🔊 $volumeText")
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            // Кнопки управления
-            .addAction(
-                android.R.drawable.ic_media_previous,
-                "Vol–",
-                volDownIntent
+            .setContentText(
+                if (isPlaying) "Воспроизведение • 🔊 $volumeText" else "Пауза • 🔊 $volumeText"
             )
-            .addAction(
-                android.R.drawable.ic_delete,
-                "Стоп",
-                stopIntent
-            )
-            .addAction(
-                android.R.drawable.ic_media_next,
-                "Vol+",
-                volUpIntent
-            )
-            // Стиль медиа-уведомления
+            .setSmallIcon(R.drawable.husklogo)
+            .addAction(android.R.drawable.ic_media_previous, "Назад", prevIntent)
+            .addAction(android.R.drawable.ic_delete, "Стоп", stopIntent)
+            .addAction(android.R.drawable.ic_media_next, "Далее", nextIntent)
             .setStyle(
                 androidx.media.app.NotificationCompat.MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)  // vol-, stop, vol+
+                    .setShowActionsInCompactView(0, 1, 2)
             )
             .setContentIntent(openAppIntent)
-            .setOngoing(isPlaying)       // нельзя смахнуть при воспроизведении
+            .setOngoing(isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -443,29 +479,22 @@ class AudioPlaybackService : Service() {
     }
 
     private fun startForegroundWithNotification() {
-        if (!isServiceStarted) {
-            val notification = buildNotification(isPlaying = false)
-            // На API 29+ нужно явно указывать тип сервиса.
-            // Без FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK Android не засчитывает
-            // сервис как медиа-воспроизведение → не выдаёт повышенный планировщик
-            // приоритет audio-потокам процесса → underrun'ы.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            isServiceStarted = true
+        val notification = buildNotification(isPlaying = GlobalUtils.isPlaying.value)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
+        isServiceStarted = true
     }
 
     private fun updateNotification(isPlaying: Boolean) {
         if (!isServiceStarted) return
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification(isPlaying))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(isPlaying))
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -476,96 +505,101 @@ class AudioPlaybackService : Service() {
         mediaSession = MediaSessionCompat(this, "AudioPlaybackService").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    Log.d(TAG, "MediaSession: onPlay")
-                    // Возобновляем с текущей позиции
-                    val resumeFile = GlobalUtils.getCurrentAudioFile()
-                    val deviceId = GlobalUtils.getCurrentDeviceId()
-                    if (resumeFile != null && deviceId != null) {
-                        val posMs = currentPositionMs()
-                        AudioPlaybackService.startService(
-                            applicationContext, resumeFile, deviceId, posMs
-                        )
+                    val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
+                    serviceScope.launch {
+                        withTimeoutOrNull(5000L) {
+                            PlayerController.togglePlayPause(deviceId, applicationContext)
+                        } ?: Log.e(TAG, "togglePlayPause timed out")
                     }
                 }
                 override fun onPause() {
-                    handlePause()
+                    val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
+                    serviceScope.launch {
+                        PlayerController.togglePlayPause(deviceId, applicationContext)
+                    }
                 }
-                override fun onStop() {
-                    handleStop()
-                }
+                override fun onStop()   { handleStop() }
                 override fun onSkipToNext() {
-                    // TODO: следующий трек
+                    val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
+                    serviceScope.launch {
+                        PlayerController.playNext(deviceId, applicationContext)
+                    }
                 }
                 override fun onSkipToPrevious() {
-                    // TODO: предыдущий трек
+                    val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
+                    serviceScope.launch {
+                        PlayerController.playPrevious(deviceId, applicationContext)
+                    }
+                }
+                override fun onSeekTo(pos: Long) {
+                    // Перемотка из шторки / lock screen / Bluetooth
+                    PlayerController.seekTo(pos)
+                    // Немедленно обновляем PlaybackState чтобы позиция
+                    // в шторке не прыгала обратно до следующего тика (1 сек)
+                    updateMediaSessionState(GlobalUtils.isPlaying.value)
                 }
             })
             isActive = true
         }
     }
 
-    /**
-     * Устанавливает метаданные трека в MediaSession.
-     *
-     * Это ОБЯЗАТЕЛЬНО для получения повышенного приоритета от Android:
-     * планировщик ART/бядро выдаёт SCHED_FIFO или повышенный nice-level
-     * аудио-потокам только если сессия помечена как активная медиа-сессия
-     * с заполненными метаданными + состоянием PLAYING.
-     */
-    private fun updateMediaSessionMetadata(title: String, durationMs: Long) {
-        val metadata = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "USB DAC")
-            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION,
-                if (durationMs > 0) durationMs else -1L)
-            .build()
-        mediaSession.setMetadata(metadata)
+    private fun updateMediaSessionMetadata(title: String, artist: String, durationMs: Long) {
+        val coverBitmap = try {
+            GlobalUtils.getCurrentAudioFile()?.path?.let { path ->
+                if (NativeAudioPlayer.nativeHasCoverArt(path)) {
+                    NativeAudioPlayer.nativeGetCoverArt(path)?.let { bytes ->
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                } else null
+            }
+        } catch (_: Exception) { null }
+
+        mediaSession.setMetadata(
+            MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putLong(
+                    MediaMetadataCompat.METADATA_KEY_DURATION,
+                    if (durationMs > 0) durationMs else -1L
+                )
+                .apply {
+                    coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it) }
+                }
+                .build()
+        )
     }
 
-    /** Вычисляет текущую позицию воспроизведения в мс */
-    private fun currentPositionMs(): Long {
-        if (!GlobalUtils.isPlaying.value) return playbackStartPositionMs
-        val elapsed = SystemClock.elapsedRealtime() - playbackStartedAtElapsed
-        return playbackStartPositionMs + elapsed
-    }
-
     /**
-     * Запускает корутину которая каждую секунду обновляет позицию в PlaybackState.
-     *
-     * Зачем: Android Media Router и системные службы читают позицию из PlaybackState
-     * чтобы убедиться что воспроизведение идёт. Статичная позиция
-     * (PLAYBACK_POSITION_UNKNOWN) может привести к тому что система посчитает
-     * сессию «застрявшей» и снизит её приоритет.
+     * Текущая позиция в треке. Делегируем в GlobalUtils — там единственный
+     * источник правды (учитывает startPositionMs + elapsedRealtime).
      */
+    private fun currentPositionMs(): Long = GlobalUtils.getCurrentPositionMs()
+
     private fun startPositionUpdateLoop() {
         positionUpdateJob?.cancel()
         positionUpdateJob = serviceScope.launch {
             while (isActive) {
+                // 500 мс вместо 1000 — позиция в шторке/lock screen обновляется плавнее
                 updateMediaSessionState(GlobalUtils.isPlaying.value)
-                delay(1000L)
+                delay(500L)
             }
         }
     }
 
     private fun updateMediaSessionState(isPlaying: Boolean) {
-        val state = if (isPlaying) PlaybackStateCompat.STATE_PLAYING
+        val state   = if (isPlaying) PlaybackStateCompat.STATE_PLAYING
         else           PlaybackStateCompat.STATE_PAUSED
-
         val actions = PlaybackStateCompat.ACTION_PLAY or
                 PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_STOP or
-                PlaybackStateCompat.ACTION_PLAY_PAUSE
+                PlaybackStateCompat.ACTION_STOP  or
+                PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackStateCompat.ACTION_SEEK_TO  // ← таймлайн в шторке и lock screen
 
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
-                .setState(
-                    state,
-                    // Реальная позиция: Android использует её для проверки что
-                    // воспроизведение действительно идёт. POSITION_UNKNOWN = никакого приоритета.
-                    currentPositionMs(),
-                    1.0f,
-                    SystemClock.elapsedRealtime()
-                )
+                .setState(state, currentPositionMs(), 1.0f, SystemClock.elapsedRealtime())
                 .setActions(actions)
                 .build()
         )
