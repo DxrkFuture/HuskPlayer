@@ -13,13 +13,13 @@ class NativeAudioPlayer {
         }
 
         // ── ALSA режим ────────────────────────────────────────────────────────
-        @JvmStatic private external fun nativeInit(
+        @JvmStatic external fun nativeInit(
             filePath: String, device: String,
             sampleRate: Int, channels: Int, bitDepth: Int
         ): Boolean
 
-        @JvmStatic private external fun nativeDecodeAndPlay(bufferSize: Int): Int
-        @JvmStatic private external fun nativeSeek(positionMs: Long): Boolean
+        @JvmStatic external fun nativeDecodeAndPlay(bufferSize: Int): Int
+        @JvmStatic external fun nativeSeek(positionMs: Long): Boolean
 
         // ── НОВЫЕ функции: двухэтапная остановка ─────────────────────────────
         // Шаг 1: сигнализируем нативному слою — push_audio_blocking() вернёт -1,
@@ -27,9 +27,9 @@ class NativeAudioPlayer {
         @JvmStatic external fun nativeStop()
 
         // Шаг 2: освобождаем память. Вызывать ПОСЛЕ join playbackJob.
-        @JvmStatic private external fun nativeCleanup()
+        @JvmStatic external fun nativeCleanup()
 
-        @JvmStatic private external fun nativeSetVolume(device: String, volumePercent: Int): Boolean
+        @JvmStatic external fun nativeSetVolume(device: String, volumePercent: Int): Boolean
 
         // ── Программная громкость через AudioFilter ───────────────────────────
         // volumePercent: 0..200 (100 = без изменений, 0 = тишина, 200 = +6dB)
@@ -47,27 +47,27 @@ class NativeAudioPlayer {
         @JvmStatic external fun nativeHasCoverArt(filePath: String): Boolean
 
         // ── USB режим ─────────────────────────────────────────────────────────
-        @JvmStatic private external fun nativeOpenUsbDevice(
+        @JvmStatic external fun nativeOpenUsbDevice(
             vid: Int, pid: Int, fd: Int,
             busNumber: Int, deviceAddress: Int,
             sampleRate: Int, channels: Int, bitDepth: Int
         ): Long
 
-        @JvmStatic private external fun nativeWriteUsbAudio(
+        @JvmStatic external fun nativeWriteUsbAudio(
             handle: Long, audioData: ByteArray, size: Int
         ): Boolean
 
-        @JvmStatic private external fun nativeCloseUsbDevice(handle: Long)
-        @JvmStatic private external fun nativeGetUsbSupportedFormats(handle: Long): Array<String>?
-        @JvmStatic private external fun nativeSetUsbVolume(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean
-        @JvmStatic private external fun nativeGetUsbVolume(handle: Long, controlName: String, channel: String): Int
-        @JvmStatic private external fun nativeGetUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>>
+        @JvmStatic external fun nativeCloseUsbDevice(handle: Long)
+        @JvmStatic external fun nativeGetUsbSupportedFormats(handle: Long): Array<String>?
+        @JvmStatic external fun nativeSetUsbVolume(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean
+        @JvmStatic external fun nativeGetUsbVolume(handle: Long, controlName: String, channel: String): Int
+        @JvmStatic external fun nativeGetUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>>
 
         @JvmStatic external fun nativeSetPendingUsbFd(fd: Int)
 
-        @JvmStatic private external fun nativeTestDecodeFile(filePath: String, maxSamples: Int): ByteArray?
-        @JvmStatic private external fun nativeDumpRawAudio(filePath: String, outputPath: String): Boolean
-        @JvmStatic private external fun nativeGetFileInfo(filePath: String): Map<String, Any>?
+        @JvmStatic external fun nativeTestDecodeFile(filePath: String, maxSamples: Int): ByteArray?
+        @JvmStatic external fun nativeDumpRawAudio(filePath: String, outputPath: String): Boolean
+        @JvmStatic external fun nativeGetFileInfo(filePath: String): Map<String, Any>?
     }
 
     private var isInitialized = false

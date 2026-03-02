@@ -4,8 +4,12 @@ project("native-audio")
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Глобально для всех библиотек в проекте
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+
+
 # Пути к библиотекам и заголовкам
-set(LIBUSB_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/include)
+set(LIBUSB_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/include/libusb-1.0)
 set(TAGLIB_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/include/taglib)
 set(FFMPEG_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/include/ffmpeg)
 
@@ -43,7 +47,7 @@ if(NOT EXISTS ${LIBUSB_LIB})
     message(FATAL_ERROR "libusb-1.0.so not found at: ${LIBUSB_LIB}")
 endif()
 if(NOT EXISTS ${TAGLIB_LIB})
-    message(FATAL_ERROR "libtag.so not found at: ${LIBUSB_LIB}")
+    message(FATAL_ERROR "libtag.so not found at: ${TAGLIB_LIB}")
 endif()
 
 # Наш нативный модуль
@@ -60,6 +64,8 @@ target_include_directories(native-audio PRIVATE
         ${FFMPEG_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${TAGLIB_INCLUDE_DIR})
+
+target_link_options(native-audio PRIVATE "-Wl,-z,max-page-size=16384")
 
 target_link_libraries(native-audio
         ${AVCODEC_LIB}

@@ -62,6 +62,17 @@ void AudioOutput::close() {
     isOpen_ = false;
 }
 
+void AudioOutput::stopTransfers() {
+    // Останавливаем ISO трансферы и transfer thread, но НЕ вызываем libusb_exit().
+    // Это позволяет open() заново запустить трансферы с тем же fd и context
+    // без пересоздания UsbDeviceConnection на Java-стороне.
+    if (usbDriver_) {
+        usbDriver_->stop();  // join transfer thread, трансферы отменяются
+        LOGD("stopTransfers: transfer thread stopped, libusb context and handle kept alive");
+    }
+    isOpen_ = false;
+}
+
 ssize_t AudioOutput::write(const uint8_t* data, size_t size) {
     if (!isOpen_) return -1;
 
@@ -144,106 +155,126 @@ libusb_device_handle* AudioOutput::wrapSysDevice(intptr_t fd) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool AudioOutput::openLibUsb() {
-    // ── Инициализация libusb с отключением сканирования устройств ─────────────
-    libusb_init_option opts = {};
-    opts.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY;
-
-    int ret = libusb_init_context(&usbContext_, &opts, 1);
-    if (ret < 0) {
-        LOGE("libusb_init_context failed: %s", libusb_error_name(ret));
-        usbContext_ = nullptr;
-        return false;
+    // ── Если context и driver уже живые (после stopTransfers), пропускаем init ─
+    bool reusingContext = (usbContext_ != nullptr && usbDriver_ != nullptr);
+    if (reusingContext) {
+        LOGI("openLibUsb: reusing existing libusb context and driver (fd stays valid)");
+        goto restart_transfers;
     }
 
-    libusb_set_option(usbContext_, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_DEBUG);
-    LOGI("libusb initialised with NO_DEVICE_DISCOVERY");
+    // ── Инициализация libusb (только при первом открытии) ────────────────────
+    {
+        libusb_init_option opts = {};
+        opts.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY;
 
-    const struct libusb_version* ver = libusb_get_version();
-    LOGI("libusb version: %d.%d.%d", ver->major, ver->minor, ver->micro);
+        int ret = libusb_init_context(&usbContext_, &opts, 1);
+        if (ret < 0) {
+            LOGE("libusb_init_context failed: %s", libusb_error_name(ret));
+            usbContext_ = nullptr;
+            return false;
+        }
 
-    // ── Создание и открытие драйвера ─────────────────────────────────────────
-    usbDriver_.reset(new UsbAudioEnhancedDriver());
+        libusb_set_option(usbContext_, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_DEBUG);
+        LOGI("libusb initialised with NO_DEVICE_DISCOVERY");
 
-    bool opened = usbDriver_->open(
-            usbContext_,
-            config_.usbParams.vid,
-            config_.usbParams.pid,
-            config_.usbParams.fd,
-            config_.usbParams.useAndroidFd);
+        const struct libusb_version* ver = libusb_get_version();
+        LOGI("libusb version: %d.%d.%d", ver->major, ver->minor, ver->micro);
 
-    if (!opened) {
-        LOGE("UsbAudioEnhancedDriver::open failed");
-        usbDriver_.reset();
-        libusb_exit(usbContext_);
-        usbContext_ = nullptr;
-        return false;
-    }
+        // ── Создание и открытие драйвера ──────────────────────────────────────
+        usbDriver_.reset(new UsbAudioEnhancedDriver());
 
-    // ── Select the best matching audio format ─────────────────────────────────
-    bool want_dsd = false;  // PCM output by default
-    const UsbAudioFormat* fmt = usbDriver_->find_best_format(
-            config_.sampleRate,
-            config_.bitsPerSample,
-            want_dsd);
+        bool opened = usbDriver_->open(
+                usbContext_,
+                config_.usbParams.vid,
+                config_.usbParams.pid,
+                config_.usbParams.fd,
+                config_.usbParams.useAndroidFd);
 
-    if (!fmt) {
-        LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
-             config_.sampleRate, config_.bitsPerSample);
-        // Try any PCM format (non-DSD)
-        for (const auto& f : usbDriver_->get_available_formats()) {
-            if (!f.is_dsd) {
-                fmt = &f;
-                LOGI("  falling back to: %s", f.name.c_str());
-                break;
-            }
+        if (!opened) {
+            LOGE("UsbAudioEnhancedDriver::open failed");
+            usbDriver_.reset();
+            libusb_exit(usbContext_);
+            usbContext_ = nullptr;
+            return false;
         }
     }
 
-    if (!fmt) {
-        LOGE("No usable audio format found on device");
-        usbDriver_.reset();
-        libusb_exit(usbContext_);
-        usbContext_ = nullptr;
-        return false;
+    restart_transfers:
+    // ── Выбор формата ─────────────────────────────────────────────────────────
+    {
+        bool want_dsd = false;
+        const UsbAudioFormat* fmt = usbDriver_->find_best_format(
+                config_.sampleRate,
+                config_.bitsPerSample,
+                want_dsd);
+
+        if (!fmt) {
+            LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
+                 config_.sampleRate, config_.bitsPerSample);
+            for (const auto& f : usbDriver_->get_available_formats()) {
+                if (!f.is_dsd) {
+                    fmt = &f;
+                    LOGI("  falling back to: %s", f.name.c_str());
+                    break;
+                }
+            }
+        }
+
+        if (!fmt) {
+            LOGE("No usable audio format found on device");
+            // При reuse НЕ уничтожаем контекст — он ещё пригодится
+            if (!reusingContext) {
+                usbDriver_.reset();
+                libusb_exit(usbContext_);
+                usbContext_ = nullptr;
+            }
+            return false;
+        }
+
+        LOGI("Selected format: %s", fmt->name.c_str());
+
+        if (!usbDriver_->set_audio_format(*fmt)) {
+            LOGE("set_audio_format failed");
+            if (!reusingContext) {
+                usbDriver_.reset();
+                libusb_exit(usbContext_);
+                usbContext_ = nullptr;
+            }
+            return false;
+        }
     }
 
-    LOGI("Selected format: %s", fmt->name.c_str());
-
-    // ── Configure the device ──────────────────────────────────────────────────
-    if (!usbDriver_->set_audio_format(*fmt)) {
-        LOGE("set_audio_format failed");
-        usbDriver_.reset();
-        libusb_exit(usbContext_);
-        usbContext_ = nullptr;
-        return false;
-    }
-
-    // ── Configure ring buffer duration from config ─────────────────────────────
-    // config_.bufferMs = 0 означает «использовать умолчание» (DEFAULT_RING_BUFFER_MS).
+    // ── Буфер ─────────────────────────────────────────────────────────────────
     if (config_.bufferMs > 0) {
         usbDriver_->setBufferMs(config_.bufferMs);
         LOGI("Ring buffer set to %d ms (from config)", config_.bufferMs);
     }
 
-    // ── Allocate ISO transfers ────────────────────────────────────────────────
+    // ── Настройка и запуск ISO трансферов ────────────────────────────────────
     if (!usbDriver_->setup_transfers()) {
         LOGE("setup_transfers failed");
-        usbDriver_.reset();
-        libusb_exit(usbContext_);
-        usbContext_ = nullptr;
+        if (!reusingContext) {
+            usbDriver_.reset();
+            libusb_exit(usbContext_);
+            usbContext_ = nullptr;
+        }
         return false;
     }
 
-    // ── Optional: feedback endpoint ───────────────────────────────────────────
     if (!usbDriver_->setup_feedback()) {
         LOGW("setup_feedback failed — continuing without adaptive rate");
     }
 
-    // ── Start the ISO pipeline ────────────────────────────────────────────────
     usbDriver_->start();
 
-    LOGI("USB Audio output open: VID=0x%04X PID=0x%04X → %s",
-         config_.usbParams.vid, config_.usbParams.pid, fmt->name.c_str());
+    if (reusingContext) {
+        LOGI("USB Audio restarted (reused context): VID=0x%04X PID=0x%04X",
+             config_.usbParams.vid, config_.usbParams.pid);
+    } else {
+        LOGI("USB Audio output open: VID=0x%04X PID=0x%04X → %s",
+             config_.usbParams.vid, config_.usbParams.pid,
+             config_.deviceName.c_str());
+    }
     return true;
 }
 

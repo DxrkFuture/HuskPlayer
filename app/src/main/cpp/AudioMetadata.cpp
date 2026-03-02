@@ -10,12 +10,12 @@
 #include <memory>
 
 // Добавляем недостающие заголовки TagLib
-#include <taglib/apefile.h>
-#include <taglib/wavpackfile.h>
-#include <taglib/vorbisfile.h>
-#include <taglib/opusfile.h>
-#include <taglib/asffile.h>
-#include <taglib/apetag.h>  // Для APE::Tag
+#include <apefile.h>
+#include <wavpackfile.h>
+#include <vorbisfile.h>
+#include <opusfile.h>
+#include <asffile.h>
+#include <apetag.h>  // Для APE::Tag
 
 #define LOG_TAG "AudioMetadata"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)

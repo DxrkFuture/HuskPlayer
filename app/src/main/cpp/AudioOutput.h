@@ -25,6 +25,9 @@ public:
 
     bool   open(const AudioOutputConfig& config);
     void   close();
+    // Останавливает ISO трансферы, но НЕ закрывает libusb context и handle.
+    // Используется при паузе/смене трека — fd остаётся валидным для повторного open().
+    void   stopTransfers();
     ssize_t write(const uint8_t* data, size_t size);
     bool   isOpen() const;
 

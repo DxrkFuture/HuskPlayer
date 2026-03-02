@@ -149,12 +149,30 @@ class AudioPlaybackService : Service() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var volumeBeforeDuck: Int = 100
 
-    // WakeLock для частичного удержания CPU
+    // WakeLock для частичного удержания CPU.
+    // Indefinite (без таймаута) — освобождаем явно в handleStop() и onDestroy().
+    // Причина: timed lock (4h) тихо истекает на середине длинного трека/сеанса.
+    // setReferenceCounted(false) гарантирует что один release() снимает лок
+    // независимо от количества acquire() — защита от двойного release crash.
     private val wakeLock: PowerManager.WakeLock by lazy {
         (getSystemService(Context.POWER_SERVICE) as PowerManager).run {
             newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuskPlayer:AudioPlayback").apply {
                 setReferenceCounted(false)
             }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (!wakeLock.isHeld) {
+            wakeLock.acquire()  // indefinite — release вызывается явно
+            Log.d(TAG, "WakeLock acquired")
+        }
+    }
+
+    private fun releaseWakeLock() {
+        if (wakeLock.isHeld) {
+            wakeLock.release()
+            Log.d(TAG, "WakeLock released")
         }
     }
 
@@ -203,9 +221,7 @@ class AudioPlaybackService : Service() {
                 // при выключенном экране → ring buffer дренируется → ЦАП выдаёт шум.
                 // PlayerController использует этот путь (bringToForeground),
                 // поэтому wake lock ОБЯЗАН быть здесь, а не только в ACTION_PLAY.
-                if (!wakeLock.isHeld) {
-                    wakeLock.acquire(4 * 60 * 60 * 1000L) // макс. 4 часа — на случай краша
-                }
+                acquireWakeLock()
 
                 startForegroundWithNotification()
 
@@ -260,8 +276,14 @@ class AudioPlaybackService : Service() {
             }
 
             else -> {
-                // Сервис перезапущен системой — восстанавливаем foreground.
+                // Сервис перезапущен системой (START_STICKY с null intent).
+                // Без этого блока WakeLock НЕ будет переаквайрен — CPU может throttle
+                // и вызвать underrun даже если аудио формально продолжает играть.
                 startForegroundWithNotification()
+                if (GlobalUtils.isPlaying.value) {
+                    acquireWakeLock()
+                    Log.d(TAG, "WakeLock re-acquired after system restart")
+                }
             }
         }
 
@@ -275,9 +297,21 @@ class AudioPlaybackService : Service() {
         Log.d(TAG, "onDestroy")
 
         positionUpdateJob?.cancel()
-        serviceScope.launch { GlobalUtils.stopPlayback() }
+
+        // Освобождаем WakeLock синхронно — до cancel scope.
+        // Если сервис убит системой (не через ACTION_STOP), handleStop не был вызван,
+        // поэтому WakeLock может быть всё ещё held. Утечка WakeLock → батарея.
+        releaseWakeLock()
+
         releaseAudioFocus()
         mediaSession.release()
+
+        // stopPlayback запускаем на отдельном scope, т.к. serviceScope будет cancelled.
+        // nativeStop() сигнализирует C++ слою выйти из push_audio_blocking() — это быстро.
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            GlobalUtils.stopPlayback()
+        }
+
         serviceScope.cancel()
     }
 
@@ -292,9 +326,7 @@ class AudioPlaybackService : Service() {
         startPositionMs: Long
     ) {
         requestAudioFocus()
-        if (!wakeLock.isHeld) {
-            wakeLock.acquire(4 * 60 * 60 * 1000L)
-        }
+        acquireWakeLock()
 
         serviceScope.launch {
             val audioFile = AudioFile(
@@ -339,7 +371,7 @@ class AudioPlaybackService : Service() {
         serviceScope.launch {
             GlobalUtils.stopPlayback()
             releaseAudioFocus()
-            wakeLock.release()
+            releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

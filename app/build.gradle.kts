@@ -13,8 +13,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.3"
         
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -25,27 +25,35 @@ android {
         }
 
         ndk {
-            // Указываем только arm64
+            // Указываем архитектуры
             abiFilters += "arm64-v8a"
+            abiFilters += "armeabi-v7a"
+            abiFilters += "x86"
+            abiFilters += "x86_64"
             debugSymbolLevel = "SYMBOL_TABLE"
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true // Включает разделение по архитектурам
+            reset() // Очищает список по умолчанию
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64") // Что собираем
+            isUniversalApk = true // Создать также один "жирный" APK со всеми либами
         }
     }
 
     buildTypes {
         debug {
-            packaging {
-                // Исключаем дублирование библиотек .so файлов
-                jniLibs.excludes += listOf(
-                    "**/libavcodec.so",
-                    "**/libavformat.so",
-                    "**/libswresample.so",
-                    "**/libavfilter.so",
-                    "**/libavutil.so"
-                )
-            }
+
         }
         release {
-            isMinifyEnabled = false
+            // 1. Включает R8 (Minification). Удаляет неиспользуемый код и обфусцирует его.
+            isMinifyEnabled = true
+
+            // 2. Удаляет неиспользуемые ресурсы (картинки, строки, XML), которые не вызываются в коде.
+            isShrinkResources = true
+
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -83,22 +91,25 @@ android {
         compose = true
     }
 
-    packaging {
-        // Выбираем первые конфликтующие библиотеки .so файлов
-        jniLibs.pickFirsts += listOf(
-            "lib/arm64-v8a/libavcodec.so",
-            "lib/arm64-v8a/libavformat.so",
-            "lib/arm64-v8a/libswresample.so",
-            "lib/arm64-v8a/libavfilter.so",
-            "lib/arm64-v8a/libavutil.so"
-        )
-
-        // Если есть другие ресурсы для исключения, добавьте их так:
-        // resources.excludes += listOf("META-INF/*.md")
-    }
 
     lint {
         disable.add("NullSafeMutableLiveData")
+    }
+
+    // Помещаем этот блок ВНУТРИ android { ... }
+    applicationVariants.all {
+        val variant = this
+        variant.outputs.forEach { output ->
+            // В Kotlin DSL для AGP 8.x+ используем .filters
+            val abiFilter = output.filters.find { it.filterType == "ABI" }?.identifier
+            val abi = abiFilter ?: "universal"
+
+            // Формируем имя: usb_husk_audioplayer-arm64-v8a-1.3.apk
+            val newName = "usb_husk_audioplayer-$abi-${variant.versionName}.apk"
+
+            // Устанавливаем новое имя
+            (output as com.android.build.gradle.internal.api.ApkVariantOutputImpl).outputFileName = newName
+        }
     }
 }
 
@@ -118,8 +129,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.junit.ktx)
     implementation(libs.androidx.monitor)
-    testImplementation(libs.junit.junit)
-    androidTestImplementation(libs.junit.junit)
     androidTestImplementation(libs.junit.junit)
 
     debugImplementation(libs.androidx.ui.tooling)

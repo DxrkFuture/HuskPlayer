@@ -834,19 +834,26 @@ object GlobalUtils {
 
             if (!initialized) {
                 logError("Failed to initialize native player for device: $deviceId")
-                return@withLock false   // состояние остаётся "пауза" с правильной позицией
+                return@withLock false
+            }
+
+            // 4.5. Если возобновляем с ненулевой позиции — seekим нативный декодер.
+            // nativeInit() всегда открывает файл с позиции 0, поэтому без этого seek'а
+            // аудио всегда начинается с начала, хотя таймлайн продолжает с паузы.
+            if (actualStartPosition > 0L) {
+                val seekOk = nativePlayer?.seekTo(actualStartPosition) ?: false
+                logDebug("Resume seek to $actualStartPosition ms: ok=$seekOk")
             }
 
             // 5. Запуск корутины воспроизведения
             playbackJob = playbackScope.launch {
                 try {
-                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
 
-                    // Теперь реально начинаем воспроизведение
                     setPlayingState(true)
-                    playbackStartPositionMs = startPositionMs
+                    playbackStartPositionMs = actualStartPosition
                     playbackStartElapsedMs = SystemClock.elapsedRealtime()
-                    currentPlaybackState = PlaybackState(audioFile.path, startPositionMs, true)
+                    currentPlaybackState = PlaybackState(audioFile.path, actualStartPosition, true)
 
                     logDebug("Starting playback loop...")
                     var packetCount = 0
@@ -854,7 +861,18 @@ object GlobalUtils {
                         val result = nativePlayer?.play(4096) ?: -1
                         when (result) {
                             0 -> packetCount++
-                            -2 -> { logDebug("End of file"); break }
+                            -2 -> {
+                                logDebug("End of file")
+                                // Декодер закончил — кольцевой буфер ещё дренирует,
+                                // но позицию выставляем в конец трека СЕЙЧАС,
+                                // чтобы слайдер дошёл до конца, а не завис раньше.
+                                val duration = getCurrentTrackDurationMs()
+                                if (duration > 0) {
+                                    playbackStartPositionMs = duration
+                                    playbackStartElapsedMs  = 0L
+                                }
+                                break
+                            }
                             -4 -> { logDebug("Playback stopped"); break }
                             -1 -> { logDebug("nativePlayer is null"); break }
                             else -> break

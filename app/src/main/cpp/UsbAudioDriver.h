@@ -47,13 +47,14 @@
 #define MAX_ISO_PACKET_SZ  2048
 
 // Default ring buffer duration (milliseconds).
-// ── WHY 200 ms and not 2 MB ───────────────────────────────────────────────────
-// The old 2 MB constant caused up to 11 seconds of volume-change latency at
-// 44.1 kHz/16-bit because the ring already contained stale-gain audio.
-// 200 ms is large enough to absorb any Android scheduler preemption burst
-// while still making volume/seek changes audible within ~200 ms.
-// Overridable at runtime via setBufferMs() before setup_transfers().
-#define DEFAULT_RING_BUFFER_MS  200
+// ── WHY 500 ms ───────────────────────────────────────────────────────────────
+// 200 ms caused random glitches at screen-off: Android cpufreq governor drops
+// CPU frequency in powersave mode even with PARTIAL_WAKE_LOCK, occasionally
+// delaying the event_thread beyond the underrun threshold.
+// 500 ms gives 2.5× more headroom for scheduler jitter without perceptible
+// seek/volume latency (500 ms is within acceptable range for a music player).
+// Overridable at runtime via setBufferMs() (Settings screen, min 50 ms).
+#define DEFAULT_RING_BUFFER_MS  500
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Enums / structs

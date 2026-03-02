@@ -433,17 +433,17 @@ outputConfig.usbParams.pid = 0x5678;
 LOGD("Using default USB VID/PID");
 }
 
-// Используем FD от Java UsbDeviceConnection (выдан через nativeSetPendingUsbFd)
+// Используем FD от Java UsbDeviceConnection (выдан через nativeSetPendingUsbFd).
+// fd нужен только при первом открытии libusb. При повторном запуске после
+// stopTransfers() openLibUsb() переиспользует живой context/driver без fd.
 if (g_pendingUsbFd > 0) {
 outputConfig.usbParams.fd = g_pendingUsbFd;
 outputConfig.usbParams.useAndroidFd = true;
 LOGD("Using Android USB fd=%d", g_pendingUsbFd);
 g_pendingUsbFd = -1; // сбрасываем после использования
 } else {
-LOGE("No USB file descriptor available — call nativeSetPendingUsbFd() before nativeInit()");
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jDevice, device);
-return JNI_FALSE;
+// fd не передан — допустимо если openLibUsb() переиспользует существующий context
+LOGD("No pending USB fd — openLibUsb will attempt to reuse existing context");
 }
 } else {
 // ALSA режим (запасной вариант)
@@ -457,8 +457,15 @@ outputConfig.bitsPerSample = (bitDepth > 0) ? bitDepth : info.bitDepth;
 // Передаём размер буфера из настроек (0 = использовать DEFAULT_RING_BUFFER_MS)
 outputConfig.bufferMs = g_buffer_ms.load(std::memory_order_relaxed);
 
-// Создаем вывод
+// Переиспользуем g_output если он уже существует (после stopTransfers).
+// Это сохраняет libusb context и device handle живыми.
+// Если g_output null (первый запуск или после nativeCleanup) — создаём новый.
+if (!g_output) {
 g_output = std::make_unique<AudioOutput>();
+LOGD("nativeInit: created new AudioOutput");
+} else {
+LOGD("nativeInit: reusing existing AudioOutput (libusb context alive)");
+}
 
 if (!g_output->open(outputConfig)) {
 LOGE("Failed to open audio output");
@@ -574,29 +581,29 @@ return 0;  // возвращаем 0 — не конец файла, прост�
 // Decode one FFmpeg frame
 std::vector<uint8_t> decodedBuffer;
 if (!g_decoder->decodePacket(decodedBuffer)) {
-LOGD("End of file or decoding error");
-return -2;
+    LOGD("End of file or decoding error");
+    return -2;
 }
 
 // Apply filters if present
 std::vector<uint8_t> filteredBuffer;
 if (g_filter) {
-if (!g_filter->process(decodedBuffer.data(), decodedBuffer.size(), filteredBuffer)) {
-filteredBuffer = std::move(decodedBuffer);
-}
+    if (!g_filter->process(decodedBuffer.data(), decodedBuffer.size(), filteredBuffer)) {
+        filteredBuffer = std::move(decodedBuffer);
+    }
 } else {
-filteredBuffer = std::move(decodedBuffer);
+    filteredBuffer = std::move(decodedBuffer);
 }
 
 // write() is now blocking — it returns only after all bytes fit in the ring
 // buffer, or -1 if the driver was stopped.  No pending-data logic needed.
 ssize_t written = g_output->write(filteredBuffer.data(), filteredBuffer.size());
 if (written < 0) {
-// Driver was stopped (e.g. stopPlayback() called from Kotlin)
-return -4;
+    // Driver was stopped (e.g. stopPlayback() called from Kotlin)
+    return -4;
 }
 
-return 0;
+    return 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -604,22 +611,22 @@ extern "C" JNIEXPORT jboolean JNICALL
         JNIEnv* env, jobject thiz, jlong positionMs) {
 
 if (!g_decoder) {
-LOGE("Decoder not initialized");
-return JNI_FALSE;
+    LOGE("Decoder not initialized");
+    return JNI_FALSE;
 }
 
 LOGD("Seek requested: %ld ms", positionMs);
 
 if (g_output && g_output->isOpen()) {
-// Воспроизведение активно — устанавливаем атомарный флаг.
-// decode-поток выполнит seekTo + flush ring buffer между пакетами
-// (в nativeDecodeAndPlay), что гарантирует thread-safety без локов.
-g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
-g_seek_requested.store(true, std::memory_order_release);
+    // Воспроизведение активно — устанавливаем атомарный флаг.
+    // decode-поток выполнит seekTo + flush ring buffer между пакетами
+    // (в nativeDecodeAndPlay), что гарантирует thread-safety без локов.
+    g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
+    g_seek_requested.store(true, std::memory_order_release);
 } else {
-// Воспроизведение не активно — seekTo безопасно вызвать напрямую
-bool ok = g_decoder->seekTo(positionMs);
-return ok ? JNI_TRUE : JNI_FALSE;
+    // Воспроизведение не активно — seekTo безопасно вызвать напрямую
+    bool ok = g_decoder->seekTo(positionMs);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 return JNI_TRUE;
@@ -629,38 +636,41 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
         JNIEnv* env, jobject thiz) {
 
-LOGD("nativeStop: signalling driver to stop");
+LOGD("nativeStop: stopping ISO transfers (libusb context and fd kept alive)");
 g_stop_requested.store(true, std::memory_order_relaxed);
 
-// Останавливаем USB драйвер — push_audio_blocking() проверяет is_running()
-// и вернёт -1, что позволит корутине выйти из нативного вызова.
-if (g_output && g_output->isOpen()) {
-g_output->close();  // close() → closeLibUsb() → usbDriver_->stop() + join
-LOGD("nativeStop: output closed");
-}
+// stopTransfers() = только join transfer thread.
+// НЕ вызываем close() / libusb_exit() — Android выдал fd один раз,
+// повторно его получить без root нельзя.
+if (g_output) {
+    g_output->stopTransfers();
+    LOGD("nativeStop: transfers stopped");
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
         JNIEnv* env, jobject thiz) {
 
-LOGD("nativeCleanup: releasing resources");
+LOGD("nativeCleanup: releasing all resources (including libusb context)");
 
 g_stop_requested.store(false, std::memory_order_relaxed);
 
-// g_output уже закрыт nativeStop(), но на случай прямого вызова cleanup:
+// close() вызывает полный closeLibUsb() + libusb_exit().
+// Вызывается только при смене устройства или выходе из приложения —
+// не при обычной паузе (там stopTransfers()).
 if (g_output) {
-if (g_output->isOpen()) g_output->close();
-g_output.reset();
+    if (g_output->isOpen()) g_output->close();
+        g_output.reset();  // при следующем nativeInit() создастся заново с новым fd
 }
 
 if (g_decoder) {
-g_decoder->close();
-g_decoder.reset();
+    g_decoder->close();
+    g_decoder.reset();
 }
 
 if (g_filter) {
-g_filter.reset();
+    g_filter.reset();
 }
 
 g_currentFilePath.clear();
@@ -678,20 +688,20 @@ LOGD("nativeSetVolume: device=%s, volume=%d%%", device, volumePercent);
 bool result = false;
 
 if (g_output && g_output->isOpen()) {
-// Используем общий метод setVolume
-result = g_output->setVolume(std::string(device), volumePercent);
+    // Используем общий метод setVolume
+    result = g_output->setVolume(std::string(device), volumePercent);
 }
 
 // Также проверяем USB устройства
 std::string deviceStr(device);
 if (deviceStr.find("usb_") == 0) {
-// Для USB устройств, которые уже открыты
-for (const auto& [handle, output] : usbOutputs) {
-if (output && output->isOpen()) {
-result = output->setVolume(std::string(device), volumePercent);
-break;
-}
-}
+    // Для USB устройств, которые уже открыты
+    for (const auto& [handle, output] : usbOutputs) {
+        if (output && output->isOpen()) {
+            result = output->setVolume(std::string(device), volumePercent);
+            break;
+        }
+    }
 }
 
 env->ReleaseStringUTFChars(jDevice, device);

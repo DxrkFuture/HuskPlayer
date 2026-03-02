@@ -1,6 +1,6 @@
 package com.dxrkfuture.usbhuskplayer
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -19,126 +19,155 @@ import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * PlaybackSeekBar — полоса прогресса с перемоткой.
- *
- * Использует GlobalUtils.getCurrentPositionMs() для текущей позиции
- * и PlayerController.seekTo() для перемотки.
- *
- * Вставка в MiniPlayer (компактный вид, без меток времени):
- *   PlaybackSeekBar(showTimeLabels = false, modifier = Modifier.fillMaxWidth())
- *
- * Вставка в ExpandedPlayer (полный вид с метками):
- *   PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
- */
 @Composable
 fun PlaybackSeekBar(
     modifier: Modifier = Modifier,
     showTimeLabels: Boolean = true,
 ) {
     val isPlaying by PlayerController.isPlaying.collectAsState()
+    val currentTrack by PlayerController.currentTrack.collectAsState()
 
     var durationMs by remember { mutableLongStateOf(0L) }
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val isDragging by interactionSource.collectIsDraggedAsState()
-
     var playbackPositionMs by remember { mutableLongStateOf(0L) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(Unit) {
-        // Сразу устанавливаем позицию (даже на паузе)
-        playbackPositionMs = GlobalUtils.getCurrentPositionMs()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isDragging by interactionSource.collectIsDraggedAsState()
+    val scope = rememberCoroutineScope()
 
-        // Пытаемся получить длительность из кэша
+    val animatable = remember { Animatable(0f) }
+
+    // Целевая фракция после seek (блокировка до подтверждения)
+    var seekTargetFraction by remember { mutableFloatStateOf(-1f) }
+
+    // ── Загрузка длительности при смене трека ─────────────────────────────
+    LaunchedEffect(currentTrack?.path) {
+        playbackPositionMs = 0L
+        seekTargetFraction = -1f
+        animatable.snapTo(0f)
+
         var d = GlobalUtils.getCurrentTrackDurationMs()
         if (d == 0L) {
-            val path = GlobalUtils.getPlaybackState()?.currentFilePath
+            val path = currentTrack?.path
             if (path != null) {
-                // Загружаем из базы данных в фоновом потоке
-                val appContext = context?.applicationContext  // явно берём application context
+                val appContext = context?.applicationContext
                 d = withContext(Dispatchers.IO) {
                     val db = appContext?.let { AppDatabase.getDatabase(it) }
                     db?.audioMetadataDao()?.getMetadata(path)?.duration ?: 0L
                 }
             }
         }
-        if (d > 0) durationMs = d
+        durationMs = if (d > 0) d else 0L
+    }
 
+    // ── Цикл обновления позиции (каждые 500 мс) ───────────────────────────
+    // Отдельная корутина, которая только обновляет playbackPositionMs и
+    // вычисляет текущую целевую фракцию.
+    val targetFractionState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(currentTrack?.path) {
         while (true) {
             val newDuration = GlobalUtils.getCurrentTrackDurationMs()
-            if (newDuration > 0) durationMs = newDuration
+            if (newDuration > 0 && newDuration != durationMs) {
+                durationMs = newDuration
+            }
 
-            if (!isDragging && isPlaying) {
-                playbackPositionMs = GlobalUtils.getCurrentPositionMs()
+            if (!isDragging) {
+                val newPos = GlobalUtils.getCurrentPositionMs()
+                playbackPositionMs = newPos
+
+                if (durationMs > 0) {
+                    val target = (newPos.toFloat() / durationMs).coerceIn(0f, 1f)
+                    targetFractionState.floatValue = target
+                }
+            }
+
+            delay(500L)
+        }
+    }
+
+    // ── Анимация (реагирует на изменение targetFraction и isPlaying) ──────
+    LaunchedEffect(targetFractionState.floatValue, isPlaying) {
+        if (!isDragging && seekTargetFraction < 0f) {
+            if (isPlaying) {
+                // Плавная анимация к цели
+                animatable.animateTo(
+                    targetFractionState.floatValue,
+                    animationSpec = tween(600)
+                )
+            } else {
+                // При паузе: немедленно в текущую позицию (без анимации)
+                val currentPos = GlobalUtils.getCurrentPositionMs()
+                playbackPositionMs = currentPos
+                val currentFraction = if (durationMs > 0) (currentPos.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                animatable.snapTo(currentFraction)
+            }
+        }
+    }
+
+    // ── Логика seek (остаётся без изменений) ──────────────────────────────
+    LaunchedEffect(currentTrack?.path) {
+        // Дополнительный наблюдатель за подтверждением seek
+        while (true) {
+            if (seekTargetFraction >= 0f) {
+                val newPos = GlobalUtils.getCurrentPositionMs()
+                if (durationMs > 0) {
+                    val targetPosMs = (seekTargetFraction * durationMs).toLong()
+                    if (newPos >= targetPosMs - 100 || newPos == 0L) {
+                        seekTargetFraction = -1f
+                    }
+                }
             }
             delay(500L)
         }
     }
 
-    val currentTrack by PlayerController.currentTrack.collectAsState()
-    LaunchedEffect(currentTrack?.path) {
-        // При смене трека также обновляем позицию и длительность
-        playbackPositionMs = GlobalUtils.getCurrentPositionMs()
-        val d = GlobalUtils.getCurrentTrackDurationMs()
-        if (d > 0) durationMs = d
+    // Отображаемая фракция (приоритет: драг, seekTarget, анимация)
+    val displayFraction = when {
+        isDragging            -> dragFraction
+        seekTargetFraction >= 0f -> seekTargetFraction
+        else                  -> animatable.value
     }
-
-    // Fraction для слайдера: если тащим — dragFraction, иначе считаем из позиции
-    val fraction = if (isDragging) {
-        dragFraction
-    } else {
-        if (durationMs > 0) (playbackPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    }
-
-    // Плавная анимация только когда НЕ тащим (чтобы drag был мгновенным)
-    val animatedFraction by animateFloatAsState(
-        targetValue   = fraction,
-        animationSpec = if (isDragging) tween(0) else tween(400),
-        label         = "seekbar"
-    )
 
     Column(modifier = modifier) {
         Slider(
-            value             = animatedFraction,
-            onValueChange     = { f ->
+            value = displayFraction,
+            onValueChange = { f ->
                 dragFraction = f
-                // Немедленный визуальный фидбек позиции
                 playbackPositionMs = (f * durationMs).toLong()
             },
             onValueChangeFinished = {
-                // Фиксируем seek только когда отпустили — не спамим нативный слой
                 val seekMs = (dragFraction * durationMs).toLong()
+                seekTargetFraction = dragFraction
+                scope.launch { animatable.snapTo(dragFraction) }
                 PlayerController.seekTo(seekMs)
             },
             interactionSource = interactionSource,
             colors = SliderDefaults.colors(
-                thumbColor         = MaterialTheme.colorScheme.primary,
-                activeTrackColor   = MaterialTheme.colorScheme.primary,
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
                 inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
             ),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // Метки времени: показываем всегда когда длительность известна,
-        // независимо от состояния воспроизведения.
         if (showTimeLabels && durationMs > 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment     = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text  = formatMs(playbackPositionMs),
+                    text = formatMs(playbackPositionMs),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text  = formatMs(durationMs),
+                    text = formatMs(durationMs),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -147,7 +176,6 @@ fun PlaybackSeekBar(
     }
 }
 
-/** Форматирует миллисекунды в "M:SS" или "H:MM:SS" */
 private fun formatMs(ms: Long): String {
     val totalSec = ms / 1000L
     val h = totalSec / 3600

@@ -12,31 +12,31 @@ extern "C" {
 }
 
 // Добавляем TagLib поддержку
-#include <taglib/tag.h>
-#include <taglib/fileref.h>
-#include <taglib/mpegfile.h>
-#include <taglib/id3v2tag.h>
-#include <taglib/id3v2frame.h>
-#include <taglib/attachedpictureframe.h>
-#include <taglib/flacfile.h>
-#include <taglib/flacpicture.h>
-#include <taglib/mp4file.h>
-#include <taglib/mp4tag.h>
-#include <taglib/mp4coverart.h>
-#include <taglib/oggfile.h>
-#include <taglib/xiphcomment.h>
-#include <taglib/opusfile.h>
-#include <taglib/wavfile.h>
-#include <taglib/aifffile.h>
-#include <taglib/tfilestream.h>
+#include <tag.h>
+#include <fileref.h>
+#include <mpegfile.h>
+#include <id3v2tag.h>
+#include <id3v2frame.h>
+#include <attachedpictureframe.h>
+#include <flacfile.h>
+#include <flacpicture.h>
+#include <mp4file.h>
+#include <mp4tag.h>
+#include <mp4coverart.h>
+#include <oggfile.h>
+#include <xiphcomment.h>
+#include <opusfile.h>
+#include <wavfile.h>
+#include <aifffile.h>
+#include <tfilestream.h>
 #include "apefile.h"
 #include "asffile.h"
-#include <taglib/wavpackfile.h>
-#include <taglib/apefile.h>
-#include <taglib/asffile.h>
-#include <taglib/vorbisfile.h>
-#include <taglib/opusfile.h>
-#include <taglib/apetag.h>
+#include <wavpackfile.h>
+#include <apefile.h>
+#include <asffile.h>
+#include <vorbisfile.h>
+#include <opusfile.h>
+#include <apetag.h>
 
 struct AudioMetadataNative {
     // Основная информация

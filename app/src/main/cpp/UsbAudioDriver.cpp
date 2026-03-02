@@ -5,6 +5,7 @@
 #include <sched.h>
 #include <time.h>
 #include <dlfcn.h>
+#include <sys/resource.h>
 
 #define LOG_TAG "UsbAudioDriver"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -820,13 +821,39 @@ void UsbAudioEnhancedDriver::start() {
 
     LOGI("start: submitting ISO pipeline...");
 
+    // ── Event thread стартует ПЕРВЫМ ──────────────────────────────────────────
+    // Критично: если запустить event_thread ПОСЛЕ submit transfers (как было),
+    // все 64 ISO колбэка успевают накопиться в очереди libusb пока event_loop
+    // не стартовал. Когда он наконец запускается — обрабатывает их разом:
+    // 64 × fill_transfer_buffer() вычитывают кольцевой буфер ещё до того как
+    // decode loop успел его заполнить → начальный underrun → клик/тишина.
+    // Запуск event_thread ДО submit гарантирует что каждый колбэк обрабатывается
+    // по мере поступления, а не пачкой.
+    libusb_context* ctx_local = ctx_;
+    event_thread_ = std::thread([this, ctx_local]() {
+        struct sched_param sp{};
+        sp.sched_priority = 70;
+        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0) {
+            LOGI("event_thread: SCHED_FIFO prio=70");
+        } else {
+            LOGW("event_thread: SCHED_FIFO unavailable (EPERM), falling back to nice=-19");
+            if (setpriority(PRIO_PROCESS, 0, -19) == 0)
+                LOGI("event_thread: nice=-19 (ANDROID_PRIORITY_URGENT_AUDIO)");
+            else
+                LOGW("event_thread: setpriority failed, using default (glitches possible)");
+        }
+
+        struct timeval tv = {0, 500};  // 500 µs
+        while (!stop_requested_.load(std::memory_order_relaxed)) {
+            libusb_handle_events_timeout(ctx_local, &tv);
+        }
+    });
+
     if (feedback_transfer_) {
         int r = libusb_submit_transfer(feedback_transfer_);
         if (r < 0) LOGW("  feedback submit: %s", libusb_error_name(r));
         else        LOGI("  feedback transfer submitted");
     }
-
-    sleep_ms(100);
 
     int submitted = 0;
     for (size_t i = 0; i < transfers_.size(); i++) {
@@ -839,23 +866,6 @@ void UsbAudioEnhancedDriver::start() {
         submitted++;
     }
     LOGI("  %d audio transfers submitted", submitted);
-
-    // Event thread — drives libusb callbacks
-    libusb_context* ctx_local = ctx_;
-    event_thread_ = std::thread([this, ctx_local]() {
-        // Attempt SCHED_FIFO; gracefully ignore failure (Android without root)
-        struct sched_param sp{};
-        sp.sched_priority = 70;
-        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0)
-            LOGI("event_thread: SCHED_FIFO/70");
-        else
-            LOGW("event_thread: default priority (RT unavailable)");
-
-        struct timeval tv = {0, 1000};  // 1ms
-        while (!stop_requested_.load(std::memory_order_relaxed)) {
-            libusb_handle_events_timeout(ctx_local, &tv);
-        }
-    });
 }
 
 // ─── stop ────────────────────────────────────────────────────────────────────
