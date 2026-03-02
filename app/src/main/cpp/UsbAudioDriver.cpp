@@ -819,6 +819,15 @@ void UsbAudioEnhancedDriver::start() {
     underrun_count_ = 0;
     sample_accumulator_ = 0.0;
 
+    // 10ms fade-in: eliminates click when decoder starts mid-waveform after seek/resume.
+    // fill_transfer_buffer() scales the first N samples linearly from 0 → 1.
+    {
+        int fade_samples = current_format_.sample_rate / 100; // 10ms
+        if (fade_samples < 441) fade_samples = 441;          // min 10ms at 44.1k
+        fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
+        fade_in_total_.store(fade_samples, std::memory_order_relaxed);
+    }
+
     LOGI("start: submitting ISO pipeline...");
 
     // ── Event thread стартует ПЕРВЫМ ──────────────────────────────────────────
@@ -841,6 +850,21 @@ void UsbAudioEnhancedDriver::start() {
                 LOGI("event_thread: nice=-19 (ANDROID_PRIORITY_URGENT_AUDIO)");
             else
                 LOGW("event_thread: setpriority failed, using default (glitches possible)");
+        }
+
+        // Pin to big cores (ARM big.LITTLE: cores 4-7 are typically big).
+        // Keeps event_thread off efficiency cores when CPU governor throttles
+        // in powersave mode (screen-off, background) — primary underrun prevention.
+        {
+            cpu_set_t cpuset;
+            CPU_ZERO(&cpuset);
+            for (int c = 4; c < 8; c++) CPU_SET(c, &cpuset);
+            // Android doesn't expose pthread_setaffinity_np — use sched_setaffinity(0, ...)
+            // which applies to the calling thread (tid=0 = current thread).
+            if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == 0)
+                LOGI("event_thread: pinned to big cores (4-7)");
+            else
+                LOGW("event_thread: CPU affinity unavailable — may underrun on screen-off");
         }
 
         struct timeval tv = {0, 500};  // 500 µs
@@ -977,6 +1001,44 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
         underrun_count_.fetch_add(1, std::memory_order_relaxed);
         // silence already written by ring_buf_.read() for the missing tail
     }
+
+    // ── Fade-in: scale first N stereo frames linearly 0 → 1 ─────────────────
+    // Eliminates click when decoder starts from a non-zero sample after
+    // seek/resume. Operates only during the first 10ms of a new playback.
+    int fade_left  = fade_in_remaining_.load(std::memory_order_relaxed);
+    int fade_total = fade_in_total_.load(std::memory_order_relaxed);
+    if (fade_left <= 0 || fade_total <= 0 || got == 0) return;
+
+    const int bps = current_format_.bytes_per_sample;
+    int samples_this_buf = (int)(got / (size_t)bps);
+    int apply = (fade_left < samples_this_buf) ? fade_left : samples_this_buf;
+
+    // Position of sample i in the global fade window:
+    //   pos = (fade_total - fade_left) + i   →   scale = pos / fade_total
+    int pos_base = fade_total - fade_left;  // first sample of this buffer in window
+
+    if (bps == 2) {
+        // S16_LE
+        int16_t* p = reinterpret_cast<int16_t*>(buf);
+        for (int i = 0; i < apply; i++) {
+            float scale = (float)(pos_base + i) / (float)fade_total;
+            if (scale < 0.0f) scale = 0.0f;
+            if (scale > 1.0f) scale = 1.0f;
+            p[i] = (int16_t)((float)p[i] * scale);
+        }
+    } else if (bps == 4) {
+        // S32_LE
+        int32_t* p = reinterpret_cast<int32_t*>(buf);
+        for (int i = 0; i < apply; i++) {
+            float scale = (float)(pos_base + i) / (float)fade_total;
+            if (scale < 0.0f) scale = 0.0f;
+            if (scale > 1.0f) scale = 1.0f;
+            p[i] = (int32_t)((float)p[i] * scale);
+        }
+    }
+    // S24_3LE: skip fade (3-byte sign extension is complex; pop rare at 24-bit resume)
+
+    fade_in_remaining_.fetch_sub(apply, std::memory_order_relaxed);
 }
 
 // ─── transfer_callback ───────────────────────────────────────────────────────

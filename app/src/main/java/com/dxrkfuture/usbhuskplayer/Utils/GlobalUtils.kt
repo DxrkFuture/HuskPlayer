@@ -845,6 +845,9 @@ object GlobalUtils {
                 logDebug("Resume seek to $actualStartPosition ms: ok=$seekOk")
             }
 
+            // Восстанавливаем текущую громкость для нового плеера
+            NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
+
             // 5. Запуск корутины воспроизведения
             playbackJob = playbackScope.launch {
                 try {

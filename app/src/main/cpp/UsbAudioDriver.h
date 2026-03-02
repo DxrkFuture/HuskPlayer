@@ -320,6 +320,12 @@ private:
 
     std::atomic<uint32_t> underrun_count_{0};
 
+    // Fade-in counter: set to N samples on start(), decremented in fill_transfer_buffer().
+    // Eliminates click when decoder starts mid-waveform after resume/seek.
+    // Stored as raw sample count (not frames) — divided by bps in fill_transfer_buffer.
+    std::atomic<int> fade_in_remaining_{0};
+    std::atomic<int> fade_in_total_{0};  // initial value of fade_in_remaining_, used for scale formula
+
     bool set_sample_rate_uac1(int sample_rate);
     bool set_sample_rate_uac2(int sample_rate, uint8_t clock_id);
 

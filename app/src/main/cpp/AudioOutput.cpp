@@ -203,44 +203,65 @@ bool AudioOutput::openLibUsb() {
     // ── Выбор формата ─────────────────────────────────────────────────────────
     {
         bool want_dsd = false;
-        const UsbAudioFormat* fmt = usbDriver_->find_best_format(
-                config_.sampleRate,
-                config_.bitsPerSample,
-                want_dsd);
+        const UsbAudioFormat* fmt = nullptr;
+        bool skip_format_switch = false;
 
-        if (!fmt) {
-            LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
-                 config_.sampleRate, config_.bitsPerSample);
-            for (const auto& f : usbDriver_->get_available_formats()) {
-                if (!f.is_dsd) {
-                    fmt = &f;
-                    LOGI("  falling back to: %s", f.name.c_str());
-                    break;
+        // При переиспользовании context: если alt setting тот же — НЕ делаем
+        // alt 0 → alt N переключение. Оно вызывает аппаратный поп ЦАПа и
+        // добавляет 350 мс задержки (sleep_ms в set_audio_format).
+        // Просто перезапускаем ISO трансферы с уже активным endpoint.
+        if (reusingContext) {
+            fmt = usbDriver_->find_best_format(
+                    config_.sampleRate, config_.bitsPerSample, want_dsd);
+            if (fmt) {
+                const UsbAudioFormat& cur = usbDriver_->get_current_format();
+                if (fmt->alt_setting == cur.alt_setting) {
+                    skip_format_switch = true;
+                    LOGI("openLibUsb: same alt=%d — skipping alt switch, no pop",
+                         fmt->alt_setting);
                 }
             }
         }
 
-        if (!fmt) {
-            LOGE("No usable audio format found on device");
-            // При reuse НЕ уничтожаем контекст — он ещё пригодится
-            if (!reusingContext) {
-                usbDriver_.reset();
-                libusb_exit(usbContext_);
-                usbContext_ = nullptr;
+        if (!skip_format_switch) {
+            if (!fmt) {
+                fmt = usbDriver_->find_best_format(
+                        config_.sampleRate, config_.bitsPerSample, want_dsd);
             }
-            return false;
-        }
 
-        LOGI("Selected format: %s", fmt->name.c_str());
-
-        if (!usbDriver_->set_audio_format(*fmt)) {
-            LOGE("set_audio_format failed");
-            if (!reusingContext) {
-                usbDriver_.reset();
-                libusb_exit(usbContext_);
-                usbContext_ = nullptr;
+            if (!fmt) {
+                LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
+                     config_.sampleRate, config_.bitsPerSample);
+                for (const auto& f : usbDriver_->get_available_formats()) {
+                    if (!f.is_dsd) {
+                        fmt = &f;
+                        LOGI("  falling back to: %s", f.name.c_str());
+                        break;
+                    }
+                }
             }
-            return false;
+
+            if (!fmt) {
+                LOGE("No usable audio format found on device");
+                if (!reusingContext) {
+                    usbDriver_.reset();
+                    libusb_exit(usbContext_);
+                    usbContext_ = nullptr;
+                }
+                return false;
+            }
+
+            LOGI("Selected format: %s", fmt->name.c_str());
+
+            if (!usbDriver_->set_audio_format(*fmt)) {
+                LOGE("set_audio_format failed");
+                if (!reusingContext) {
+                    usbDriver_.reset();
+                    libusb_exit(usbContext_);
+                    usbContext_ = nullptr;
+                }
+                return false;
+            }
         }
     }
 
