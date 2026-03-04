@@ -286,6 +286,11 @@ bool AudioOutput::openLibUsb() {
         LOGW("setup_feedback failed — continuing without adaptive rate");
     }
 
+    // Заполняем буфер 100 мс тишины, чтобы первые колбэки не остались без данных
+    size_t silence_bytes = (config_.sampleRate * 2 * (config_.bitsPerSample / 8) * 100) / 1000;
+    std::vector<uint8_t> silence(silence_bytes, 0);
+    usbDriver_->push_audio(silence.data(), silence_bytes);
+
     usbDriver_->start();
 
     if (reusingContext) {

@@ -42,8 +42,8 @@
 #define UAC2_CS_RANGE           0x02
 
 // Transfer pipeline depth.
-// 64 transfers × 125 µs = 8 ms — enough depth for Android's preemption latency.
-#define NUM_USB_TRANSFERS  64
+// 256 transfers × 125 µs = 32 ms — enough depth for Android's preemption latency.
+#define NUM_USB_TRANSFERS  256
 #define MAX_ISO_PACKET_SZ  2048
 
 // Default ring buffer duration (milliseconds).
@@ -54,7 +54,7 @@
 // 500 ms gives 2.5× more headroom for scheduler jitter without perceptible
 // seek/volume latency (500 ms is within acceptable range for a music player).
 // Overridable at runtime via setBufferMs() (Settings screen, min 50 ms).
-#define DEFAULT_RING_BUFFER_MS  500
+#define DEFAULT_RING_BUFFER_MS  1000
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Enums / structs
