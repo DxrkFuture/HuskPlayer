@@ -13,8 +13,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -45,6 +45,8 @@ android {
 
     buildTypes {
         debug {
+            // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
+            buildConfigField("boolean", "IS_BETA", "true")
 
         }
         release {
@@ -59,6 +61,27 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("debug")
+
+            // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
+            buildConfigField("boolean", "IS_BETA", "true")
+        }
+
+        create("beta") {
+            // Копируем все настройки из release (minify, shrinkResources и т.д.)
+            initWith(getByName("release"))
+
+            // Добавляем суффикс к ID приложения, чтобы вышло com.dxrkfuture.usbhuskplayer.beta
+            // Это позволит держать на телефоне и релиз, и бету одновременно
+            applicationIdSuffix = ".beta"
+
+            // Можно добавить суффикс к версии, чтобы в приложении было видно "1.3-beta"
+            versionNameSuffix = "-beta"
+
+            // Если хочешь, чтобы бета была подписана тем же ключом, что и дебаг (для тестов)
+            signingConfig = signingConfigs.getByName("debug")
+
+            // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
+            buildConfigField("boolean", "IS_BETA", "true")
         }
     }
 
@@ -89,6 +112,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
 

@@ -124,6 +124,27 @@ class MainActivity : ComponentActivity() {
                     dev?.let { handleUsbDeviceAttached(it) }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> logDebug("USB detached")
+
+                "com.dxrkfuture.usbhuskplayer.USB_PERMISSION" -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    @Suppress("DEPRECATION")
+                    val device: UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    logDebug("USB permission: granted=$granted, device=${device?.deviceName}")
+
+                    if (granted && device != null) {
+                        val currentTrack = PlayerController.currentTrack.value
+                        val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
+
+                        if (currentTrack != null) {
+                            lifecycleScope.launch {
+                                logDebug("Retrying playback after USB permission granted")
+                                PlayerController.play(currentTrack, deviceId, applicationContext)
+                            }
+                        }
+                    } else {
+                        logDebug("USB permission denied")
+                    }
+                }
             }
         }
     }
@@ -158,8 +179,8 @@ class MainActivity : ComponentActivity() {
                 val current = db.appSettingsDao().getSettings()
 
                 if (current?.deviceId == deviceId) {
-                    logDebug("USB device already saved, skipping: $deviceId")
-                    return@launch
+                    logDebug("USB device already saved $deviceId")
+
                 }
 
                 val updated = current?.copy(deviceId = deviceId)

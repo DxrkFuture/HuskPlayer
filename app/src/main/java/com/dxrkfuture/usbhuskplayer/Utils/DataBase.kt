@@ -109,23 +109,27 @@ data class ResampleSettingsEntity(
 // Добавляем конвертеры для Map<String, Int>
 class Converters {
     @TypeConverter
-    fun fromStringMap(map: Map<String, String>): String {
-        return Gson().toJson(map)
-    }
+    fun fromStringMap(map: Map<String, String>): String =
+        Gson().toJson(map)
 
     @TypeConverter
     fun toStringMap(json: String): Map<String, String> {
-        return Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+        val type = TypeToken.getParameterized(
+            Map::class.java, String::class.java, String::class.java
+        ).type
+        return Gson().fromJson(json, type)
     }
 
     @TypeConverter
-    fun fromIntMap(map: Map<String, Int>): String {
-        return Gson().toJson(map)
-    }
+    fun fromIntMap(map: Map<String, Int>): String =
+        Gson().toJson(map)
 
     @TypeConverter
     fun toIntMap(json: String): Map<String, Int> {
-        return Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
+        val type = TypeToken.getParameterized(
+            Map::class.java, String::class.java, Integer::class.java
+        ).type
+        return Gson().fromJson(json, type)
     }
 }
 

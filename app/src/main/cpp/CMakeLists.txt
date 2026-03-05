@@ -67,6 +67,8 @@ target_include_directories(native-audio PRIVATE
 
 target_link_options(native-audio PRIVATE "-Wl,-z,max-page-size=16384")
 
+find_library(log-lib log)
+
 target_link_libraries(native-audio
         ${AVCODEC_LIB}
         ${AVFORMAT_LIB}
@@ -75,9 +77,9 @@ target_link_libraries(native-audio
         ${AVFILTER_LIB}
         ${LIBUSB_LIB}
         ${TAGLIB_LIB}
-        log
         android
-        dl)
+        dl
+        ${log-lib})
 
 # Указываем флаги компиляции
 target_compile_options(native-audio PRIVATE

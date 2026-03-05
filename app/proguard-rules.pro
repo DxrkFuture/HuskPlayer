@@ -114,3 +114,9 @@
 
 # Не удаляем информацию для логов (поможет при отладке релизной версии)
 -keepattributes SourceFile, LineNumberTable
+
+# Не даем удалять и переименовывать DebugModule и его методы, нужные для JNI
+-keep class com.dxrkfuture.usbhuskplayer.Utils.DebugModule {
+    @androidx.annotation.Keep <methods>;
+    void receiveNativeLog(int, java.lang.String);
+}

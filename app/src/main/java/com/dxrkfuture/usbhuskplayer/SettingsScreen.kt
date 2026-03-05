@@ -29,6 +29,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import java.io.File
+import com.dxrkfuture.usbhuskplayer.BuildConfig
 
 
 private enum class SettingsPage { MAIN, PLAYER_AUDIO, CONTENT, ABOUT, DEBUG }
@@ -538,6 +539,12 @@ private fun ContentSettings(onBack: () -> Unit) {
 @Composable
 private fun AboutPage(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Получаем состояние дебага из твоего модуля
+    val debugModule = remember { DebugModule.getInstance() }
+    val isDebugEnabled by debugModule.getDebugStateFlow().collectAsState()
+
     val appVersion = remember {
         try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0" }
         catch (e: Exception) { "1.0" }
@@ -556,20 +563,15 @@ private fun AboutPage(onBack: () -> Unit) {
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .verticalScroll(rememberScrollState()), // Добавил скролл на всякий случай
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Logo placeholder
-            Box(
-                Modifier
-                    .size(96.dp)
-                    .padding(4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                val icon: Painter = painterResource(id = R.drawable.husklogo)
+            // Логотип
+            Box(Modifier.size(96.dp).padding(4.dp), contentAlignment = Alignment.Center) {
                 Icon(
-                    painter = icon,
+                    painter = painterResource(id = R.drawable.husklogo),
                     contentDescription = null,
                     modifier = Modifier.size(96.dp),
                     tint = MaterialTheme.colorScheme.primary
@@ -578,25 +580,66 @@ private fun AboutPage(onBack: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
             Text("Husk Player", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("Версия $appVersion", fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+            Text("Версия $appVersion", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
 
             Spacer(Modifier.height(32.dp))
             Text("dxrkfuture", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text("Разработчик", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
 
             Spacer(Modifier.height(24.dp))
+
+            // Кнопка Доната
             OutlinedButton(onClick = {
-                val intent = android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://donate.stream/dxrkfuture")
-                )
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://donate.stream/dxrkfuture"))
                 try { context.startActivity(intent) } catch (e: Exception) { }
             }) {
-                Icon(Icons.Default.Favorite, null, Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.error)
+                Icon(Icons.Default.Favorite, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                 Spacer(Modifier.width(8.dp))
                 Text("Buy Me a Coffee")
+            }
+
+            // КНОПКА "СООБЩИТЬ О БАГЕ"
+            // Показываем её либо в бета-версии, либо если включена отладка
+            if (BuildConfig.IS_BETA || isDebugEnabled) {
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = {
+                    val emailIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "vnd.android.cursor.dir/email"
+                        putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf("admin@dxrkfuture.ru"))
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Bug Report: Husk Player $appVersion")
+
+                        val body = StringBuilder()
+                        body.append("Устройство: ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n")
+                        body.append("Версия: $appVersion\n\n")
+                        body.append("Описание проблемы:\n")
+
+                        putExtra(android.content.Intent.EXTRA_TEXT, body.toString())
+
+                        // Если дебаг включен — пробуем прикрепить файл лога
+                        if (isDebugEnabled) {
+                            val logPath = debugModule.getLogFilePath()
+                            val file = logPath?.let { File(it) }
+                            if (file?.exists() == true) {
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                    }
+                    try {
+                        context.startActivity(android.content.Intent.createChooser(emailIntent, "Отправить отчет через..."))
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Не найдено почтовое приложение", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Icon(Icons.Default.BugReport, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Сообщить о баге")
+                }
             }
         }
     }

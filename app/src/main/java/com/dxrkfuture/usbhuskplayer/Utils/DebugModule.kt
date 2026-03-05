@@ -32,6 +32,23 @@ class DebugModule private constructor() {
                 }
             }
         }
+
+        @JvmStatic
+        fun receiveNativeLog(level: Int, message: String) {
+            val instance = INSTANCE ?: return
+
+            // Если дебаг выключен, даже не тратим время
+            if (!instance.isDebugEnabled()) return
+
+            val prefix = "[NATIVE] "
+            when (level) {
+                3 -> instance.debug(prefix + message) // ANDROID_LOG_DEBUG
+                4 -> instance.info(prefix + message)  // ANDROID_LOG_INFO
+                5 -> instance.warn(prefix + message)  // ANDROID_LOG_WARN
+                6 -> instance.error(prefix + message) // ANDROID_LOG_ERROR
+                else -> instance.info(prefix + message)
+            }
+        }
     }
 
     private var appContext: Context? = null
@@ -77,6 +94,8 @@ class DebugModule private constructor() {
             Log.e(logTag, "[ERROR] Failed to initialize DebugModule", e)
         }
     }
+
+
 
     private fun startBackgroundTasks() {
         // Останавливаем старые задачи если они есть

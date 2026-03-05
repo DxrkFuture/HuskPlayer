@@ -395,12 +395,17 @@ bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
     }
 
     if (!handle_) {
-        handle_ = libusb_open_device_with_vid_pid(ctx, vid, pid);
-        if (!handle_) {
-            LOGE("Cannot open USB device VID=0x%04X PID=0x%04X", vid, pid);
-            return false;
-        }
-        LOGI("Opened USB device VID=0x%04X PID=0x%04X", vid, pid);
+        // libusb_open_device_with_vid_pid() scans /dev/bus/usb directly,
+        // which SELinux blocks for untrusted_app context on Android.
+        // The only valid path on Android is libusb_wrap_sys_device() with
+        // the file descriptor from UsbManager.openDevice().
+        // If we're here it means wrap_sys_device failed or no fd was given —
+        // either way we cannot proceed without a valid Android-issued fd.
+        LOGE("Cannot open USB device VID=0x%04X PID=0x%04X: "
+             "wrap_sys_device failed and VID/PID scan is blocked by SELinux "
+             "(untrusted_app). Pass a valid fd via nativeSetPendingUsbFd().",
+             vid, pid);
+        return false;
     }
 
     device_ = libusb_get_device(handle_);
