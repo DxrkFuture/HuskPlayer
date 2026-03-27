@@ -12,7 +12,7 @@ class NativeAudioPlayer {
             System.loadLibrary("native-audio")
         }
 
-        // ── ALSA режим ────────────────────────────────────────────────────────
+
         @JvmStatic external fun nativeInit(
             filePath: String, device: String,
             sampleRate: Int, channels: Int, bitDepth: Int
@@ -20,6 +20,8 @@ class NativeAudioPlayer {
 
         @JvmStatic external fun nativeDecodeAndPlay(bufferSize: Int): Int
         @JvmStatic external fun nativeSeek(positionMs: Long): Boolean
+        @JvmStatic external fun nativeFlushRingBuffer()
+        @JvmStatic external fun nativeResetFade()
 
         // ── НОВЫЕ функции: двухэтапная остановка ─────────────────────────────
         // Шаг 1: сигнализируем нативному слою — push_audio_blocking() вернёт -1,
@@ -107,6 +109,23 @@ class NativeAudioPlayer {
     fun seekTo(positionMs: Long): Boolean {
         return isInitialized && nativeSeek(positionMs)
     }
+
+    fun flushRingBuffer() {
+        try {
+            nativeFlushRingBuffer()
+        } catch (e: Exception) {
+            logError("Failed to flush ring buffer", e)
+        }
+    }
+
+    fun resetFade() {
+        try {
+            nativeResetFade()
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
 
     // ── Двухэтапная остановка ─────────────────────────────────────────────────
     // Вызывается из stopPlaybackInternal() ДО отмены coroutine:

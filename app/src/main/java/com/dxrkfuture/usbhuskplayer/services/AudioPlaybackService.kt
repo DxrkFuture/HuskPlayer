@@ -148,6 +148,9 @@ class AudioPlaybackService : Service() {
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var volumeBeforeDuck: Int = 100
+    // Флаг: воспроизведение было активно до LOSS_TRANSIENT.
+    // При AUDIOFOCUS_GAIN — возобновляем только если пауза была вынужденной.
+    private var pausedForTransientLoss: Boolean = false
 
     // WakeLock для частичного удержания CPU.
     // Indefinite (без таймаута) — освобождаем явно в handleStop() и onDestroy().
@@ -420,15 +423,18 @@ class AudioPlaybackService : Service() {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 Log.d(TAG, "AudioFocus LOSS — stopping")
+                pausedForTransientLoss = false
                 handleStop()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Для USB DAC: не глушим, просто логируем
-                // DAC не конкурирует за аудиофокус с другими USB-устройствами
-                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — ignoring for USB DAC")
-                // volumeBeforeDuck = currentVolume
-                //NativeAudioPlayer.nativeSetFilterVolume(0)
-
+                // Мягкая пауза: ring buffer сбрасывается через nativeStop() → stopTransfers().
+                // Без этого декодер продолжает пушить данные в ring_buf пока звук отсутствует,
+                // и при возврате фокуса пользователь слышит "повтор" накопленного буфера.
+                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — soft pause")
+                if (GlobalUtils.isPlaying.value) {
+                    pausedForTransientLoss = true
+                    handlePause()
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 Log.d(TAG, "AudioFocus DUCK — 25%")
@@ -438,6 +444,17 @@ class AudioPlaybackService : Service() {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 Log.d(TAG, "AudioFocus GAIN — restoring $volumeBeforeDuck%")
                 NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
+                // Возобновляем только если пауза была вынужденной (LOSS_TRANSIENT),
+                // а не ручной от пользователя.
+                if (pausedForTransientLoss) {
+                    pausedForTransientLoss = false
+                    val deviceId = GlobalUtils.getCurrentDeviceId()
+                    if (deviceId != null) {
+                        serviceScope.launch {
+                            PlayerController.togglePlayPause(deviceId, applicationContext)
+                        }
+                    }
+                }
             }
         }
     }

@@ -90,7 +90,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
         streamInfo_.channelLayout = 0;
     }
     streamInfo_.format = codecCtx_->sample_fmt;
-    streamInfo_.durationMs = formatCtx_->duration / 1000;
+    streamInfo_.durationMs = (formatCtx_->duration * 1000LL) / AV_TIME_BASE;
     streamInfo_.bitDepth = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
 
     LOGI("File opened: %s, rate=%d, channels=%d, format=%d",
@@ -162,10 +162,16 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
 
         while (ret >= 0) {
             ret = avcodec_receive_frame(codecCtx_, frame_);
-            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
-                LOGD("Need more data or EOF: %s", av_err2str(ret));
+            if (ret == AVERROR(EAGAIN)) {
+                // Кодеку нужен ещё один пакет — выходим из внутреннего цикла,
+                // продолжаем внешний (av_read_frame → avcodec_send_packet).
+                break;
+            }
+            if (ret == AVERROR_EOF) {
+                LOGD("Codec EOF: no more frames");
                 return false;
-            } else if (ret < 0) {
+            }
+            if (ret < 0) {
                 LOGE("Error during decoding: %s", av_err2str(ret));
                 return false;
             }
@@ -224,48 +230,38 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                 outputBuffer.resize(frameSize);
 
                 // Копируем аудиоданные
+                const int bps = av_get_bytes_per_sample(codecCtx_->sample_fmt);
+                uint8_t* dst = outputBuffer.data();
+
                 if (av_sample_fmt_is_planar(codecCtx_->sample_fmt)) {
-                    // Для planar форматов
-                    LOGD("Planar format detected");
-                    for (int ch = 0; ch < channels; ch++) {
-                        uint8_t* dst = outputBuffer.data() + ch * bytes_per_sample;
-                        const uint8_t* src = frame_->data[ch];
-                        for (int i = 0; i < frame_->nb_samples; i++) {
-                            memcpy(dst, src, bytes_per_sample);
-                            dst += channels * bytes_per_sample;
-                            src += bytes_per_sample;
+                    LOGD("Planar format → deinterleaving (%d ch, %d bps)", channels, bps);
+                    for (int i = 0; i < frame_->nb_samples; ++i) {
+                        for (int ch = 0; ch < channels; ++ch) {
+                            const uint8_t* src = frame_->data[ch] + i * bps;
+                            std::memcpy(dst, src, bps);
+                            dst += bps;
                         }
                     }
                 } else {
-                    // Для packed форматов
-                    LOGD("Packed format detected");
-                    memcpy(outputBuffer.data(), frame_->data[0], frameSize);
-
-                    // Логируем первые несколько байт для отладки
-                    if (frameSize > 0) {
-                        char hex[100];
-                        int offset = 0;
-                        for (int i = 0; i < std::min(16, (int)frameSize); i++) {
-                            offset += sprintf(hex + offset, "%02x ", outputBuffer[i]);
-                        }
-                        LOGD("First 16 bytes of frame: %s", hex);
-                    }
+                    LOGD("Packed format → direct copy (%zu bytes)", frameSize);
+                    std::memcpy(dst, frame_->data[0], frameSize);
                 }
+            }
 
-                if (frameSize >= 4) {
-                    int16_t* samples = (int16_t*)frame_->data[0];
-                    LOGD("First sample: %d", samples[0]);
-                }
-            } // end direct-copy path
+            if (frameSize >= 4) {
+                int16_t* samples = (int16_t*)frame_->data[0];
+                LOGD("First sample: %d", samples[0]);
+            }
+        } // end direct-copy path
 
-            currentPts_ = frame_->pts;
-            av_frame_unref(frame_);
+        currentPts_ = frame_->pts;
+        av_frame_unref(frame_);
 
-            LOGD("Successfully decoded frame of %zu bytes", frameSize);
-            return true;
-        }
+        LOGD("Successfully decoded frame");
+        return true;
     }
 }
+
 
 bool AudioDecoder::seekTo(int64_t positionMs) {
     if (!formatCtx_ || audioStreamIndex_ < 0) {
@@ -297,11 +293,19 @@ bool AudioDecoder::initSwrContext() {
     if (!codecCtx_) return false;
     if (outputSampleRate_ <= 0 || outputFormat_ == AV_SAMPLE_FMT_NONE) return false;
 
-    // Nothing to do if source already matches target
-    if (outputSampleRate_ == codecCtx_->sample_rate &&
-        outputFormat_     == codecCtx_->sample_fmt  &&
-        outputChannels_   == codecCtx_->ch_layout.nb_channels)
+    // SWR нужен всегда, если:
+    // 1. разные частоты / каналы / формат
+    // 2. источник planar, а целевой packed (очень частый случай для USB DAC)
+    bool need_swr = (outputSampleRate_ != codecCtx_->sample_rate) ||
+                    (outputChannels_   != codecCtx_->ch_layout.nb_channels) ||
+                    (outputFormat_     != codecCtx_->sample_fmt) ||
+                    (av_sample_fmt_is_planar(codecCtx_->sample_fmt) &&
+                     !av_sample_fmt_is_planar(outputFormat_));
+
+    if (!need_swr) {
+        LOGI("No resampling needed (source matches target)");
         return true;
+    }
 
     AVChannelLayout out_layout;
     if (outputChannels_ == 1)

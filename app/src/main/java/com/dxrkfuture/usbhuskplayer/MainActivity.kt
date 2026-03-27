@@ -52,6 +52,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.Context.RECEIVER_EXPORTED
+import com.dxrkfuture.usbhuskplayer.Utils.NativeAudioPlayer
+import com.dxrkfuture.usbhuskplayer.Utils.UsbAudioManager
 
 class MainActivity : ComponentActivity() {
 
@@ -123,7 +125,16 @@ class MainActivity : ComponentActivity() {
                     val dev: UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     dev?.let { handleUsbDeviceAttached(it) }
                 }
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> logDebug("USB detached")
+
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    logDebug("USB detached — cleaning up native layer")
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        NativeAudioPlayer.nativeStop()
+                        NativeAudioPlayer.nativeCleanup()
+                        GlobalUtils.closeActiveUsbConnection()
+                        logDebug("USB detach cleanup done")
+                    }
+                }
 
                 "com.dxrkfuture.usbhuskplayer.USB_PERMISSION" -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
@@ -132,9 +143,12 @@ class MainActivity : ComponentActivity() {
                     logDebug("USB permission: granted=$granted, device=${device?.deviceName}")
 
                     if (granted && device != null) {
+                        // Открываем устройство и передаём fd в нативный слой
+                        openUsbAndPrepareNative(device)
+
+                        // Если трек уже был выбран до выдачи разрешения — возобновляем воспроизведение
                         val currentTrack = PlayerController.currentTrack.value
                         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
-
                         if (currentTrack != null) {
                             lifecycleScope.launch {
                                 logDebug("Retrying playback after USB permission granted")
@@ -151,11 +165,10 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Вызывается при подключении USB-устройства.
-     * Если это аудио-DAC — автоматически сохраняет его как активное устройство в БД.
-     * Не перезаписывает настройки если то же самое устройство уже выбрано.
+     * Проверяет разрешение → если нет, запрашивает (результат придёт в USB_PERMISSION).
+     * Если разрешение есть → открывает fd, передаёт в нативный слой, сохраняет deviceId.
      */
     private fun handleUsbDeviceAttached(device: UsbDevice) {
-        // Проверяем: audio class (1) на уровне устройства или хотя бы одного интерфейса
         val isAudio = device.deviceClass == 1 ||
                 (0 until device.interfaceCount).any { device.getInterface(it).interfaceClass == 1 }
 
@@ -164,12 +177,26 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+
+        if (!usbManager.hasPermission(device)) {
+            logDebug("USB audio attached, no permission yet — requesting")
+            UsbAudioManager.requestPermission(device, this)
+            return
+        }
+
+        openUsbAndPrepareNative(device)
+    }
+
+    /**
+     * Сохраняет deviceId в БД при подключении USB-устройства.
+     * fd открывать здесь не нужно — GlobalUtils.playAudioFile() сделает это сам
+     * при нажатии play и вызовет nativeSetPendingUsbFd(). Двойное открытие одного
+     * USB-устройства вызывает конфликты на некоторых DAC.
+     */
+    private fun openUsbAndPrepareNative(device: UsbDevice) {
         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
-        val deviceName = buildString {
-            append(device.manufacturerName ?: "Unknown")
-            append(" ")
-            append(device.productName ?: "USB Device")
-        }.trim()
+        val deviceName = "${device.manufacturerName ?: "Unknown"} ${device.productName ?: "USB Device"}".trim()
 
         logDebug("USB audio attached: $deviceName → $deviceId")
 
@@ -178,25 +205,24 @@ class MainActivity : ComponentActivity() {
                 val db = AppDatabase.getDatabase(applicationContext)
                 val current = db.appSettingsDao().getSettings()
 
-                if (current?.deviceId == deviceId) {
-                    logDebug("USB device already saved $deviceId")
-
+                if (current?.deviceId != deviceId) {
+                    val updated = current?.copy(deviceId = deviceId)
+                        ?: AppSettings(deviceId = deviceId)
+                    db.appSettingsDao().saveSettings(updated)
+                    logDebug("Auto-saved USB device: $deviceName → $deviceId")
+                } else {
+                    logDebug("USB device already saved: $deviceId")
                 }
-
-                val updated = current?.copy(deviceId = deviceId)
-                    ?: AppSettings(deviceId = deviceId)
-                db.appSettingsDao().saveSettings(updated)
-                logDebug("Auto-saved USB device: $deviceName → $deviceId")
 
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(
                         applicationContext,
-                        "Устройство подключено: $deviceName",
+                        "Подключено: $deviceName",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }
             } catch (e: Exception) {
-                logError("handleUsbDeviceAttached: DB error", e)
+                logError("openUsbAndPrepareNative: DB error", e)
             }
         }
     }

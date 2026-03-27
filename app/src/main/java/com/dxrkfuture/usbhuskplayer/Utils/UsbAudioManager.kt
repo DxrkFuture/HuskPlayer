@@ -17,24 +17,13 @@ class UsbAudioManager {
         private val usbHandles = mutableMapOf<String, Long>()
         private val mutex = Mutex()
 
-        suspend fun storeUsbHandle(deviceId: String, handle: Long) {
-            mutex.withLock {
-                usbHandles[deviceId] = handle
-            }
-        }
 
-        suspend fun getUsbHandleForDevice(deviceId: String): Long {
-            return mutex.withLock {
-                usbHandles[deviceId] ?: 0L
-            }
-        }
+        /**
+         * Открывает устройство, сохраняет connection (предотвращает GC) и возвращает fd.
+         * Возвращает -1 если нет разрешения или openDevice провалился.
+         */
 
-        suspend fun removeUsbHandle(deviceId: String) {
-            mutex.withLock {
-                usbHandles.remove(deviceId)
-            }
-        }
-
+        /** Устаревший метод — оставлен для совместимости с NativeAudioPlayer.openUsbDevice(). */
         fun openDevice(usbDevice: UsbDevice): UsbDeviceConnection? {
             val context = AppContext.context ?: return null
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager

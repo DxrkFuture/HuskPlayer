@@ -6,6 +6,7 @@
 #include <time.h>
 #include <dlfcn.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #define LOG_TAG "UsbAudioDriver"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -827,8 +828,8 @@ void UsbAudioEnhancedDriver::start() {
     // 10ms fade-in: eliminates click when decoder starts mid-waveform after seek/resume.
     // fill_transfer_buffer() scales the first N samples linearly from 0 → 1.
     {
-        int fade_samples = current_format_.sample_rate / 100; // 10ms
-        if (fade_samples < 441) fade_samples = 441;          // min 10ms at 44.1k
+        int fade_samples = current_format_.sample_rate / 40; // 25ms
+        if (fade_samples < 1024) fade_samples = 1024;
         fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_in_total_.store(fade_samples, std::memory_order_relaxed);
     }
@@ -857,19 +858,29 @@ void UsbAudioEnhancedDriver::start() {
                 LOGW("event_thread: setpriority failed, using default (glitches possible)");
         }
 
-        // Pin to big cores (ARM big.LITTLE: cores 4-7 are typically big).
-        // Keeps event_thread off efficiency cores when CPU governor throttles
-        // in powersave mode (screen-off, background) — primary underrun prevention.
+        // ── Dynamic big-core pinning (работает на любом количестве ядер) ─────────────
         {
             cpu_set_t cpuset;
             CPU_ZERO(&cpuset);
-            for (int c = 4; c < 8; c++) CPU_SET(c, &cpuset);
-            // Android doesn't expose pthread_setaffinity_np — use sched_setaffinity(0, ...)
-            // which applies to the calling thread (tid=0 = current thread).
-            if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == 0)
-                LOGI("event_thread: pinned to big cores (4-7)");
-            else
+
+            int num_cores = sysconf(_SC_NPROCESSORS_ONLN);        // реальное количество ядер
+            if (num_cores <= 0) num_cores = 8;                     // fallback
+
+            // Большинство современных Snapdragon / MediaTek / Exynos:
+            // big cores всегда находятся в конце (самые высокие номера)
+            // Берём последние 2–4 ядра (обычно это big / prime)
+            int start_core = std::max(0, num_cores - 4);          // последние 4 ядра
+
+            for (int c = start_core; c < num_cores; ++c) {
+                CPU_SET(c, &cpuset);
+            }
+
+            if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == 0) {
+                LOGI("event_thread: pinned to big cores %d-%d (total %d cores detected)",
+                     start_core, num_cores - 1, num_cores);
+            } else {
                 LOGW("event_thread: CPU affinity unavailable — may underrun on screen-off");
+            }
         }
 
         struct timeval tv = {0, 500};  // 500 µs
@@ -900,8 +911,6 @@ void UsbAudioEnhancedDriver::start() {
 // ─── stop ────────────────────────────────────────────────────────────────────
 
 void UsbAudioEnhancedDriver::stop() {
-    // Защита от повторного вызова — теперь stopping_ является полем класса,
-    // поэтому CAS работает между потоками.
     bool expected = false;
     if (!stopping_.compare_exchange_strong(expected, true,
                                            std::memory_order_acq_rel)) {
@@ -914,7 +923,15 @@ void UsbAudioEnhancedDriver::stop() {
         return;
     }
 
-    LOGI("stop: cancelling %zu transfers...", transfers_.size());
+    LOGI("stop: starting fade-out + cancelling transfers...");
+
+    // ── Запускаем fade-out (10 мс) ─────────────────────────────────────
+    {
+        int fade_samples = current_format_.sample_rate / 40;   // 25 мс
+        if (fade_samples < 1024) fade_samples = 1024;
+        fade_out_remaining_.store(fade_samples, std::memory_order_relaxed);
+        fade_out_total_.store(fade_samples, std::memory_order_relaxed);
+    }
 
     stop_requested_.store(true, std::memory_order_release);
     running_.store(false, std::memory_order_release);
@@ -925,17 +942,12 @@ void UsbAudioEnhancedDriver::stop() {
     }
     if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
 
-    // Даём время колбэкам обработать отмену
     sleep_ms(50);
 
-    // Дожидаемся завершения event_thread_ — КРИТИЧНО:
-    // transfer_callback обращается к ring_buf_ и transfers_, которые будут
-    // уничтожены в close(). Без join() это use-after-free.
     if (event_thread_.joinable()) {
         event_thread_.join();
     }
 
-    // Финальная обработка оставшихся событий
     if (ctx_) {
         struct timeval tv = {0, 10000};
         for (int i = 0; i < 10; i++) {
@@ -946,6 +958,12 @@ void UsbAudioEnhancedDriver::stop() {
     uint32_t uc = underrun_count_.load();
     if (uc > 0) LOGW("stop: %u underrun(s) occurred", uc);
     else        LOGI("stop: clean playback (0 underruns)");
+
+    // Полный сброс fade при остановке
+    fade_in_remaining_.store(0, std::memory_order_relaxed);
+    fade_in_total_.store(0, std::memory_order_relaxed);
+    fade_out_remaining_.store(0, std::memory_order_relaxed);
+    fade_out_total_.store(0, std::memory_order_relaxed);
 
     stopping_.store(false, std::memory_order_release);
 }
@@ -993,10 +1011,10 @@ ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t 
 
 // ─── fill_transfer_buffer ────────────────────────────────────────────────────
 // Called from transfer_callback (ISO event thread — must not block).
-
 void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     if (len == 0) return;
-    // Align to stereo frame boundary before reading
+
+    // Align to stereo frame boundary
     const int frame = current_format_.bytes_per_sample * 2;
     if (frame > 0) len = (len / (size_t)frame) * (size_t)frame;
     if (len == 0) return;
@@ -1004,46 +1022,95 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     size_t got = ring_buf_->read(buf, len);
     if (got < len) {
         underrun_count_.fetch_add(1, std::memory_order_relaxed);
-        // silence already written by ring_buf_.read() for the missing tail
     }
-
-    // ── Fade-in: scale first N stereo frames linearly 0 → 1 ─────────────────
-    // Eliminates click when decoder starts from a non-zero sample after
-    // seek/resume. Operates only during the first 10ms of a new playback.
-    int fade_left  = fade_in_remaining_.load(std::memory_order_relaxed);
-    int fade_total = fade_in_total_.load(std::memory_order_relaxed);
-    if (fade_left <= 0 || fade_total <= 0 || got == 0) return;
 
     const int bps = current_format_.bytes_per_sample;
-    int samples_this_buf = (int)(got / (size_t)bps);
-    int apply = (fade_left < samples_this_buf) ? fade_left : samples_this_buf;
+    // Количество стерео-фреймов в буфере.
+    // Делим на (bps * 2), а НЕ на bps — иначе цикл шагает по фреймам,
+    // но итерируется в два раза больше нужного → половина фреймов обрабатывается дважды.
+    const int frames_this_buf = (got > 0) ? (int)(got / (size_t)(bps * 2)) : 0;
 
-    // Position of sample i in the global fade window:
-    //   pos = (fade_total - fade_left) + i   →   scale = pos / fade_total
-    int pos_base = fade_total - fade_left;  // first sample of this buffer in window
+    // ── Fade-out (при паузе / stop / смене трека) ─────────────────────────────
+    int fade_out_left  = fade_out_remaining_.load(std::memory_order_relaxed);
+    int fade_out_total = fade_out_total_.load(std::memory_order_relaxed);
+    if (fade_out_left > 0 && frames_this_buf > 0 && fade_out_total > 0) {
+        int apply = std::min(fade_out_left, frames_this_buf);
+        // pos_base — позиция ЭТОГО буфера в глобальном окне fade.
+        // Без этого t каждый раз начинается с 0 → быстрые осцилляции = шум.
+        int pos_base = fade_out_total - fade_out_left;
 
-    if (bps == 2) {
-        // S16_LE
-        int16_t* p = reinterpret_cast<int16_t*>(buf);
-        for (int i = 0; i < apply; i++) {
-            float scale = (float)(pos_base + i) / (float)fade_total;
-            if (scale < 0.0f) scale = 0.0f;
-            if (scale > 1.0f) scale = 1.0f;
-            p[i] = (int16_t)((float)p[i] * scale);
+        for (int i = 0; i < apply; ++i) {
+            float t = (float)(pos_base + i) / (float)fade_out_total;
+            if (t > 1.0f) t = 1.0f;
+            float scale = 0.5f * (1.0f + cosf(M_PI * t));  // cosine fade-out: 1 → 0
+
+            if (bps == 2) {
+                int16_t* p = reinterpret_cast<int16_t*>(buf) + i * 2;
+                p[0] = (int16_t)((float)p[0] * scale);
+                p[1] = (int16_t)((float)p[1] * scale);
+            }
+            else if (bps == 3) {
+                uint8_t* p = buf + i * 6;
+                for (int ch = 0; ch < 2; ++ch) {
+                    int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) | ((int32_t)p[2] << 16);
+                    if (v & 0x00800000) v |= 0xFF000000;
+                    v = (int32_t)((float)v * scale);
+                    p[0] = (uint8_t)(v & 0xFF);
+                    p[1] = (uint8_t)((v >> 8) & 0xFF);
+                    p[2] = (uint8_t)((v >> 16) & 0xFF);
+                    p += 3;
+                }
+            }
+            else if (bps == 4) {
+                int32_t* p = reinterpret_cast<int32_t*>(buf) + i * 2;
+                p[0] = (int32_t)((float)p[0] * scale);
+                p[1] = (int32_t)((float)p[1] * scale);
+            }
         }
-    } else if (bps == 4) {
-        // S32_LE
-        int32_t* p = reinterpret_cast<int32_t*>(buf);
-        for (int i = 0; i < apply; i++) {
-            float scale = (float)(pos_base + i) / (float)fade_total;
-            if (scale < 0.0f) scale = 0.0f;
-            if (scale > 1.0f) scale = 1.0f;
-            p[i] = (int32_t)((float)p[i] * scale);
-        }
+
+        fade_out_remaining_.fetch_sub(apply, std::memory_order_relaxed);
+        if (fade_out_remaining_.load(std::memory_order_relaxed) <= 0)
+            fade_out_remaining_.store(0, std::memory_order_relaxed);
     }
-    // S24_3LE: skip fade (3-byte sign extension is complex; pop rare at 24-bit resume)
 
-    fade_in_remaining_.fetch_sub(apply, std::memory_order_relaxed);
+    // ── Fade-in (при старте / после seek / resume) ───────────────────────────
+    int fade_in_left  = fade_in_remaining_.load(std::memory_order_relaxed);
+    int fade_in_total = fade_in_total_.load(std::memory_order_relaxed);
+    if (fade_in_left > 0 && frames_this_buf > 0 && fade_out_left == 0 && fade_in_total > 0) {
+        int apply = std::min(fade_in_left, frames_this_buf);
+        int pos_base = fade_in_total - fade_in_left;
+
+        for (int i = 0; i < apply; ++i) {
+            float t = (float)(pos_base + i) / (float)fade_in_total;
+            if (t > 1.0f) t = 1.0f;
+            float scale = 0.5f * (1.0f - cosf(M_PI * t));  // cosine fade-in: 0 → 1
+
+            if (bps == 2) {
+                int16_t* p = reinterpret_cast<int16_t*>(buf) + i * 2;
+                p[0] = (int16_t)((float)p[0] * scale);
+                p[1] = (int16_t)((float)p[1] * scale);
+            }
+            else if (bps == 3) {
+                uint8_t* p = buf + i * 6;
+                for (int ch = 0; ch < 2; ++ch) {
+                    int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) | ((int32_t)p[2] << 16);
+                    if (v & 0x00800000) v |= 0xFF000000;
+                    v = (int32_t)((float)v * scale);
+                    p[0] = (uint8_t)(v & 0xFF);
+                    p[1] = (uint8_t)((v >> 8) & 0xFF);
+                    p[2] = (uint8_t)((v >> 16) & 0xFF);
+                    p += 3;
+                }
+            }
+            else if (bps == 4) {
+                int32_t* p = reinterpret_cast<int32_t*>(buf) + i * 2;
+                p[0] = (int32_t)((float)p[0] * scale);
+                p[1] = (int32_t)((float)p[1] * scale);
+            }
+        }
+
+        fade_in_remaining_.fetch_sub(apply, std::memory_order_relaxed);
+    }
 }
 
 // ─── transfer_callback ───────────────────────────────────────────────────────

@@ -274,6 +274,7 @@ public:
     // without hearing stale pre-seek content.
     void flush_ring_buffer() {
         if (ring_buf_) ring_buf_->reset();
+        arm_prebuffer(20);  // после seek/flush — тишина пока декодер не наполнит буфер
     }
 
     // ── Volume control ────────────────────────────────────────────────────────
@@ -285,6 +286,14 @@ public:
     const UsbAudioFormat&  get_current_format() const { return current_format_; }
     uint32_t               underrun_count()     const { return underrun_count_.load(); }
 
+    std::atomic<int> fade_out_total_{0};
+// Fade-in counter: set to N samples on start(), decremented in fill_transfer_buffer().
+// Eliminates click when decoder starts mid-waveform after resume/seek.
+// Stored as raw sample count (not frames) — divided by bps in fill_transfer_buffer.
+    std::atomic<int> fade_in_remaining_{0};
+// ── Fade-out (при stop/pause) ───────────────────────────────────────────────
+    std::atomic<int> fade_out_remaining_{0};
+    std::atomic<int> fade_in_total_{0};
 private:
     libusb_context*       ctx_    = nullptr;
     libusb_device_handle* handle_ = nullptr;
@@ -320,11 +329,8 @@ private:
 
     std::atomic<uint32_t> underrun_count_{0};
 
-    // Fade-in counter: set to N samples on start(), decremented in fill_transfer_buffer().
-    // Eliminates click when decoder starts mid-waveform after resume/seek.
-    // Stored as raw sample count (not frames) — divided by bps in fill_transfer_buffer.
-    std::atomic<int> fade_in_remaining_{0};
-    std::atomic<int> fade_in_total_{0};  // initial value of fade_in_remaining_, used for scale formula
+    // initial value of fade_in_remaining_, used for scale formula
+    // для правильного расчёта scale
 
     bool set_sample_rate_uac1(int sample_rate);
     bool set_sample_rate_uac2(int sample_rate, uint8_t clock_id);
@@ -332,6 +338,25 @@ private:
     void fill_transfer_buffer(uint8_t* buf, size_t len);
     void free_transfers();
     void free_feedback();
+
+    // ── Prebuffer threshold ───────────────────────────────────────────────────
+    // fill_transfer_buffer() выдаёт тишину пока ring_buf не содержит хотя бы
+    // prebuffer_threshold_bytes_ байт. Снимает глитч при старте/seek/resume:
+    // ISO-трансферы уже идут, но ЦАП слышит тишину пока декодер не наполнил буфер.
+    // Сбрасывается в 0 автоматически когда порог достигнут.
+    std::atomic<size_t> prebuffer_threshold_bytes_{0};
+
+    void arm_prebuffer(int prebuffer_ms = 20) {
+        if (prebuffer_ms <= 0 || current_format_.sample_rate <= 0) {
+            prebuffer_threshold_bytes_.store(0, std::memory_order_relaxed);
+            return;
+        }
+        size_t threshold = (size_t)current_format_.sample_rate
+                           * 2                                    // stereo
+                           * (size_t)current_format_.bytes_per_sample
+                           * (size_t)prebuffer_ms / 1000;
+        prebuffer_threshold_bytes_.store(threshold, std::memory_order_relaxed);
+    }
 
     static void transfer_callback(libusb_transfer* transfer);
     static void feedback_callback(libusb_transfer* transfer);

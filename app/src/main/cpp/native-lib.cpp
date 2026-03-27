@@ -641,6 +641,33 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeFlushRingBuffer(
+        JNIEnv* env, jobject thiz) {
+
+    if (g_output && g_output->getUsbDriver()) {
+        g_output->getUsbDriver()->flush_ring_buffer();
+        LOGD("nativeFlushRingBuffer: ring buffer flushed successfully");
+    } else {
+        LOGD("nativeFlushRingBuffer: no active g_output or USB driver");
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeResetFade(
+        JNIEnv* env, jobject thiz) {
+
+    if (g_output && g_output->getUsbDriver()) {
+        auto* driver = g_output->getUsbDriver();
+        driver->fade_in_remaining_.store(0, std::memory_order_relaxed);
+        driver->fade_in_total_.store(0, std::memory_order_relaxed);
+        driver->fade_out_remaining_.store(0, std::memory_order_relaxed);
+        driver->fade_out_total_.store(0, std::memory_order_relaxed);
+        driver->flush_ring_buffer();
+        LOGD("nativeResetFade: fade and ring buffer reset");
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
         JNIEnv* env, jobject thiz) {
 

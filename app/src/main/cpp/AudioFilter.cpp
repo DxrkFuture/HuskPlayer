@@ -53,24 +53,9 @@ bool AudioFilter::init(int sampleRate, int channels, AVSampleFormat format) {
     channels_   = channels;
     format_     = format;
 
-    // Устанавливаем rawFormat_ на основе AVSampleFormat
-    switch (format) {
-        case AV_SAMPLE_FMT_S16:
-        case AV_SAMPLE_FMT_S16P:
-            rawFormat_ = RawSampleFormat::S16_LE;
-            break;
-        case AV_SAMPLE_FMT_S32:
-        case AV_SAMPLE_FMT_S32P:
-            rawFormat_ = RawSampleFormat::S32_LE;
-            break;
-        case AV_SAMPLE_FMT_FLT:
-        case AV_SAMPLE_FMT_FLTP:
-            rawFormat_ = RawSampleFormat::F32;
-            break;
-        default:
-            rawFormat_ = RawSampleFormat::UNKNOWN;
-            break;
-    }
+        // rawFormat_ теперь должен устанавливаться извне (через setRawFormat),
+        // т.к. мы знаем настоящий wire-формат USB-устройства
+        // Если не установлен — оставляем UNKNOWN → passthrough
 
     LOGI("AudioFilter init: rate=%d, channels=%d, avfmt=%d, rawfmt=%d",
          sampleRate, channels, (int)format, (int)rawFormat_);

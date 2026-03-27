@@ -757,6 +757,12 @@ object GlobalUtils {
                 }
                 nativePlayer = NativeAudioPlayer()
 
+                // Полный сброс буфера и fade при смене трека
+                if (nativePlayer != null) {
+                    nativePlayer?.flushRingBuffer()
+                    // Сбрасываем fade-состояния через новый вызов (можно добавить в NativeAudioPlayer)
+                    nativePlayer?.resetFade()
+                }
 
                 if (usbDevice == null) {
                     logError("USB device not found in system: $deviceId")
@@ -776,6 +782,12 @@ object GlobalUtils {
                     logDebug("Reusing existing USB connection for device: $deviceId")
                     activeUsbConnection!!
                 } else {
+                    // Другое устройство или первый запуск — сбрасываем нативный output
+                    // чтобы libusb_exit() освободил старый context ДО открытия нового fd.
+                    if (activeUsbDeviceId != null && activeUsbDeviceId != deviceId) {
+                        logDebug("Device changed ($activeUsbDeviceId → $deviceId), running nativeCleanup")
+                        try { NativeAudioPlayer().cleanup() } catch (_: Exception) {}
+                    }
                     // Другое устройство или первый запуск — закрываем старое и открываем новое
                     try { activeUsbConnection?.close() } catch (_: Exception) {}
                     activeUsbConnection = null
@@ -853,10 +865,13 @@ object GlobalUtils {
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
 
-                    setPlayingState(true)
+                    // Устанавливаем время старта ДО setPlayingState(true),
+                    // чтобы не было окна: isPlaying=true, elapsedMs=0 → getCurrentPositionMs()
+                    // вернул бы actualStartPosition + uptime() = огромное число.
                     playbackStartPositionMs = actualStartPosition
                     playbackStartElapsedMs = SystemClock.elapsedRealtime()
                     currentPlaybackState = PlaybackState(audioFile.path, actualStartPosition, true)
+                    setPlayingState(true)
 
                     logDebug("Starting playback loop...")
                     var packetCount = 0
@@ -937,10 +952,15 @@ object GlobalUtils {
             playbackJob = null
             nativePlayer = null
 
+            // stop() = nativeStop() → stopTransfers(), оставляет libusb context живым.
+            // cleanup() (= libusb_exit + g_output.reset()) вызывается ТОЛЬКО при смене
+            // устройства или выходе из приложения (см. closeActiveUsbConnection).
+            // Полный cleanup при каждой паузе → pop в динамиках + задержка 300–800 мс
+            // на следующем play, т.к. libusb_init_context + open заново.
             playerToCleanup?.stop()
             jobToJoin?.cancel()
             jobToJoin?.join()
-            playerToCleanup?.cleanup()
+            // playerToCleanup?.cleanup() — намеренно НЕ вызывается здесь
 
             // Вычисляем позицию паузы только если воспроизведение было активно
             val pausePositionMs = if (playbackStartElapsedMs != 0L) {
@@ -1064,6 +1084,7 @@ object GlobalUtils {
             val success = nativePlayer?.seekTo(positionMs) ?: false
             if (success) {
                 updatePlaybackPositionAfterSeek(positionMs)
+                nativePlayer?.flushRingBuffer()     // очистка буфера
             }
             success
         } catch (e: Exception) {
