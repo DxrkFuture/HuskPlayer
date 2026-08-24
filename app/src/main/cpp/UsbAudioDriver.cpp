@@ -715,27 +715,30 @@ void UsbAudioEnhancedDriver::free_feedback() {
 }
 
 // ─── setup_transfers ─────────────────────────────────────────────────────────
-
 bool UsbAudioEnhancedDriver::setup_transfers() {
     free_transfers();
 
-    // ── Динамический расчёт размера кольцевого буфера ────────────────────────
-    // Формула: sample_rate × channels(2) × bytes_per_sample × buffer_ms / 1000
-    // Выравниваем вверх до 4 КБ для совместимости с DMA.
+    // FIX: guard на NULL handle_.
     //
-    // Примеры при buffer_ms_ = 200 мс:
-    //   44100 / 16-bit / stereo  →  35 280 байт  ≈  35 KB
-    //   96000 / 24-bit / stereo  → 115 200 байт  ≈ 113 KB
-    //  384000 / 32-bit / stereo  → 614 400 байт  ≈ 600 KB
+    // Без этой проверки: libusb_fill_iso_transfer(t, NULL, ...) записывает
+    // NULL в t->dev_handle. Затем libusb_submit_transfer(t) разыменовывает
+    // t->dev_handle->dev (offset 8 от dev_handle) = NULL+8 = 0x8 → SIGSEGV.
     //
-    // Это на порядок меньше старых 2 MB, поэтому изменение громкости и seek
-    // станут слышны за ≤ buffer_ms_ миллисекунд вместо нескольких секунд.
+    // handle_ может быть NULL если:
+    //   - reusingContext=true, но предыдущая сессия завершилась некорректно
+    //   - device disconnect между stop() и setup_transfers()
+    // В обоих случаях возвращаем false → openLibUsb() завершится с ошибкой,
+    // nativeInit вернёт false, Kotlin получит сигнал переоткрыть устройство.
+    if (!handle_) {
+        LOGE("setup_transfers: handle_ is NULL — cannot fill ISO transfers");
+        return false;
+    }
+
+    // ── Динамический размер ring buffer ──────────────────────────────────────
     {
-        const int    sr  = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
-        const int    bps = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample : 2;
-        const int    ch  = 2;   // stereo
-        const size_t raw = (size_t)sr * ch * bps * buffer_ms_ / 1000;
-        // Round up to 4 KB
+        const int    sr      = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
+        const int    bps     = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample : 2;
+        const size_t raw     = (size_t)sr * 2 * bps * buffer_ms_ / 1000;
         const size_t ring_sz = (raw + 4095) & ~(size_t)4095;
         ring_buf_ = std::make_unique<AudioRingBuffer>(ring_sz);
         LOGI("setup_transfers: ring buffer = %zu bytes (%d ms @ %d Hz/%d-bit/stereo)",
@@ -747,14 +750,14 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
         return false;
     }
 
-    const int dev_frame    = current_format_.bytes_per_sample * 2;  // stereo
-    const int sr           = current_format_.sample_rate;
-    const int nominal_fr   = sr / 8000;
-    const int nominal_b    = nominal_fr * dev_frame;
-    int       ep_max       = (int)current_format_.endpoint.max_packet_size;
-    const int max_pkt      = (ep_max > 0)
-                             ? (ep_max * 2 < MAX_ISO_PACKET_SZ ? ep_max * 2 : MAX_ISO_PACKET_SZ)
-                             : MAX_ISO_PACKET_SZ;
+    const int dev_frame  = current_format_.bytes_per_sample * 2;
+    const int sr         = current_format_.sample_rate;
+    const int nominal_fr = sr / 8000;
+    const int nominal_b  = nominal_fr * dev_frame;
+    int       ep_max     = (int)current_format_.endpoint.max_packet_size;
+    const int max_pkt    = (ep_max > 0)
+                           ? (ep_max * 2 < MAX_ISO_PACKET_SZ ? ep_max * 2 : MAX_ISO_PACKET_SZ)
+                           : MAX_ISO_PACKET_SZ;
 
     actual_samples_per_uframe_.store((double)sr / 8000.0, std::memory_order_relaxed);
     sample_accumulator_ = 0.0;
@@ -778,9 +781,9 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
                 transfers_[i], handle_,
                 current_format_.endpoint.address,
                 buffers_[i].data(), max_pkt,
-                1,                      // num_iso_packets
+                1,
                 transfer_callback, this,
-                5000);                  // timeout ms
+                5000);
 
         transfers_[i]->iso_packet_desc[0].length = (unsigned)nominal_b;
     }
@@ -816,19 +819,16 @@ bool UsbAudioEnhancedDriver::setup_feedback() {
 }
 
 // ─── start ───────────────────────────────────────────────────────────────────
-
 void UsbAudioEnhancedDriver::start() {
     if (running_.load()) return;
 
-    running_        = true;
-    stop_requested_ = false;
-    underrun_count_ = 0;
+    running_            = true;
+    stop_requested_     = false;
+    underrun_count_     = 0;
     sample_accumulator_ = 0.0;
 
-    // 10ms fade-in: eliminates click when decoder starts mid-waveform after seek/resume.
-    // fill_transfer_buffer() scales the first N samples linearly from 0 → 1.
     {
-        int fade_samples = current_format_.sample_rate / 40; // 25ms
+        int fade_samples = current_format_.sample_rate / 40;
         if (fade_samples < 1024) fade_samples = 1024;
         fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_in_total_.store(fade_samples, std::memory_order_relaxed);
@@ -836,14 +836,6 @@ void UsbAudioEnhancedDriver::start() {
 
     LOGI("start: submitting ISO pipeline...");
 
-    // ── Event thread стартует ПЕРВЫМ ──────────────────────────────────────────
-    // Критично: если запустить event_thread ПОСЛЕ submit transfers (как было),
-    // все 64 ISO колбэка успевают накопиться в очереди libusb пока event_loop
-    // не стартовал. Когда он наконец запускается — обрабатывает их разом:
-    // 64 × fill_transfer_buffer() вычитывают кольцевой буфер ещё до того как
-    // decode loop успел его заполнить → начальный underrun → клик/тишина.
-    // Запуск event_thread ДО submit гарантирует что каждый колбэк обрабатывается
-    // по мере поступления, а не пачкой.
     libusb_context* ctx_local = ctx_;
     event_thread_ = std::thread([this, ctx_local]() {
         struct sched_param sp{};
@@ -851,39 +843,29 @@ void UsbAudioEnhancedDriver::start() {
         if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0) {
             LOGI("event_thread: SCHED_FIFO prio=70");
         } else {
-            LOGW("event_thread: SCHED_FIFO unavailable (EPERM), falling back to nice=-19");
+            LOGW("event_thread: SCHED_FIFO unavailable, falling back to nice=-19");
             if (setpriority(PRIO_PROCESS, 0, -19) == 0)
-                LOGI("event_thread: nice=-19 (ANDROID_PRIORITY_URGENT_AUDIO)");
+                LOGI("event_thread: nice=-19");
             else
-                LOGW("event_thread: setpriority failed, using default (glitches possible)");
+                LOGW("event_thread: setpriority failed");
         }
 
-        // ── Dynamic big-core pinning (работает на любом количестве ядер) ─────────────
         {
             cpu_set_t cpuset;
             CPU_ZERO(&cpuset);
-
-            int num_cores = sysconf(_SC_NPROCESSORS_ONLN);        // реальное количество ядер
-            if (num_cores <= 0) num_cores = 8;                     // fallback
-
-            // Большинство современных Snapdragon / MediaTek / Exynos:
-            // big cores всегда находятся в конце (самые высокие номера)
-            // Берём последние 2–4 ядра (обычно это big / prime)
-            int start_core = std::max(0, num_cores - 4);          // последние 4 ядра
-
-            for (int c = start_core; c < num_cores; ++c) {
-                CPU_SET(c, &cpuset);
-            }
-
+            int num_cores = sysconf(_SC_NPROCESSORS_ONLN);
+            if (num_cores <= 0) num_cores = 8;
+            int start_core = std::max(0, num_cores - 4);
+            for (int c = start_core; c < num_cores; ++c) CPU_SET(c, &cpuset);
             if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == 0) {
-                LOGI("event_thread: pinned to big cores %d-%d (total %d cores detected)",
+                LOGI("event_thread: pinned to big cores %d-%d (total %d)",
                      start_core, num_cores - 1, num_cores);
             } else {
-                LOGW("event_thread: CPU affinity unavailable — may underrun on screen-off");
+                LOGW("event_thread: CPU affinity unavailable");
             }
         }
 
-        struct timeval tv = {0, 500};  // 500 µs
+        struct timeval tv = {0, 500};
         while (!stop_requested_.load(std::memory_order_relaxed)) {
             libusb_handle_events_timeout(ctx_local, &tv);
         }
@@ -897,6 +879,32 @@ void UsbAudioEnhancedDriver::start() {
 
     int submitted = 0;
     for (size_t i = 0; i < transfers_.size(); i++) {
+
+        // FIX: проверяем и transfers_[i] И dev_handle внутри него.
+        //
+        // transfers_[i]==NULL:        alloc_transfer вернул NULL (OOM)
+        // dev_handle==NULL:           fill_iso_transfer был вызван с handle_=NULL
+        //
+        // Второй случай — реальная причина SIGSEGV at 0x8:
+        //   libusb_submit_transfer(t) делает:
+        //     ctx = HANDLE_CTX(t->dev_handle)  →  t->dev_handle->dev->ctx
+        //   если dev_handle=NULL: разыменование NULL+8 → SIGSEGV.
+        //
+        // handle_ guard в setup_transfers() предотвращает это заранее.
+        // Этот guard — финальная защита.
+        if (!transfers_[i] || !transfers_[i]->dev_handle) {
+            LOGE("start: transfers_[%zu] invalid (ptr=%p dev_handle=%p) — aborting",
+                 i,
+                 static_cast<void*>(transfers_[i]),
+                 transfers_[i] ? static_cast<void*>(transfers_[i]->dev_handle) : nullptr);
+            running_        = false;
+            stop_requested_ = true;
+            if (event_thread_.joinable()) {
+                event_thread_.join();
+            }
+            return;
+        }
+
         int r = libusb_submit_transfer(transfers_[i]);
         if (r < 0) {
             LOGE("  transfer[%zu] submit failed: %s", i, libusb_error_name(r));
@@ -908,12 +916,30 @@ void UsbAudioEnhancedDriver::start() {
     LOGI("  %d audio transfers submitted", submitted);
 }
 
-// ─── stop ────────────────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// PATCH v2: UsbAudioDriver.cpp — заменить функции stop(), setup_transfers(), start()
+//
+// КОРНЕВАЯ ПРИЧИНА КРАША (SIGSEGV fault addr 0x8, transfers_[i]->dev_handle == NULL):
+//
+//   В предыдущем патче sleep_ms(50) → sleep_ms(10) в stop(). Это нарушает
+//   требование libusb: libusb_free_transfer() нельзя вызывать пока callback
+//   transfer'а ещё не пришёл. С 10ms часть из 256 transfers не получала
+//   LIBUSB_TRANSFER_CANCELLED callback до вызова free_transfers() в
+//   следующем setup_transfers(). Это портило внутренний пул libusb, и
+//   следующий libusb_alloc_transfer() возвращал struct с dev_handle=NULL.
+//   libusb_submit_transfer(t) → разыменование NULL->dev (offset 8) → 0x8.
+//
+// ИСПРАВЛЕНИЯ:
+//   stop():            sleep_ms(50) возвращён, drain loop 5→10 итераций.
+//   setup_transfers(): guard handle_!=NULL перед libusb_fill_iso_transfer.
+//   start():           null guard расширен на dev_handle (реальная причина crash).
+// ═══════════════════════════════════════════════════════════════════════════
 
+
+// ─── stop ────────────────────────────────────────────────────────────────────
 void UsbAudioEnhancedDriver::stop() {
     bool expected = false;
-    if (!stopping_.compare_exchange_strong(expected, true,
-                                           std::memory_order_acq_rel)) {
+    if (!stopping_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         LOGD("stop: already stopping, skipping");
         return;
     }
@@ -925,29 +951,70 @@ void UsbAudioEnhancedDriver::stop() {
 
     LOGI("stop: starting fade-out + cancelling transfers...");
 
-    // ── Запускаем fade-out (10 мс) ─────────────────────────────────────
+    // ── ПОРЯДОК КРИТИЧЕН ─────────────────────────────────────────────────────
+    // БЫЛО (щелчок при паузе/переключении треков):
+    //   fade_out_remaining_ = 25ms → stop_requested_=true → cancel
+    //   transfer_callback видит stop_requested_=true → return сразу
+    //   fill_transfer_buffer НИКОГДА не вызывается → fade не воспроизводится
+    //   Результат: аудио обрывается резко.
+    //
+    // СТАЛО:
+    //   running_=false + seek_interrupt_=true → decode thread останавливается
+    //   fade_out_remaining_ = 25ms
+    //   sleep_ms(35) → event thread ПРОДОЛЖАЕТ работу, callbacks вызываются,
+    //     fill_transfer_buffer читает ring_buf + применяет fade → FADE ИГРАЕТ
+    //   stop_requested_=true → event thread выходит
+    //   cancel + sleep_ms(50) → drain cancelled callbacks
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Шаг 1: останавливаем подачу данных, разблокируем push_audio_blocking
+    running_.store(false, std::memory_order_release);
+    seek_interrupt_.store(true, std::memory_order_release);
+
+    // Шаг 2: запускаем fade-out пока event thread ещё жив
     {
-        int fade_samples = current_format_.sample_rate / 40;   // 25 мс
+        int fade_samples = current_format_.sample_rate / 40;  // 25ms
         if (fade_samples < 1024) fade_samples = 1024;
         fade_out_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_out_total_.store(fade_samples, std::memory_order_relaxed);
     }
 
-    stop_requested_.store(true, std::memory_order_release);
-    running_.store(false, std::memory_order_release);
+    // Шаг 3: ждём пока fade отыграет (25ms + 10ms запас).
+    // Event thread продолжает: callbacks → fill_transfer_buffer читает ring_buf,
+    // применяет cosine fade. Когда ring_buf пуст — fade нулей = тишина.
+    if (event_thread_.joinable()) {
+        sleep_ms(35);
+    }
 
-    // Отменяем все ISO-передачи
+    // Шаг 4: теперь останавливаем event thread
+    stop_requested_.store(true, std::memory_order_release);
+
+    // Шаг 5: отменяем ISO-трансферы
     for (auto* t : transfers_) {
         if (t) libusb_cancel_transfer(t);
     }
     if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
 
+    // FIX: восстановлен sleep_ms(50).
+    //
+    // libusb требует: libusb_free_transfer() вызывать ТОЛЬКО после того как
+    // callback transfer'а был вызван. Если transfer submitted но callback ещё
+    // не пришёл — free_transfer() UB, портит внутренний пул libusb.
+    //
+    // С sleep_ms(10): event_thread делает 20 итераций (10ms / 500µs).
+    // При 256 transfers это недостаточно — часть CANCELLED callbacks не успевала
+    // прийти → free_transfers() в setup_transfers() при следующем nativeInit
+    // портил пул → alloc_transfer() возвращал struct с dev_handle=NULL →
+    // submit_transfer() → SIGSEGV at 0x8.
+    //
+    // С sleep_ms(50): 100 итераций — все 256 cancelled callbacks успевают прийти.
     sleep_ms(50);
 
     if (event_thread_.joinable()) {
         event_thread_.join();
     }
 
+    // Дрейн оставшихся events из libusb после join
     if (ctx_) {
         struct timeval tv = {0, 10000};
         for (int i = 0; i < 10; i++) {
@@ -955,11 +1022,14 @@ void UsbAudioEnhancedDriver::stop() {
         }
     }
 
+    // Сбрасываем флаги — при следующем start() не должны мешать
+    seek_interrupt_.store(false, std::memory_order_relaxed);
+    flush_pending_.store(false, std::memory_order_relaxed);
+
     uint32_t uc = underrun_count_.load();
     if (uc > 0) LOGW("stop: %u underrun(s) occurred", uc);
     else        LOGI("stop: clean playback (0 underruns)");
 
-    // Полный сброс fade при остановке
     fade_in_remaining_.store(0, std::memory_order_relaxed);
     fade_in_total_.store(0, std::memory_order_relaxed);
     fade_out_remaining_.store(0, std::memory_order_relaxed);
@@ -976,32 +1046,47 @@ size_t UsbAudioEnhancedDriver::push_audio(const uint8_t* data, size_t size) {
 }
 
 // ─── push_audio_blocking ─────────────────────────────────────────────────────
-// Blocks in native code until the entire payload fits in the ring buffer or
-// the driver is stopped.  Sleeping in C++ (nanosleep) avoids JVM scheduler
-// jitter — the decoder thread is effectively clock-locked to the DAC.
-
+//
+// БЫЛО: проверял только stop_requested_ и running_.
+//       При seek decode-поток мог ждать здесь до ~500ms пока
+//       ring_buf не дренировался DAC'ом до нужного свободного места.
+//
+// СТАЛО: дополнительно проверяет seek_interrupt_.
+//        Когда flush_ring_buffer() взводит seek_interrupt_, эта функция
+//        немедленно возвращает управление — decode-поток выходит за ≤0.5ms.
+//        Частично записанные данные неважны: ring_buf всё равно сбросится
+//        через flush_pending_ в следующем колбэке event_thread'а.
+//        Возвращаем (ssize_t)size (успех) а не -1 (ошибка), чтобы
+//        nativeDecodeAndPlay перешёл к следующей итерации и увидел g_seek_requested.
+//
 ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t size) {
     if (!data || size == 0) return 0;
 
     size_t written = 0;
 
-    // One write that fills a large frame (e.g. 262 KB at 352 kHz after SWR)
-    // may need several iterations if the buffer is nearly full.
     while (written < size) {
+        // Стоп: драйвер остановлен
         if (stop_requested_.load(std::memory_order_relaxed) ||
             !running_.load(std::memory_order_relaxed)) {
-            return -1;  // Driver stopped — signal decode loop to exit
+            return -1;
+        }
+
+        // ИСПРАВЛЕНИЕ: seek/flush запрошен — немедленно выходим.
+        // ring_buf будет сброшен в fill_transfer_buffer через flush_pending_.
+        // Возвращаем size (не -1) — это не ошибка, просто прерывание по seek.
+        // nativeDecodeAndPlay увидит это как успех и перейдёт к следующей
+        // итерации, где прочтёт g_seek_requested.
+        if (seek_interrupt_.load(std::memory_order_acquire)) {
+            return (ssize_t)size;
         }
 
         size_t pushed = ring_buf_->write(data + written, size - written);
         written += pushed;
 
         if (written < size) {
-            // Ring buffer temporarily full.
-            // Sleep half a USB microframe (125 µs × 4 = 500 µs).
-            // This is short enough not to cause underruns at any supported rate
-            // but long enough not to spin-burn a CPU core.
-            struct timespec ts = { 0, 500000L };  // 0.5 ms
+            // Ring buffer временно заполнен. Ждём половину USB микрофрейма (500µs).
+            // За это время проверяем флаги на следующей итерации.
+            struct timespec ts = { 0, 500000L };
             nanosleep(&ts, nullptr);
         }
     }
@@ -1010,14 +1095,77 @@ ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t 
 }
 
 // ─── fill_transfer_buffer ────────────────────────────────────────────────────
-// Called from transfer_callback (ISO event thread — must not block).
+// (без изменений относительно предыдущего патча)
 void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     if (len == 0) return;
 
-    // Align to stereo frame boundary
     const int frame = current_format_.bytes_per_sample * 2;
     if (frame > 0) len = (len / (size_t)frame) * (size_t)frame;
     if (len == 0) return;
+
+    // FIX: flush при seek/смене позиции — читаем последний буфер из ring_buf
+    // и применяем быстрый cosine fade-out (1 колбэк ≈ 3ms при 44100Hz)
+    // вместо немедленной тишины.
+    //
+    // БЕЗ этого: аудио(N-1) → тишина(flush) → тишина(prebuffer) → fade-in
+    //   На границе аудио(N-1)→тишина происходит клик (скачок амплитуды).
+    //
+    // С этим: аудио(N-1) → fade-out(flush callback) → тишина(prebuffer) → fade-in
+    //   Плавный переход, клик исчезает.
+    if (flush_pending_.load(std::memory_order_acquire)) {
+        flush_pending_.store(false,  std::memory_order_release);
+        seek_interrupt_.store(false, std::memory_order_release);
+
+        // Читаем доступные данные из ring_buf (старое аудио или тишина)
+        size_t got = ring_buf_->read(buf, len);
+        if (got < len) std::memset(buf + got, 0, len - got);
+
+        // Применяем cosine fade-out от текущей амплитуды к нулю
+        const int bps = current_format_.bytes_per_sample;
+        if (bps > 0 && got > 0) {
+            const int frames = (int)(got / (size_t)(bps * 2));
+            if (frames > 0) {
+                for (int i = 0; i < frames; ++i) {
+                    // cosine: 1 → 0 за один буфер
+                    float scale = 0.5f * (1.0f + cosf((float)M_PI * (float)i / (float)frames));
+
+                    if (bps == 2) {
+                        int16_t* p = reinterpret_cast<int16_t*>(buf) + i * 2;
+                        p[0] = (int16_t)((float)p[0] * scale);
+                        p[1] = (int16_t)((float)p[1] * scale);
+                    } else if (bps == 3) {
+                        uint8_t* p = buf + i * 6;
+                        for (int ch = 0; ch < 2; ++ch) {
+                            int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) | ((int32_t)p[2] << 16);
+                            if (v & 0x00800000) v |= (int32_t)0xFF000000;
+                            v = (int32_t)((float)v * scale);
+                            p[0] = (uint8_t)(v & 0xFF);
+                            p[1] = (uint8_t)((v >> 8) & 0xFF);
+                            p[2] = (uint8_t)((v >> 16) & 0xFF);
+                            p += 3;
+                        }
+                    } else if (bps == 4) {
+                        int32_t* p = reinterpret_cast<int32_t*>(buf) + i * 2;
+                        p[0] = (int32_t)((float)p[0] * scale);
+                        p[1] = (int32_t)((float)p[1] * scale);
+                    }
+                }
+            }
+        }
+
+        ring_buf_->reset();  // сбрасываем оставшееся старое аудио
+        return;
+    }
+
+    // FIX #1: prebuffer — тишина пока буфер не накоплен
+    size_t prebuf = prebuffer_threshold_bytes_.load(std::memory_order_relaxed);
+    if (prebuf > 0) {
+        if (ring_buf_->size() < prebuf) {
+            std::memset(buf, 0, len);
+            return;
+        }
+        prebuffer_threshold_bytes_.store(0, std::memory_order_relaxed);
+    }
 
     size_t got = ring_buf_->read(buf, len);
     if (got < len) {
@@ -1025,43 +1173,36 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     }
 
     const int bps = current_format_.bytes_per_sample;
-    // Количество стерео-фреймов в буфере.
-    // Делим на (bps * 2), а НЕ на bps — иначе цикл шагает по фреймам,
-    // но итерируется в два раза больше нужного → половина фреймов обрабатывается дважды.
     const int frames_this_buf = (got > 0) ? (int)(got / (size_t)(bps * 2)) : 0;
 
-    // ── Fade-out (при паузе / stop / смене трека) ─────────────────────────────
+    // ── Fade-out ──────────────────────────────────────────────────────────────
     int fade_out_left  = fade_out_remaining_.load(std::memory_order_relaxed);
     int fade_out_total = fade_out_total_.load(std::memory_order_relaxed);
     if (fade_out_left > 0 && frames_this_buf > 0 && fade_out_total > 0) {
-        int apply = std::min(fade_out_left, frames_this_buf);
-        // pos_base — позиция ЭТОГО буфера в глобальном окне fade.
-        // Без этого t каждый раз начинается с 0 → быстрые осцилляции = шум.
+        int apply    = std::min(fade_out_left, frames_this_buf);
         int pos_base = fade_out_total - fade_out_left;
 
         for (int i = 0; i < apply; ++i) {
             float t = (float)(pos_base + i) / (float)fade_out_total;
             if (t > 1.0f) t = 1.0f;
-            float scale = 0.5f * (1.0f + cosf(M_PI * t));  // cosine fade-out: 1 → 0
+            float scale = 0.5f * (1.0f + cosf((float)M_PI * t));
 
             if (bps == 2) {
                 int16_t* p = reinterpret_cast<int16_t*>(buf) + i * 2;
                 p[0] = (int16_t)((float)p[0] * scale);
                 p[1] = (int16_t)((float)p[1] * scale);
-            }
-            else if (bps == 3) {
+            } else if (bps == 3) {
                 uint8_t* p = buf + i * 6;
                 for (int ch = 0; ch < 2; ++ch) {
                     int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) | ((int32_t)p[2] << 16);
-                    if (v & 0x00800000) v |= 0xFF000000;
+                    if (v & 0x00800000) v |= (int32_t)0xFF000000;
                     v = (int32_t)((float)v * scale);
                     p[0] = (uint8_t)(v & 0xFF);
                     p[1] = (uint8_t)((v >> 8) & 0xFF);
                     p[2] = (uint8_t)((v >> 16) & 0xFF);
                     p += 3;
                 }
-            }
-            else if (bps == 4) {
+            } else if (bps == 4) {
                 int32_t* p = reinterpret_cast<int32_t*>(buf) + i * 2;
                 p[0] = (int32_t)((float)p[0] * scale);
                 p[1] = (int32_t)((float)p[1] * scale);
@@ -1073,36 +1214,34 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
             fade_out_remaining_.store(0, std::memory_order_relaxed);
     }
 
-    // ── Fade-in (при старте / после seek / resume) ───────────────────────────
+    // ── Fade-in ───────────────────────────────────────────────────────────────
     int fade_in_left  = fade_in_remaining_.load(std::memory_order_relaxed);
     int fade_in_total = fade_in_total_.load(std::memory_order_relaxed);
     if (fade_in_left > 0 && frames_this_buf > 0 && fade_out_left == 0 && fade_in_total > 0) {
-        int apply = std::min(fade_in_left, frames_this_buf);
+        int apply    = std::min(fade_in_left, frames_this_buf);
         int pos_base = fade_in_total - fade_in_left;
 
         for (int i = 0; i < apply; ++i) {
             float t = (float)(pos_base + i) / (float)fade_in_total;
             if (t > 1.0f) t = 1.0f;
-            float scale = 0.5f * (1.0f - cosf(M_PI * t));  // cosine fade-in: 0 → 1
+            float scale = 0.5f * (1.0f - cosf((float)M_PI * t));
 
             if (bps == 2) {
                 int16_t* p = reinterpret_cast<int16_t*>(buf) + i * 2;
                 p[0] = (int16_t)((float)p[0] * scale);
                 p[1] = (int16_t)((float)p[1] * scale);
-            }
-            else if (bps == 3) {
+            } else if (bps == 3) {
                 uint8_t* p = buf + i * 6;
                 for (int ch = 0; ch < 2; ++ch) {
                     int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) | ((int32_t)p[2] << 16);
-                    if (v & 0x00800000) v |= 0xFF000000;
+                    if (v & 0x00800000) v |= (int32_t)0xFF000000;
                     v = (int32_t)((float)v * scale);
                     p[0] = (uint8_t)(v & 0xFF);
                     p[1] = (uint8_t)((v >> 8) & 0xFF);
                     p[2] = (uint8_t)((v >> 16) & 0xFF);
                     p += 3;
                 }
-            }
-            else if (bps == 4) {
+            } else if (bps == 4) {
                 int32_t* p = reinterpret_cast<int32_t*>(buf) + i * 2;
                 p[0] = (int32_t)((float)p[0] * scale);
                 p[1] = (int32_t)((float)p[1] * scale);

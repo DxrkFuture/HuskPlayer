@@ -83,5 +83,6 @@ target_link_libraries(native-audio
 
 # Указываем флаги компиляции
 target_compile_options(native-audio PRIVATE
-        -Wno-format
-        -Wno-switch)
+#        -Wno-format # скрывает %ld/%d мисматчи (актуально для 32/64-bit PTS)
+#        -Wno-switch # скрывает неполные switch по enum
+)

@@ -12,7 +12,6 @@ class NativeAudioPlayer {
             System.loadLibrary("native-audio")
         }
 
-
         @JvmStatic external fun nativeInit(
             filePath: String, device: String,
             sampleRate: Int, channels: Int, bitDepth: Int
@@ -23,32 +22,20 @@ class NativeAudioPlayer {
         @JvmStatic external fun nativeFlushRingBuffer()
         @JvmStatic external fun nativeResetFade()
 
-        // ── НОВЫЕ функции: двухэтапная остановка ─────────────────────────────
-        // Шаг 1: сигнализируем нативному слою — push_audio_blocking() вернёт -1,
-        //         корутина сможет выйти. Вызывать ДО join playbackJob.
         @JvmStatic external fun nativeStop()
-
-        // Шаг 2: освобождаем память. Вызывать ПОСЛЕ join playbackJob.
         @JvmStatic external fun nativeCleanup()
 
         @JvmStatic external fun nativeSetVolume(device: String, volumePercent: Int): Boolean
 
-        // ── Программная громкость через AudioFilter ───────────────────────────
-        // volumePercent: 0..200 (100 = без изменений, 0 = тишина, 200 = +6dB)
         @JvmStatic external fun nativeSetFilterVolume(volumePercent: Int): Boolean
         @JvmStatic external fun nativeGetFilterVolume(): Int
 
-        // ── Размер кольцевого буфера (мс) ────────────────────────────────────
-        // Применяется при следующем nativeInit(). Диапазон: 50..2000 мс.
-        // Меньше → быстрее реакция на изменение громкости. По умолчанию 200 мс.
         @JvmStatic external fun nativeSetBufferMs(bufferMs: Int)
 
-        // ── Метаданные ────────────────────────────────────────────────────────
         @JvmStatic external fun nativeGetMetadata(filePath: String): Map<String, Any>?
         @JvmStatic external fun nativeGetCoverArt(filePath: String): ByteArray?
         @JvmStatic external fun nativeHasCoverArt(filePath: String): Boolean
 
-        // ── USB режим ─────────────────────────────────────────────────────────
         @JvmStatic external fun nativeOpenUsbDevice(
             vid: Int, pid: Int, fd: Int,
             busNumber: Int, deviceAddress: Int,
@@ -76,8 +63,13 @@ class NativeAudioPlayer {
     private var usbHandle: Long = 0
     private var usbConnection: UsbDeviceConnection? = null
 
+    // FIX #4: НЕ закрываем usbConnection здесь.
+    // GlobalUtils хранит activeUsbConnection и управляет его жизненным циклом.
+    // Старый код: usbConnection?.close() — закрывал то же соединение, что пришло
+    // из GlobalUtils.playAudioFile(), делая fd невалидным ещё до libusb_wrap_sys_device().
+    // Закрытие происходит только в GlobalUtils.closeActiveUsbConnection() —
+    // при смене устройства или выходе из приложения.
     fun setUsbConnection(connection: UsbDeviceConnection) {
-        usbConnection?.close()
         usbConnection = connection
     }
 
@@ -126,26 +118,18 @@ class NativeAudioPlayer {
         }
     }
 
-
-    // ── Двухэтапная остановка ─────────────────────────────────────────────────
-    // Вызывается из stopPlaybackInternal() ДО отмены coroutine:
-    // сигнализирует push_audio_blocking() завершиться.
     fun stop() {
         if (isInitialized) {
             nativeStop()
         }
     }
 
-    // Вызывается ПОСЛЕ join playbackJob — безопасно освобождает нативные ресурсы.
-    // UsbDeviceConnection НЕ закрывается здесь — им управляет GlobalUtils
-    // (переиспользуется между stop/play циклами для того же устройства).
     fun cleanup() {
         if (isInitialized) {
             nativeCleanup()
             isInitialized = false
         }
         // Не закрываем usbConnection — GlobalUtils.closeActiveUsbConnection() делает это
-        // явно при смене устройства или выходе из приложения.
         usbConnection = null
         usbHandle = 0
     }
@@ -154,7 +138,6 @@ class NativeAudioPlayer {
         return nativeSetVolume(device, volumePercent)
     }
 
-    // ── USB режим ─────────────────────────────────────────────────────────────
     fun openUsbDevice(
         context: Context, usbDevice: UsbDevice,
         sampleRate: Int, channels: Int, bitDepth: Int
@@ -241,7 +224,7 @@ class NativeAudioPlayer {
                 context.assets.open(libName).use { input ->
                     File(libsDir, libName).outputStream().use { output -> input.copyTo(output) }
                 }
-            } catch (e: Exception) { /* Библиотеки уже существуют */ }
+            } catch (e: Exception) { /* Already exist */ }
         }
     }
 

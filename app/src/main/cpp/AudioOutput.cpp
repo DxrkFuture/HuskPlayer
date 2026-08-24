@@ -155,11 +155,36 @@ libusb_device_handle* AudioOutput::wrapSysDevice(intptr_t fd) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool AudioOutput::openLibUsb() {
-    // ── Если context и driver уже живые (после stopTransfers), пропускаем init ─
-    bool reusingContext = (usbContext_ != nullptr && usbDriver_ != nullptr);
+    // FIX: проверять не только usbContext_/usbDriver_, но и handle_ внутри драйвера.
+    //
+    // ПОЧЕМУ: reusingContext=true означает "переиспользуем существующий контекст".
+    // Но если handle_ стал NULL (device disconnect, некорректное завершение предыдущей
+    // сессии), setup_transfers() запишет NULL в dev_handle каждого transfer →
+    // libusb_submit_transfer() → SIGSEGV at 0x8.
+    //
+    // С этой проверкой: если handle_ NULL — принудительно делаем полный reinit
+    // (reusingContext=false), что приведёт к ошибке "no pending fd" и корректному
+    // возврату false из nativeInit → Kotlin запросит новое USB соединение.
+    bool reusingContext = (usbContext_ != nullptr &&
+                           usbDriver_  != nullptr &&
+                           usbDriver_->get_handle() != nullptr);  // NEW: проверка handle_
+
     if (reusingContext) {
         LOGI("openLibUsb: reusing existing libusb context and driver (fd stays valid)");
         goto restart_transfers;
+    }
+
+    // Если handle_ NULL при живом usbDriver_ — это аномалия, нужен полный reinit.
+    // Но полный reinit требует новый fd из UsbManager. Если g_pendingUsbFd <= 0,
+    // nativeInit вернёт false и Kotlin должен переоткрыть UsbDeviceConnection.
+    if (usbContext_ != nullptr && usbDriver_ != nullptr && usbDriver_->get_handle() == nullptr) {
+        LOGE("openLibUsb: usbDriver_ alive but handle_ is NULL — forcing full reinit");
+        // Сбрасываем драйвер чтобы reusingContext проверка ниже не сработала
+        usbDriver_->close();
+        usbDriver_.reset();
+        libusb_exit(usbContext_);
+        usbContext_ = nullptr;
+        // Падаем в обычный путь инициализации ниже
     }
 
     // ── Инициализация libusb (только при первом открытии) ────────────────────

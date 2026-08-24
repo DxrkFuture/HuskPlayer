@@ -4,8 +4,14 @@
 #include <android/log.h>
 
 #define LOG_TAG "AudioDecoder"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+// FIX #5: LOGD закомментирован в production.
+// Лог на каждый пакет/фрейм = ~43-200+ write() syscall в секунду.
+// При переполнении logd-буфера блокируется на 1-5ms → периодические лаги.
+// Раскомментировать только для локального дебага, никогда не коммитить включённым.
+// #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#define LOGD(...) ((void)0)
 
 AudioDecoder::AudioDecoder() : formatCtx_(nullptr), codecCtx_(nullptr),
                                packet_(nullptr), frame_(nullptr), swrCtx_(nullptr),
@@ -15,14 +21,9 @@ AudioDecoder::~AudioDecoder() {
     close();
 }
 
-#define LOG_TAG "AudioDecoder"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
 bool AudioDecoder::openFile(const std::string& filepath) {
     close();
 
-    // Открываем файл
     if (avformat_open_input(&formatCtx_, filepath.c_str(), nullptr, nullptr) < 0) {
         LOGE("Cannot open file: %s", filepath.c_str());
         return false;
@@ -33,7 +34,6 @@ bool AudioDecoder::openFile(const std::string& filepath) {
         return false;
     }
 
-    // Находим аудио поток
     for (unsigned int i = 0; i < formatCtx_->nb_streams; i++) {
         if (formatCtx_->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
             audioStreamIndex_ = i;
@@ -46,7 +46,6 @@ bool AudioDecoder::openFile(const std::string& filepath) {
         return false;
     }
 
-    // Получаем кодеки
     const AVCodec* codec = avcodec_find_decoder(
             formatCtx_->streams[audioStreamIndex_]->codecpar->codec_id);
     if (!codec) {
@@ -71,27 +70,24 @@ bool AudioDecoder::openFile(const std::string& filepath) {
         return false;
     }
 
-    // Инициализируем пакет и фрейм
     packet_ = av_packet_alloc();
-    frame_ = av_frame_alloc();
+    frame_  = av_frame_alloc();
 
     if (!packet_ || !frame_) {
         LOGE("Cannot allocate packet or frame");
         return false;
     }
 
-    // Настраиваем информацию о потоке (используем новые поля из FFmpeg)
     streamInfo_.sampleRate = codecCtx_->sample_rate;
-    // Используем ch_layout вместо устаревших channels/channel_layout
-    streamInfo_.channels = codecCtx_->ch_layout.nb_channels;
+    streamInfo_.channels   = codecCtx_->ch_layout.nb_channels;
     if (codecCtx_->ch_layout.order == AV_CHANNEL_ORDER_NATIVE) {
         streamInfo_.channelLayout = codecCtx_->ch_layout.u.mask;
     } else {
         streamInfo_.channelLayout = 0;
     }
-    streamInfo_.format = codecCtx_->sample_fmt;
+    streamInfo_.format     = codecCtx_->sample_fmt;
     streamInfo_.durationMs = (formatCtx_->duration * 1000LL) / AV_TIME_BASE;
-    streamInfo_.bitDepth = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
+    streamInfo_.bitDepth   = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
 
     LOGI("File opened: %s, rate=%d, channels=%d, format=%d",
          filepath.c_str(), streamInfo_.sampleRate,
@@ -135,7 +131,6 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
     while (true) {
         ret = av_read_frame(formatCtx_, packet_);
         if (ret < 0) {
-            // Конец файла или ошибка
             if (ret == AVERROR_EOF) {
                 LOGI("End of file reached");
             } else {
@@ -149,8 +144,7 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
             continue;
         }
 
-        LOGD("Read packet: size=%d, pts=%ld, dts=%ld",
-             packet_->size, packet_->pts, packet_->dts);
+        // FIX #5: убран LOGD("Read packet: ...") — syscall на каждый пакет
 
         ret = avcodec_send_packet(codecCtx_, packet_);
         av_packet_unref(packet_);
@@ -163,8 +157,6 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
         while (ret >= 0) {
             ret = avcodec_receive_frame(codecCtx_, frame_);
             if (ret == AVERROR(EAGAIN)) {
-                // Кодеку нужен ещё один пакет — выходим из внутреннего цикла,
-                // продолжаем внешний (av_read_frame → avcodec_send_packet).
                 break;
             }
             if (ret == AVERROR_EOF) {
@@ -176,13 +168,8 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                 return false;
             }
 
-            // Детальная информация о декодированном фрейме
-            LOGD("Decoded frame: samples=%d, channels=%d, format=%s, pts=%ld",
-                 frame_->nb_samples, frame_->ch_layout.nb_channels,
-                 av_get_sample_fmt_name((AVSampleFormat)frame_->format),
-                 frame_->pts);
+            // FIX #5: убраны LOGD внутри цикла (frame info, first sample, etc.)
 
-            // Проверяем DSD формат
             bool isDsd = codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF ||
                          codecCtx_->codec_id == AV_CODEC_ID_DSD_MSBF ||
                          codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF_PLANAR ||
@@ -194,19 +181,14 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                 return false;
             }
 
-            // Для PCM форматов
-            int channels = frame_->ch_layout.nb_channels;
-            int bytes_per_sample = av_get_bytes_per_sample(codecCtx_->sample_fmt);
-            size_t frameSize = bytes_per_sample * channels * frame_->nb_samples;
+            int    channels       = frame_->ch_layout.nb_channels;
+            int    bytes_per_sample = av_get_bytes_per_sample(codecCtx_->sample_fmt);
+            size_t frameSize      = (size_t)bytes_per_sample * channels * frame_->nb_samples;
 
-            LOGD("Frame details: channels=%d, bytes_per_sample=%d, frameSize=%zu",
-                 channels, bytes_per_sample, frameSize);
-
-            // ── SWR resampling path ────────────────────────────────────────────
+            // ── SWR resampling path ──────────────────────────────────────────
             if (swrCtx_) {
-                int outCh      = (outputChannels_ > 0) ? outputChannels_ : channels;
-                int outBps     = av_get_bytes_per_sample(outputFormat_);
-                // Max output samples (including any delay drained by this call)
+                int outCh  = (outputChannels_ > 0) ? outputChannels_ : channels;
+                int outBps = av_get_bytes_per_sample(outputFormat_);
                 int64_t maxOut = av_rescale_rnd(
                         swr_get_delay(swrCtx_, codecCtx_->sample_rate) + frame_->nb_samples,
                         outputSampleRate_, codecCtx_->sample_rate, AV_ROUND_UP);
@@ -223,18 +205,15 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                     return false;
                 }
                 outputBuffer.resize((size_t)(converted * outCh * outBps));
-                LOGD("SWR: %d → %d samples (%zu bytes out)", frame_->nb_samples, converted, outputBuffer.size());
 
             } else {
-                // ── Direct copy path (no rate conversion needed) ───────────────────
+                // ── Direct copy path ─────────────────────────────────────────
                 outputBuffer.resize(frameSize);
 
-                // Копируем аудиоданные
                 const int bps = av_get_bytes_per_sample(codecCtx_->sample_fmt);
-                uint8_t* dst = outputBuffer.data();
+                uint8_t* dst  = outputBuffer.data();
 
                 if (av_sample_fmt_is_planar(codecCtx_->sample_fmt)) {
-                    LOGD("Planar format → deinterleaving (%d ch, %d bps)", channels, bps);
                     for (int i = 0; i < frame_->nb_samples; ++i) {
                         for (int ch = 0; ch < channels; ++ch) {
                             const uint8_t* src = frame_->data[ch] + i * bps;
@@ -243,34 +222,29 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                         }
                     }
                 } else {
-                    LOGD("Packed format → direct copy (%zu bytes)", frameSize);
                     std::memcpy(dst, frame_->data[0], frameSize);
                 }
             }
-
-            if (frameSize >= 4) {
-                int16_t* samples = (int16_t*)frame_->data[0];
-                LOGD("First sample: %d", samples[0]);
-            }
-        } // end direct-copy path
+        }
 
         currentPts_ = frame_->pts;
         av_frame_unref(frame_);
-
-        LOGD("Successfully decoded frame");
         return true;
     }
 }
-
 
 bool AudioDecoder::seekTo(int64_t positionMs) {
     if (!formatCtx_ || audioStreamIndex_ < 0) {
         return false;
     }
 
-    int64_t target_ts = av_rescale(positionMs,
-                                   formatCtx_->streams[audioStreamIndex_]->time_base.den,
-                                   formatCtx_->streams[audioStreamIndex_]->time_base.num) / 1000;
+    // FIX #9: используем av_rescale_q вместо ручного расчёта.
+    // Старый код: av_rescale(ms, tb.den, tb.num) / 1000
+    // Некорректен при time_base.num > 1 (некоторые форматы — APE, WavPack).
+    // av_rescale_q корректно учитывает оба компонента time_base.
+    AVRational ms_tb = {1, 1000};
+    int64_t target_ts = av_rescale_q(positionMs, ms_tb,
+                                     formatCtx_->streams[audioStreamIndex_]->time_base);
 
     if (av_seek_frame(formatCtx_, audioStreamIndex_, target_ts, AVSEEK_FLAG_BACKWARD) < 0) {
         return false;
@@ -293,9 +267,6 @@ bool AudioDecoder::initSwrContext() {
     if (!codecCtx_) return false;
     if (outputSampleRate_ <= 0 || outputFormat_ == AV_SAMPLE_FMT_NONE) return false;
 
-    // SWR нужен всегда, если:
-    // 1. разные частоты / каналы / формат
-    // 2. источник planar, а целевой packed (очень частый случай для USB DAC)
     bool need_swr = (outputSampleRate_ != codecCtx_->sample_rate) ||
                     (outputChannels_   != codecCtx_->ch_layout.nb_channels) ||
                     (outputFormat_     != codecCtx_->sample_fmt) ||
@@ -314,7 +285,7 @@ bool AudioDecoder::initSwrContext() {
         out_layout = AV_CHANNEL_LAYOUT_STEREO;
 
     int ret = swr_alloc_set_opts2(&swrCtx_,
-                                  &out_layout,         outputFormat_,     outputSampleRate_,
+                                  &out_layout,           outputFormat_,     outputSampleRate_,
                                   &codecCtx_->ch_layout, codecCtx_->sample_fmt, codecCtx_->sample_rate,
                                   0, nullptr);
     if (ret < 0) {
@@ -342,8 +313,6 @@ bool AudioDecoder::setOutputFormat(int sampleRate, int channels, AVSampleFormat 
     outputSampleRate_ = sampleRate;
     outputChannels_   = channels;
     outputFormat_     = fmt;
-    // If file is already open, build the SWR context immediately.
-    // If not yet open, initSwrContext() will be called lazily from openFile().
     if (codecCtx_) return initSwrContext();
     return true;
 }
