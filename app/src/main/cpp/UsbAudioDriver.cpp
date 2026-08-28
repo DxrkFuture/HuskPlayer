@@ -826,6 +826,7 @@ void UsbAudioEnhancedDriver::start() {
     stop_requested_     = false;
     underrun_count_     = 0;
     sample_accumulator_ = 0.0;
+    muted_.store(false, std::memory_order_relaxed);
 
     {
         int fade_samples = current_format_.sample_rate / 40;
@@ -833,6 +834,18 @@ void UsbAudioEnhancedDriver::start() {
         fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_in_total_.store(fade_samples, std::memory_order_relaxed);
     }
+
+    // FIX (click on track switch / sample-rate change): previously AudioOutput::open()
+    // pushed 100ms of literal silence into ring_buf_ before calling start(). fade_in_remaining_
+    // is decremented in fill_transfer_buffer() on ANY frames read from the ring buffer,
+    // silence or not — so the ~25ms fade-in envelope was entirely consumed while draining
+    // that pushed silence, and the real decoded audio (arriving up to 100ms later) started
+    // at full amplitude with no ramp: an audible click. arm_prebuffer() makes
+    // fill_transfer_buffer() return synthesized silence via memset() while waiting for real
+    // data to cross the threshold — that path returns BEFORE the fade-in logic runs, so the
+    // envelope stays intact until actual audio is what's being read. Same mechanism
+    // flush_ring_buffer() already uses for seeks; this just applies it to a fresh start too.
+    arm_prebuffer(20);
 
     LOGI("start: submitting ISO pipeline...");
 
@@ -916,6 +929,84 @@ void UsbAudioEnhancedDriver::start() {
     LOGI("  %d audio transfers submitted", submitted);
 }
 
+// ─── mute / unmute ───────────────────────────────────────────────────────────
+// See the extended comment on the declarations in UsbAudioDriver.h for why
+// these exist: pause and track-switch now go through here instead of
+// stop()/start(), so the ISO transfer queue is never cancelled or resubmitted
+// for those cases — only the real teardown path (device disconnect, app exit,
+// genuine format change) still calls stop().
+
+void UsbAudioEnhancedDriver::mute() {
+    if (!running_.load(std::memory_order_relaxed)) {
+        LOGW("mute: not running, nothing to mute");
+        return;
+    }
+    if (muted_.load(std::memory_order_relaxed)) {
+        return; // already muted, no-op
+    }
+
+    int fade_samples = current_format_.sample_rate / 40;
+    if (fade_samples < 1024) fade_samples = 1024;
+    fade_out_remaining_.store(fade_samples, std::memory_order_relaxed);
+    fade_out_total_.store(fade_samples, std::memory_order_relaxed);
+
+    // Mark muted BEFORE the fade completes on purpose: fill_transfer_buffer()
+    // checks muted_ first, but only substitutes hard silence once
+    // fade_out_remaining_ has actually reached 0 — until then it falls through
+    // to the normal read+fade path below, so whatever's currently buffered
+    // still fades out smoothly rather than cutting instantly.
+    muted_.store(true, std::memory_order_release);
+
+    // Unblock any decode-thread call currently parked in push_audio_blocking()
+    // waiting for ring buffer space — there's nothing more to feed until
+    // unmute(), so let it return immediately instead of waiting out the buffer.
+    seek_interrupt_.store(true, std::memory_order_release);
+
+    LOGI("mute: fading to silence over %d samples, ISO pipeline stays alive", fade_samples);
+}
+
+void UsbAudioEnhancedDriver::unmute() {
+    if (!running_.load(std::memory_order_relaxed)) {
+        LOGW("unmute: not running — caller should start() instead");
+        return;
+    }
+
+    // Drop whatever's left in the ring buffer from before the mute (already
+    // faded to silence, no longer relevant) so the new track's real audio
+    // isn't preceded by stale leftover bytes.
+    if (ring_buf_) {
+        ring_buf_->reset();
+    }
+
+    // FIX (click/glitch on quick track-switch): cancel any fade-out still in
+    // progress from a preceding mute(). jobToJoin?.join() on the Kotlin side
+    // only guarantees the decode coroutine stopped — it says nothing about
+    // whether mute()'s ~25ms fade-out has actually finished playing out on
+    // this (still-running) event thread. If unmute() runs before that
+    // finishes, fade_out_remaining_/fade_out_total_ are left nonzero, and the
+    // fade-out block below (which checks them independently of muted_) can
+    // still apply a decaying envelope to the NEW track's freshly-arrived
+    // audio, stacked on top of the fade-in this function is about to arm.
+    // Explicitly zeroing both here makes unmute() unconditionally win.
+    fade_out_remaining_.store(0, std::memory_order_relaxed);
+    fade_out_total_.store(0, std::memory_order_relaxed);
+
+    seek_interrupt_.store(false, std::memory_order_release);
+    muted_.store(false, std::memory_order_release);
+
+    int fade_samples = current_format_.sample_rate / 40;
+    if (fade_samples < 1024) fade_samples = 1024;
+    fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
+    fade_in_total_.store(fade_samples, std::memory_order_relaxed);
+
+    // Same prebuffer gate a fresh start() uses: hold synthesized silence until
+    // real decoded audio has actually queued up, so the fade-in applies to the
+    // real attack of the new track instead of being consumed on nothing.
+    arm_prebuffer(20);
+
+    LOGI("unmute: ready for new audio, ISO pipeline was never interrupted");
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // PATCH v2: UsbAudioDriver.cpp — заменить функции stop(), setup_transfers(), start()
 //
@@ -970,6 +1061,7 @@ void UsbAudioEnhancedDriver::stop() {
     // Шаг 1: останавливаем подачу данных, разблокируем push_audio_blocking
     running_.store(false, std::memory_order_release);
     seek_interrupt_.store(true, std::memory_order_release);
+    muted_.store(true, std::memory_order_release);
 
     // Шаг 2: запускаем fade-out пока event thread ещё жив
     {
@@ -979,11 +1071,22 @@ void UsbAudioEnhancedDriver::stop() {
         fade_out_total_.store(fade_samples, std::memory_order_relaxed);
     }
 
-    // Шаг 3: ждём пока fade отыграет (25ms + 10ms запас).
+    // Шаг 3: ждём пока fade отыграет (fade duration + запас).
     // Event thread продолжает: callbacks → fill_transfer_buffer читает ring_buf,
     // применяет cosine fade. Когда ring_buf пуст — fade нулей = тишина.
+    //
+    // FIX: sleep duration теперь считается от реальной длительности fade_samples,
+    // а не хардкод 35ms. При низких sample rate (< ~29kHz) fade_samples упирается
+    // в floor 1024 и его длительность в ms превышает 35ms — раньше это обрезало
+    // fade на середине (щелчок). При обычных 44.1/48kHz+ это ~25ms + запас 10ms,
+    // как и было.
     if (event_thread_.joinable()) {
-        sleep_ms(35);
+        int fade_samples_for_sleep = current_format_.sample_rate / 40;
+        if (fade_samples_for_sleep < 1024) fade_samples_for_sleep = 1024;
+        int fade_ms = (current_format_.sample_rate > 0)
+                      ? (fade_samples_for_sleep * 1000) / current_format_.sample_rate
+                      : 25;
+        sleep_ms(fade_ms + 10);
     }
 
     // Шаг 4: теперь останавливаем event thread
@@ -1025,6 +1128,7 @@ void UsbAudioEnhancedDriver::stop() {
     // Сбрасываем флаги — при следующем start() не должны мешать
     seek_interrupt_.store(false, std::memory_order_relaxed);
     flush_pending_.store(false, std::memory_order_relaxed);
+    muted_.store(false, std::memory_order_relaxed);
 
     uint32_t uc = underrun_count_.load();
     if (uc > 0) LOGW("stop: %u underrun(s) occurred", uc);
@@ -1155,6 +1259,25 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
 
         ring_buf_->reset();  // сбрасываем оставшееся старое аудио
         return;
+    }
+
+    // FIX (crackle on stop/pause/track-switch): a fade-out (from stop() or mute())
+    // takes ~25ms to actually complete (fade_out_remaining_ counting down), but
+    // fade_out_total_ / muted_ stay set for as long as we want silence held —
+    // for stop() that's just the brief remainder of its sleep before the hard
+    // cutoff; for mute() it can be an arbitrary pause duration. Once the fade
+    // has finished, hold pure silence without reading ring_buf_ at all — don't
+    // drain it, don't count underruns, just wait for unmute() (or the cancel in
+    // stop()'s case).
+    if (muted_.load(std::memory_order_relaxed)) {
+        int fo_left = fade_out_remaining_.load(std::memory_order_relaxed);
+        if (fo_left == 0) {
+            std::memset(buf, 0, len);
+            return;
+        }
+        // else: fall through to the normal read+fade-out path below, which
+        // will consume fade_out_remaining_ down to 0 over the next few
+        // callbacks, fading whatever was still in ring_buf_ down to silence.
     }
 
     // FIX #1: prebuffer — тишина пока буфер не накоплен

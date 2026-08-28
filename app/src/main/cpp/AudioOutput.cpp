@@ -28,7 +28,20 @@ AudioOutput::~AudioOutput() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool AudioOutput::open(const AudioOutputConfig& config) {
-    close();
+    // FIX: removed the unconditional close() that used to run here. It only
+    // no-op'd when isOpen_ was already false, which held under the old design
+    // because pause/track-switch always called stopTransfers() (-> isOpen_ =
+    // false) before the next open(). mute() — used for pause/track-switch now
+    // — deliberately never touches isOpen_, since the device genuinely stays
+    // open (that's the whole point). With this call left in place, isOpen_
+    // stayed true forever, so EVERY open() call ran its own internal
+    // closeLibUsb() (full stop + libusb_exit) before openLibUsb()'s reuse
+    // logic ever got a chance to run — meaning the same-format "just unmute,
+    // don't touch the pipe" path was completely dead code; every track
+    // transition was silently doing a full re-enumeration regardless.
+    // openLibUsb() now fully owns this decision (reuse via unmute / real
+    // stop+reinit for a genuine format change / fresh init), so this
+    // unconditional close() has no reason to exist anymore.
 
     config_      = config;
     currentMode_ = config.mode;
@@ -225,68 +238,103 @@ bool AudioOutput::openLibUsb() {
     }
 
     restart_transfers:
-    // ── Выбор формата ─────────────────────────────────────────────────────────
+    // ── Выбор формata ─────────────────────────────────────────────────────────
     {
         bool want_dsd = false;
         const UsbAudioFormat* fmt = nullptr;
-        bool skip_format_switch = false;
+        bool pipe_is_running = reusingContext && usbDriver_->is_running();
+        bool same_format = false;
 
-        // При переиспользовании context: если alt setting тот же — НЕ делаем
-        // alt 0 → alt N переключение. Оно вызывает аппаратный поп ЦАПа и
-        // добавляет 350 мс задержки (sleep_ms в set_audio_format).
-        // Просто перезапускаем ISO трансферы с уже активным endpoint.
-        if (reusingContext) {
+        // NEW: keep the ISO pipe alive across track switches and pause instead
+        // of tearing it down every time. Repeatedly cancelling/resubmitting USB
+        // isochronous transfers turned out to produce an audible transient on
+        // real hardware even with a perfectly clean digital fade beforehand —
+        // confirmed via debug logs showing 0 underruns and correct fade timing
+        // on every stop(), yet the crackle persisted. The fix is architectural:
+        // don't stop() at all unless the format is actually changing.
+        //
+        // "same format" now means BOTH alt_setting AND sample_rate match — not
+        // just alt_setting. The old check only compared alt_setting, which
+        // meant a same-alt-setting sample-rate change (common on UAC2 devices
+        // where one alt-setting covers multiple rates via the clock source)
+        // silently never reached the device at all: set_audio_format() was
+        // skipped entirely, so the DAC kept running at the OLD rate while the
+        // app believed it had switched. Routing any real rate change through
+        // the full set_audio_format() path (below) fixes that as a side effect.
+        if (pipe_is_running) {
             fmt = usbDriver_->find_best_format(
                     config_.sampleRate, config_.bitsPerSample, want_dsd);
             if (fmt) {
                 const UsbAudioFormat& cur = usbDriver_->get_current_format();
-                if (fmt->alt_setting == cur.alt_setting) {
-                    skip_format_switch = true;
-                    LOGI("openLibUsb: same alt=%d — skipping alt switch, no pop",
-                         fmt->alt_setting);
+                same_format = (fmt->alt_setting == cur.alt_setting) &&
+                              (fmt->sample_rate == cur.sample_rate);
+            }
+        }
+
+        if (same_format) {
+            // Case 2: pipe already running, format identical — don't touch
+            // transfers, alt-setting, or the event thread at all. Just unmute;
+            // the caller's decode loop will start pushing the new track's
+            // audio into the same still-running ring buffer.
+            LOGI("openLibUsb: pipe already running, format unchanged (alt=%d, %d Hz) "
+                 "— reusing without interruption", fmt->alt_setting, fmt->sample_rate);
+            usbDriver_->unmute();
+            LOGI("USB Audio: track switched on live pipe, VID=0x%04X PID=0x%04X",
+                 config_.usbParams.vid, config_.usbParams.pid);
+            return true;
+        }
+
+        if (pipe_is_running) {
+            // Case 3: pipe running but format genuinely differs — changing the
+            // DAC's clock/alt-setting while transfers are live isn't safe, so a
+            // real stop is unavoidable here. This is the one case that still
+            // gets a hardware transient, same as it always would on any player,
+            // because the clock itself is changing, not just software state.
+            LOGI("openLibUsb: format changed while running — real stop required "
+                 "before re-negotiating (this is the one case still expected to "
+                 "produce a hardware transient)");
+            usbDriver_->stop();
+        }
+
+        // Case 1 (fresh start, or falling through from case 3 after a real
+        // stop): full format negotiation, same as before.
+        if (!fmt) {
+            fmt = usbDriver_->find_best_format(
+                    config_.sampleRate, config_.bitsPerSample, want_dsd);
+        }
+
+        if (!fmt) {
+            LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
+                 config_.sampleRate, config_.bitsPerSample);
+            for (const auto& f : usbDriver_->get_available_formats()) {
+                if (!f.is_dsd) {
+                    fmt = &f;
+                    LOGI("  falling back to: %s", f.name.c_str());
+                    break;
                 }
             }
         }
 
-        if (!skip_format_switch) {
-            if (!fmt) {
-                fmt = usbDriver_->find_best_format(
-                        config_.sampleRate, config_.bitsPerSample, want_dsd);
+        if (!fmt) {
+            LOGE("No usable audio format found on device");
+            if (!reusingContext) {
+                usbDriver_.reset();
+                libusb_exit(usbContext_);
+                usbContext_ = nullptr;
             }
+            return false;
+        }
 
-            if (!fmt) {
-                LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
-                     config_.sampleRate, config_.bitsPerSample);
-                for (const auto& f : usbDriver_->get_available_formats()) {
-                    if (!f.is_dsd) {
-                        fmt = &f;
-                        LOGI("  falling back to: %s", f.name.c_str());
-                        break;
-                    }
-                }
+        LOGI("Selected format: %s", fmt->name.c_str());
+
+        if (!usbDriver_->set_audio_format(*fmt)) {
+            LOGE("set_audio_format failed");
+            if (!reusingContext) {
+                usbDriver_.reset();
+                libusb_exit(usbContext_);
+                usbContext_ = nullptr;
             }
-
-            if (!fmt) {
-                LOGE("No usable audio format found on device");
-                if (!reusingContext) {
-                    usbDriver_.reset();
-                    libusb_exit(usbContext_);
-                    usbContext_ = nullptr;
-                }
-                return false;
-            }
-
-            LOGI("Selected format: %s", fmt->name.c_str());
-
-            if (!usbDriver_->set_audio_format(*fmt)) {
-                LOGE("set_audio_format failed");
-                if (!reusingContext) {
-                    usbDriver_.reset();
-                    libusb_exit(usbContext_);
-                    usbContext_ = nullptr;
-                }
-                return false;
-            }
+            return false;
         }
     }
 
@@ -311,11 +359,11 @@ bool AudioOutput::openLibUsb() {
         LOGW("setup_feedback failed — continuing without adaptive rate");
     }
 
-    // Заполняем буфер 100 мс тишины, чтобы первые колбэки не остались без данных
-    size_t silence_bytes = (config_.sampleRate * 2 * (config_.bitsPerSample / 8) * 100) / 1000;
-    std::vector<uint8_t> silence(silence_bytes, 0);
-    usbDriver_->push_audio(silence.data(), silence_bytes);
-
+    // FIX: previously pushed 100ms of literal silence into ring_buf_ here before start().
+    // That caused an audible click on every track switch — see the comment in
+    // UsbAudioEnhancedDriver::start() for the full explanation. start() now arms its own
+    // prebuffer gate, which covers the "don't underrun on the very first callback" goal
+    // this was trying to solve, without consuming the fade-in envelope on silence.
     usbDriver_->start();
 
     if (reusingContext) {

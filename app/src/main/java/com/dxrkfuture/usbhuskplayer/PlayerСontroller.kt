@@ -91,7 +91,10 @@ object PlayerController {
                 pausedTrackPath = _currentTrack.value?.path
                 pausedPositionMs = currentPos
 
-                withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
+                // NEW: pausePlayback() mutes (fades to silence) instead of a real
+                // stop — the USB isochronous pipe stays alive, so resume doesn't
+                // pay the hardware transient of cancelling/resubmitting transfers.
+                withContext(Dispatchers.IO) { GlobalUtils.pausePlayback() }
                 true
 
             } else {
@@ -127,7 +130,11 @@ object PlayerController {
             _currentTrack.value = track
             _currentIndex.value = next
             val result = withContext(Dispatchers.IO) {
-                GlobalUtils.stopPlayback()
+                // NEW: pausePlayback() mutes instead of a real stop, so
+                // playAudioFile()'s nativeInit() can reuse the still-running
+                // pipe when the new track's format matches (see
+                // AudioOutput::openLibUsb()'s "same_format" case).
+                GlobalUtils.pausePlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {
@@ -150,7 +157,8 @@ object PlayerController {
             _currentTrack.value = track
             _currentIndex.value = prev
             val result = withContext(Dispatchers.IO) {
-                GlobalUtils.stopPlayback()
+                // NEW: see playNext() above — mute instead of a real stop.
+                GlobalUtils.pausePlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {

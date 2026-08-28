@@ -14,7 +14,8 @@ class NativeAudioPlayer {
 
         @JvmStatic external fun nativeInit(
             filePath: String, device: String,
-            sampleRate: Int, channels: Int, bitDepth: Int
+            sampleRate: Int, channels: Int, bitDepth: Int,
+            startPositionMs: Long
         ): Boolean
 
         @JvmStatic external fun nativeDecodeAndPlay(bufferSize: Int): Int
@@ -24,6 +25,7 @@ class NativeAudioPlayer {
 
         @JvmStatic external fun nativeStop()
         @JvmStatic external fun nativeCleanup()
+        @JvmStatic external fun nativeMute()
 
         @JvmStatic external fun nativeSetVolume(device: String, volumePercent: Int): Boolean
 
@@ -79,12 +81,14 @@ class NativeAudioPlayer {
         deviceId: String,
         targetSampleRate: Int = 0,
         targetChannels: Int = 0,
-        targetBitDepth: Int = 0
+        targetBitDepth: Int = 0,
+        startPositionMs: Long = 0L
     ): Boolean {
         copyFfmpegLibs(context)
         isInitialized = nativeInit(
             audioFile.path, deviceId,
-            targetSampleRate, targetChannels, targetBitDepth
+            targetSampleRate, targetChannels, targetBitDepth,
+            startPositionMs
         )
         return isInitialized
     }
@@ -121,6 +125,20 @@ class NativeAudioPlayer {
     fun stop() {
         if (isInitialized) {
             nativeStop()
+        }
+    }
+
+    // NEW: used for pause and track-switch instead of stop(). Fades output to
+    // silence but keeps the USB isochronous pipe running — repeatedly
+    // cancelling/resubmitting ISO transfers was producing an audible crackle on
+    // real hardware even with a clean digital fade beforehand.
+    fun mute() {
+        if (isInitialized) {
+            try {
+                nativeMute()
+            } catch (e: Exception) {
+                logError("Failed to mute", e)
+            }
         }
     }
 

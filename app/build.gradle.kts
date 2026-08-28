@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 9
-        versionName = "1.5.3"
+        versionName = "1.6.0"
         
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -164,4 +164,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.navigation:navigation-compose:2.10.0")
 }

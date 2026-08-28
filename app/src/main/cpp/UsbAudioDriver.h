@@ -194,6 +194,34 @@ public:
     void stop();
     bool is_running() const { return running_.load(); }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // mute() / unmute()
+    //
+    // NEW: keep the isochronous pipe physically alive across pause and track
+    // switches instead of cancelling/resubmitting USB transfers every time.
+    // Repeatedly stopping and restarting the ISO stream turned out to produce
+    // an audible transient on real hardware even with a perfectly clean digital
+    // fade beforehand (confirmed: debug logs show 0 underruns and correct fade
+    // timing on every stop(), yet the crackle persisted) — the DAC's clock
+    // recovery loses/regains lock on the stream interruption itself, not on
+    // anything in the sample data. mute()/unmute() never touch running_,
+    // stop_requested_, or the transfer queue: they only change what
+    // fill_transfer_buffer() feeds the still-running pipe.
+    //
+    // mute(): fades currently-buffered real audio to silence (same envelope as
+    // stop()'s fade-out), then holds steady silence indefinitely.
+    // unmute(): clears stale ring buffer contents, re-arms the prebuffer gate
+    // and fade-in, exactly like a fresh start() — so new real audio ramps in
+    // cleanly once the caller's decode loop starts pushing it.
+    //
+    // real stop() (cancel transfers, join thread) is now reserved for actual
+    // device teardown: USB disconnect, app exit, or a genuine format/sample-rate
+    // change that requires a different alt-setting.
+    // ─────────────────────────────────────────────────────────────────────────
+    void mute();
+    void unmute();
+    bool is_muted() const { return muted_.load(std::memory_order_relaxed); }
+
     size_t  push_audio(const uint8_t* data, size_t size);
     ssize_t push_audio_blocking(const uint8_t* data, size_t size);
 
@@ -289,7 +317,14 @@ private:
     // seek_interrupt_: немедленно прерывает push_audio_blocking() из любого потока.
     // Взводится вместе с flush_pending_ в flush_ring_buffer().
     // Снимается в fill_transfer_buffer() из event_thread после обработки flush.
+    // Also set by mute() to unblock any in-flight write, and cleared by unmute().
     std::atomic<bool> seek_interrupt_{false};
+
+    // NEW: true from the moment mute() is called until unmute() clears it.
+    // fill_transfer_buffer() checks this (after any fade-out has finished) to
+    // hold steady digital silence without touching ring_buf_, while running_
+    // stays true and the ISO transfer queue keeps flowing uninterrupted.
+    std::atomic<bool> muted_{false};
 
     static void transfer_callback(libusb_transfer* transfer);
     static void feedback_callback(libusb_transfer* transfer);

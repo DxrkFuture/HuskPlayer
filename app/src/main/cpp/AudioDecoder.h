@@ -56,6 +56,12 @@ private:
     AudioStreamInfo streamInfo_;
     int64_t currentPts_ = 0;
 
+    // FIX: tracks whether we've sent the EOF flush packet (avcodec_send_packet with
+    // nullptr) to the codec. av_read_frame() hitting EOF only means the container is
+    // out of packets — the codec can still be holding buffered/delayed frames that
+    // need an explicit flush + drain to retrieve. Reset on openFile()/close()/seekTo().
+    bool eofSent_ = false;
+
     // Target output format for SWR resampling (0 = passthrough)
     int            outputSampleRate_ = 0;
     int            outputChannels_   = 0;
