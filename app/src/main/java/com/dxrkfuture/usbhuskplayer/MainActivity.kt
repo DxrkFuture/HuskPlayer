@@ -21,11 +21,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +40,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.NavHost
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AppSettings
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
@@ -59,11 +68,10 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val VOLUME_STEP = 10
-        const val VOLUME_MIN  = VolumeOverlayController.VOLUME_MIN
-        const val VOLUME_MAX  = VolumeOverlayController.VOLUME_MAX
+        const val VOLUME_MIN = VolumeOverlayController.VOLUME_MIN
+        const val VOLUME_MAX = VolumeOverlayController.VOLUME_MAX
     }
 
-    // ── Перехват аппаратных кнопок громкости ──────────────────────────────────
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
@@ -82,12 +90,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Подавляем системный звук «клика» от кнопок громкости
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
         if (!GlobalUtils.isPlaying.value) return super.onKeyUp(keyCode, event)
         return when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP,
-            KeyEvent.KEYCODE_VOLUME_DOWN -> true
+            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN -> true
             else -> super.onKeyUp(keyCode, event)
         }
     }
@@ -98,7 +104,6 @@ class MainActivity : ComponentActivity() {
         VolumeOverlayController.syncFromGlobal()
     }
 
-    // ── Launchers ─────────────────────────────────────────────────────────────
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {}
@@ -107,16 +112,12 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { checkPermissions() }
 
-    // Launcher для разрешения POST_NOTIFICATIONS (Android 13+)
     private val requestNotificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        if (!isGranted) {
-            logDebug("Notification permission denied")
-        }
+        if (!isGranted) logDebug("Notification permission denied")
     }
 
-    // ── USB BroadcastReceiver ─────────────────────────────────────────────────
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -125,7 +126,6 @@ class MainActivity : ComponentActivity() {
                     val dev: UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     dev?.let { handleUsbDeviceAttached(it) }
                 }
-
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     logDebug("USB detached — cleaning up native layer")
                     lifecycleScope.launch(Dispatchers.IO) {
@@ -135,18 +135,13 @@ class MainActivity : ComponentActivity() {
                         logDebug("USB detach cleanup done")
                     }
                 }
-
                 "com.dxrkfuture.usbhuskplayer.USB_PERMISSION" -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     @Suppress("DEPRECATION")
                     val device: UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     logDebug("USB permission: granted=$granted, device=${device?.deviceName}")
-
                     if (granted && device != null) {
-                        // Открываем устройство и передаём fd в нативный слой
                         openUsbAndPrepareNative(device)
-
-                        // Если трек уже был выбран до выдачи разрешения — возобновляем воспроизведение
                         val currentTrack = PlayerController.currentTrack.value
                         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
                         if (currentTrack != null) {
@@ -163,57 +158,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Вызывается при подключении USB-устройства.
-     * Проверяет разрешение → если нет, запрашивает (результат придёт в USB_PERMISSION).
-     * Если разрешение есть → открывает fd, передаёт в нативный слой, сохраняет deviceId.
-     */
     private fun handleUsbDeviceAttached(device: UsbDevice) {
         val isAudio = device.deviceClass == 1 ||
                 (0 until device.interfaceCount).any { device.getInterface(it).interfaceClass == 1 }
-
         if (!isAudio) {
             logDebug("USB attached (non-audio, skipping): ${device.deviceName}")
             return
         }
-
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-
         if (!usbManager.hasPermission(device)) {
             logDebug("USB audio attached, no permission yet — requesting")
             UsbAudioManager.requestPermission(device, this)
             return
         }
-
         openUsbAndPrepareNative(device)
     }
 
-    /**
-     * Сохраняет deviceId в БД при подключении USB-устройства.
-     * fd открывать здесь не нужно — GlobalUtils.playAudioFile() сделает это сам
-     * при нажатии play и вызовет nativeSetPendingUsbFd(). Двойное открытие одного
-     * USB-устройства вызывает конфликты на некоторых DAC.
-     */
     private fun openUsbAndPrepareNative(device: UsbDevice) {
         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
         val deviceName = "${device.manufacturerName ?: "Unknown"} ${device.productName ?: "USB Device"}".trim()
-
         logDebug("USB audio attached: $deviceName → $deviceId")
-
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val db = AppDatabase.getDatabase(applicationContext)
                 val current = db.appSettingsDao().getSettings()
-
                 if (current?.deviceId != deviceId) {
-                    val updated = current?.copy(deviceId = deviceId)
-                        ?: AppSettings(deviceId = deviceId)
+                    val updated = current?.copy(deviceId = deviceId) ?: AppSettings(deviceId = deviceId)
                     db.appSettingsDao().saveSettings(updated)
                     logDebug("Auto-saved USB device: $deviceName → $deviceId")
                 } else {
                     logDebug("USB device already saved: $deviceId")
                 }
-
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(
                         applicationContext,
@@ -238,10 +213,10 @@ class MainActivity : ComponentActivity() {
         }
         checkPermissions()
 
-        // Запрос разрешения на уведомления для Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
+                != PackageManager.PERMISSION_GRANTED
+            ) {
                 requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -251,7 +226,7 @@ class MainActivity : ComponentActivity() {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction("com.dxrkfuture.usbhuskplayer.USB_PERMISSION")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { // API 31+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             registerReceiver(usbReceiver, filter, RECEIVER_EXPORTED)
         } else {
             registerReceiver(usbReceiver, filter)
@@ -285,25 +260,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// ─── Enums ────────────────────────────────────────────────────────────────────
+// ─── Navigation items ─────────────────────────────────────────────────────────
 
-private enum class AppInitState { CHECKING, SETUP, READY }
-private enum class NavTab { LIBRARY, SEARCH, SETTINGS }
-private data class NavItem(val tab: NavTab, val icon: ImageVector, val label: String)
+private data class NavItem(val route: String, val icon: ImageVector, val label: String)
 
-private val navItems = listOf(
-    NavItem(NavTab.LIBRARY, Icons.Default.LibraryMusic, "Библиотека"),
-    NavItem(NavTab.SEARCH, Icons.Default.Search, "Поиск"),
-    NavItem(NavTab.SETTINGS, Icons.Default.Settings, "Настройки")
+private val bottomNavItems = listOf(
+    NavItem(Routes.LIBRARY, Icons.Default.LibraryMusic, "Библиотека"),
+    NavItem(Routes.SEARCH, Icons.Default.Search, "Поиск"),
+    NavItem(Routes.SETTINGS, Icons.Default.Settings, "Настройки")
 )
 
-// ─── Root composable ──────────────────────────────────────────────────────────
+// ─── Root ─────────────────────────────────────────────────────────────────────
+
+private enum class AppInitState { CHECKING, SETUP, READY }
 
 @Composable
 fun HuskPlayerApp() {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
+    val navController = rememberNavController()
 
     var initState by remember { mutableStateOf(AppInitState.CHECKING) }
     var deviceId by remember { mutableStateOf("") }
@@ -328,33 +304,39 @@ fun HuskPlayerApp() {
     }
 
     when (initState) {
-        AppInitState.CHECKING -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+        AppInitState.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        AppInitState.SETUP -> SetupScreen(onComplete = {
-            scope.launch {
-                val s = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
-                deviceId = s?.deviceId ?: ""
-                PlayerController.restoreFromDb(context)
-                initState = AppInitState.READY
-            }
-        })
-        AppInitState.READY -> MainScaffold(deviceId = deviceId)
+        AppInitState.SETUP -> {
+            SetupScreen(onComplete = {
+                scope.launch {
+                    val s = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
+                    deviceId = s?.deviceId ?: ""
+                    PlayerController.restoreFromDb(context)
+                    initState = AppInitState.READY
+                }
+            })
+        }
+        AppInitState.READY -> MainScaffold(
+            deviceId = deviceId,
+            navController = navController
+        )
     }
 }
 
-// ─── Main scaffold ────────────────────────────────────────────────────────────
-
 @Composable
-private fun MainScaffold(deviceId: String) {
+private fun MainScaffold(
+    deviceId: String,
+    navController: androidx.navigation.NavHostController
+) {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
 
-    var activeTab by rememberSaveable { mutableStateOf(NavTab.LIBRARY) }
-    var isPlayerExpanded by remember { mutableStateOf(false) }
-
+    var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     val currentTrack by PlayerController.currentTrack.collectAsState()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
 
     suspend fun resolveDeviceId(): String = if (deviceId.isNotBlank()) deviceId
     else withContext(Dispatchers.IO) { db.appSettingsDao().getSettings()?.deviceId ?: "" }
@@ -370,46 +352,95 @@ private fun MainScaffold(deviceId: String) {
         }
     }
 
-    // ── Весь экран в Box чтобы VolumeOverlay плавал поверх всего ─────────────
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Provide track selection to screens via composition local or just pass down
+    // For simplicity we keep the callback pattern inside the NavHost below.
 
-        // ── Основной Scaffold ─────────────────────────────────────────────────
+    Box(Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {
                 Column {
                     AnimatedVisibility(
-                        visible = currentTrack != null,
-                        enter = slideInVertically { it },
-                        exit = slideOutVertically { it }
+                        visible = currentTrack != null && !isPlayerExpanded,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
                     ) {
                         MiniPlayer(
                             deviceId = deviceId,
                             onExpand = { isPlayerExpanded = true }
                         )
                     }
-                    NavigationBar(tonalElevation = 4.dp) {
-                        navItems.forEach { item ->
+                    NavigationBar(
+                        tonalElevation = 0.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        bottomNavItems.forEach { item ->
+                            val selected = currentRoute == item.route ||
+                                    (item.route == Routes.SETTINGS && currentRoute?.startsWith("settings") == true)
                             NavigationBarItem(
-                                selected = activeTab == item.tab,
-                                onClick = { activeTab = item.tab },
-                                icon = { Icon(item.icon, item.label) },
-                                label = { Text(item.label) }
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(item.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) },
+                                alwaysShowLabel = true,
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
                 }
-            }
+            },
+            containerColor = MaterialTheme.colorScheme.background
         ) { innerPadding ->
-            Box(Modifier.fillMaxSize().padding(innerPadding)) {
-                when (activeTab) {
-                    NavTab.LIBRARY  -> LibraryScreen(onTrackSelected = ::onTrackSelected)
-                    NavTab.SEARCH   -> SearchScreen(onTrackSelected = ::onTrackSelected)
-                    NavTab.SETTINGS -> SettingsScreen()
+            // Nested NavHost for tabs — restoreState keeps LazyList scroll + selection
+            androidx.navigation.compose.NavHost(
+                navController = navController,
+                startDestination = Routes.LIBRARY,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                composable(Routes.LIBRARY) {
+                    LibraryScreen(onTrackSelected = ::onTrackSelected)
+                }
+                composable(Routes.SEARCH) {
+                    SearchScreen(onTrackSelected = ::onTrackSelected)
+                }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        onNavigatePlayer = { navController.navigate(Routes.SETTINGS_PLAYER) },
+                        onNavigateContent = { navController.navigate(Routes.SETTINGS_CONTENT) },
+                        onNavigateAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
+                        onNavigateDebug = { navController.navigate(Routes.SETTINGS_DEBUG) }
+                    )
+                }
+                composable(Routes.SETTINGS_PLAYER) {
+                    PlayerAudioSettings(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_CONTENT) {
+                    ContentSettings(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_ABOUT) {
+                    AboutPage(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.SETTINGS_DEBUG) {
+                    DebugSettings(onBack = { navController.popBackStack() })
                 }
             }
         }
 
-        // ── VolumeOverlay — поверх всего, прижат к верху с отступом статус-бара
         VolumeOverlay(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -419,9 +450,11 @@ private fun MainScaffold(deviceId: String) {
         )
     }
 
-    // ── Expanded player ───────────────────────────────────────────────────────
     if (isPlayerExpanded) {
-        ExpandedPlayer(deviceId = deviceId, onDismiss = { isPlayerExpanded = false })
+        ExpandedPlayer(
+            deviceId = deviceId,
+            onDismiss = { isPlayerExpanded = false }
+        )
     }
 }
 

@@ -39,11 +39,8 @@ fun PlaybackSeekBar(
     val scope = rememberCoroutineScope()
 
     val animatable = remember { Animatable(0f) }
-
-    // Целевая фракция после seek (блокировка до подтверждения)
     var seekTargetFraction by remember { mutableFloatStateOf(-1f) }
 
-    // ── Загрузка длительности при смене трека ─────────────────────────────
     LaunchedEffect(currentTrack?.path) {
         playbackPositionMs = 0L
         seekTargetFraction = -1f
@@ -63,9 +60,6 @@ fun PlaybackSeekBar(
         durationMs = if (d > 0) d else 0L
     }
 
-    // ── Цикл обновления позиции (каждые 500 мс) ───────────────────────────
-    // Отдельная корутина, которая только обновляет playbackPositionMs и
-    // вычисляет текущую целевую фракцию.
     val targetFractionState = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(currentTrack?.path) {
         while (true) {
@@ -88,28 +82,25 @@ fun PlaybackSeekBar(
         }
     }
 
-    // ── Анимация (реагирует на изменение targetFraction и isPlaying) ──────
     LaunchedEffect(targetFractionState.floatValue, isPlaying) {
         if (!isDragging && seekTargetFraction < 0f) {
             if (isPlaying) {
-                // Плавная анимация к цели
                 animatable.animateTo(
                     targetFractionState.floatValue,
                     animationSpec = tween(600)
                 )
             } else {
-                // При паузе: немедленно в текущую позицию (без анимации)
                 val currentPos = GlobalUtils.getCurrentPositionMs()
                 playbackPositionMs = currentPos
-                val currentFraction = if (durationMs > 0) (currentPos.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                val currentFraction = if (durationMs > 0) {
+                    (currentPos.toFloat() / durationMs).coerceIn(0f, 1f)
+                } else 0f
                 animatable.snapTo(currentFraction)
             }
         }
     }
 
-    // ── Логика seek (остаётся без изменений) ──────────────────────────────
     LaunchedEffect(currentTrack?.path) {
-        // Дополнительный наблюдатель за подтверждением seek
         while (true) {
             if (seekTargetFraction >= 0f) {
                 val newPos = GlobalUtils.getCurrentPositionMs()
@@ -124,11 +115,10 @@ fun PlaybackSeekBar(
         }
     }
 
-    // Отображаемая фракция (приоритет: драг, seekTarget, анимация)
     val displayFraction = when {
-        isDragging            -> dragFraction
+        isDragging -> dragFraction
         seekTargetFraction >= 0f -> seekTargetFraction
-        else                  -> animatable.value
+        else -> animatable.value
     }
 
     Column(modifier = modifier) {
@@ -148,7 +138,7 @@ fun PlaybackSeekBar(
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
                 activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ),
             modifier = Modifier.fillMaxWidth(),
         )

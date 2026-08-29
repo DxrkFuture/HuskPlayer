@@ -293,6 +293,16 @@ bool AudioOutput::openLibUsb() {
             LOGI("openLibUsb: format changed while running — real stop required "
                  "before re-negotiating (this is the one case still expected to "
                  "produce a hardware transient)");
+            // EXPERIMENTAL: try muting via the Feature Unit before the alt-switch
+            // sequence. stop() already fades cleanly to digital silence with 0
+            // underruns before the alt-switch even begins (confirmed via logs),
+            // so the remaining click isn't a fade-timing issue — it's the DAC
+            // reacting to the alt-setting/clock SET_CUR control transfers
+            // themselves. If this hardware's MUTE_CONTROL gates the analog
+            // output stage (rather than just digital gain, same as volume=0),
+            // this should suppress that. Not fatal if unsupported — proceeds
+            // with the format change either way.
+            usbDriver_->set_hw_mute(true);
             usbDriver_->stop();
         }
 
@@ -365,6 +375,14 @@ bool AudioOutput::openLibUsb() {
     // prebuffer gate, which covers the "don't underrun on the very first callback" goal
     // this was trying to solve, without consuming the fade-in envelope on silence.
     usbDriver_->start();
+
+    // EXPERIMENTAL: release the Feature Unit mute set before the alt-switch (see
+    // the set_hw_mute(true) call above). By now the ISO pipeline is submitting a
+    // clean, silent stream on the new format (prebuffer gate holding), so the
+    // hardware's own unmute event lands on silence rather than colliding with
+    // an amplitude jump — the fade-in ramps up over real audio moments later.
+    // No-op if this device didn't have hw mute engaged (fresh/first-time open).
+    usbDriver_->set_hw_mute(false);
 
     if (reusingContext) {
         LOGI("USB Audio restarted (reused context): VID=0x%04X PID=0x%04X",

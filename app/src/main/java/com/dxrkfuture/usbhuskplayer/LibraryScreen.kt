@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,10 +32,11 @@ import java.util.concurrent.TimeUnit
 
 @Composable
 fun LibraryScreen(onTrackSelected: (AudioFile) -> Unit) {
-    val context = LocalContext.current
     val trackList by PlayerController.trackList.collectAsState()
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
+
+    // rememberSaveable + navigation restoreState = scroll position survives tab switches
     val listState = rememberLazyListState()
 
     Column(
@@ -42,24 +44,24 @@ fun LibraryScreen(onTrackSelected: (AudioFile) -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Header
+        // Minimal header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalAlignment = Alignment.Bottom
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Библиотека",
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
             if (trackList.isNotEmpty()) {
                 Text(
-                    text = "${trackList.size} треков",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    text = "${trackList.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -70,26 +72,32 @@ fun LibraryScreen(onTrackSelected: (AudioFile) -> Unit) {
                     Icon(
                         Icons.Default.MusicNote,
                         contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
+                        modifier = Modifier.size(56.dp),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
                         "Нет треков",
-                        fontSize = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                     )
                     Text(
                         "Добавьте папку в настройках",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
         } else {
-            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 8.dp)) {
-                itemsIndexed(trackList, key = { _, t -> t.path }) { index, track ->
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                itemsIndexed(
+                    items = trackList,
+                    key = { _, t -> t.path }
+                ) { index, track ->
                     TrackRow(
                         track = track,
                         isActive = currentTrack?.path == track.path,
@@ -98,9 +106,9 @@ fun LibraryScreen(onTrackSelected: (AudioFile) -> Unit) {
                     )
                     if (index < trackList.size - 1) {
                         HorizontalDivider(
-                            modifier = Modifier.padding(start = 76.dp),
-                            thickness = 0.4.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                            modifier = Modifier.padding(start = 72.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                         )
                     }
                 }
@@ -134,18 +142,18 @@ private fun TrackRow(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .background(
-                if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.12f)
+                if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.18f)
                 else MaterialTheme.colorScheme.background
             )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Thumbnail
+        // Cover
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) {
             if (cover != null) {
@@ -159,7 +167,7 @@ private fun TrackRow(
                 Icon(
                     Icons.Default.MusicNote,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -168,14 +176,13 @@ private fun TrackRow(
         Spacer(Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            // Title row with quality badge
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = track.name,
-                    fontSize = 15.sp,
+                    style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onBackground,
+                    else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -183,12 +190,11 @@ private fun TrackRow(
                 Spacer(Modifier.width(6.dp))
                 QualityBadge(sampleRate, bitDepth)
             }
-            // Artist + duration
             Row(modifier = Modifier.padding(top = 2.dp)) {
                 Text(
                     text = track.metadata["artist"] ?: "Неизвестный",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -196,8 +202,8 @@ private fun TrackRow(
                 if (durationMs > 0) {
                     Text(
                         text = formatDuration(durationMs),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
             }
@@ -213,29 +219,31 @@ private fun QualityBadge(sampleRate: Int, bitDepth: Int) {
         if (bitDepth > 0) append("${bitDepth}bit")
         if (sampleRate > 0) {
             if (isNotEmpty()) append("/")
-            append(when {
-                sampleRate >= 352800 -> "352.8"
-                sampleRate >= 192000 -> "192"
-                sampleRate >= 176400 -> "176.4"
-                sampleRate >= 96000 -> "96"
-                sampleRate >= 88200 -> "88.2"
-                sampleRate >= 48000 -> "48"
-                else -> "44.1"
-            })
+            append(
+                when {
+                    sampleRate >= 352800 -> "352.8"
+                    sampleRate >= 192000 -> "192"
+                    sampleRate >= 176400 -> "176.4"
+                    sampleRate >= 96000 -> "96"
+                    sampleRate >= 88200 -> "88.2"
+                    sampleRate >= 48000 -> "48"
+                    else -> "44.1"
+                }
+            )
         }
     }
     Surface(
-        shape = RoundedCornerShape(3.dp),
-        color = if (hiRes) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-        else MaterialTheme.colorScheme.surfaceVariant
+        shape = RoundedCornerShape(4.dp),
+        color = if (hiRes) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        else MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Text(
             text = label,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
             color = if (hiRes) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
         )
     }
 }

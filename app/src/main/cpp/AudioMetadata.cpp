@@ -146,8 +146,18 @@ AudioMetadataNative AudioMetadataScanner::scanFile(const std::string& filepath) 
     metadata.channels = codecPar->ch_layout.nb_channels;
 
     // Битовая глубина
+    // FIX: av_get_bytes_per_sample(sampleFormat) reflects the CONTAINER FFmpeg
+    // decoded into (S32 for both a 24-bit and a genuine 32-bit FLAC -- there's
+    // no native 24-bit sample format in FFmpeg), not the file's true encoded
+    // bit depth. This is the scanner that populates the library DB, so this
+    // is what was showing "32bit" quality badges for actually-24-bit files.
+    // codecPar->bits_per_raw_sample carries the true encoded depth when the
+    // codec provides it (FLAC does) -- it's present directly on
+    // AVCodecParameters, no need to open a full AVCodecContext just for this.
     AVSampleFormat sampleFormat = (AVSampleFormat)codecPar->format;
-    if (sampleFormat != AV_SAMPLE_FMT_NONE) {
+    if (codecPar->bits_per_raw_sample > 0) {
+        metadata.bitDepth = codecPar->bits_per_raw_sample;
+    } else if (sampleFormat != AV_SAMPLE_FMT_NONE) {
         metadata.bitDepth = av_get_bytes_per_sample(sampleFormat) * 8;
     } else {
         metadata.bitDepth = 0;

@@ -21,15 +21,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AppSettings
 import com.dxrkfuture.usbhuskplayer.Utils.AudioDevice
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.MusicFolder
-import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,7 +39,7 @@ fun SetupScreen(onComplete: () -> Unit) {
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableIntStateOf(0) }           // 0=device, 1=folder, 2=scan
+    var step by remember { mutableIntStateOf(0) }
     var audioDevices by remember { mutableStateOf<List<AudioDevice>>(emptyList()) }
     var selectedDevice by remember { mutableStateOf<AudioDevice?>(null) }
     var isLoadingDevices by remember { mutableStateOf(true) }
@@ -53,7 +50,6 @@ fun SetupScreen(onComplete: () -> Unit) {
     var scanDone by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    // Load devices
     LaunchedEffect(Unit) {
         try {
             audioDevices = GlobalUtils.getAudioDevices()
@@ -76,25 +72,25 @@ fun SetupScreen(onComplete: () -> Unit) {
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             Color.Transparent
                         )
                     )
                 )
-                .padding(horizontal = 24.dp, vertical = 40.dp),
+                .padding(horizontal = 24.dp, vertical = 36.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Column {
                 Text(
                     text = "Husk Player",
-                    fontSize = 28.sp,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                     text = "Первоначальная настройка",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -123,23 +119,22 @@ fun SetupScreen(onComplete: () -> Unit) {
                                 when {
                                     done -> MaterialTheme.colorScheme.primary
                                     active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHighest
                                 }
                             )
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = label,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (active || done) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }
         }
 
-        // Content
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -178,12 +173,11 @@ fun SetupScreen(onComplete: () -> Unit) {
             Text(
                 text = it,
                 color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 24.dp)
             )
         }
 
-        // Actions
-        // Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -191,34 +185,33 @@ fun SetupScreen(onComplete: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (step == 0) {
-                // Шаг выбора устройства: две кнопки
-                Button(
+                OutlinedButton(
                     onClick = {
-                        // Выбрано "Мне только посмотреть" – пропускаем выбор устройства
                         selectedDevice = null
                         step = 1
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Мне только посмотреть")
                 }
                 Button(
                     onClick = {
-                        // Обычное "Далее" с выбранным устройством
                         if (selectedDevice != null) step = 1
                         else error = "Выберите аудиоустройство"
                     },
                     modifier = Modifier.weight(1f),
-                    enabled = selectedDevice != null
+                    enabled = selectedDevice != null,
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Далее")
                 }
             } else {
-                // Шаги 1 и 2: стандартные кнопки "Назад" и "Далее"/"Готово"
                 if (step > 0 && !isScanning) {
                     OutlinedButton(
                         onClick = { step-- },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
                     ) { Text("Назад") }
                 }
 
@@ -226,13 +219,11 @@ fun SetupScreen(onComplete: () -> Unit) {
                     onClick = {
                         when (step) {
                             1 -> {
-                                // Переход к сканированию
                                 step = 2
                                 isScanning = true
                                 scanDone = false
                                 scope.launch {
                                     try {
-                                        // Сохраняем настройки, учитывая возможность null-устройства
                                         val deviceId = selectedDevice?.id ?: "default"
                                         val settings = AppSettings(
                                             id = 0,
@@ -264,16 +255,13 @@ fun SetupScreen(onComplete: () -> Unit) {
                                 }
                             }
                             2 -> {
-                                if (scanDone) onComplete()
-                                else if (!isScanning) onComplete()
+                                if (scanDone || !isScanning) onComplete()
                             }
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    enabled = !isScanning && when (step) {
-                        1 -> true // для перехода на сканирование всегда можно, даже без выбранного устройства
-                        else -> true
-                    }
+                    enabled = !isScanning,
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
                         when {
@@ -300,14 +288,13 @@ private fun DeviceStep(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             "Аудиоустройство",
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 18.sp,
-            modifier = Modifier.padding(bottom = 4.dp)
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold
         )
         Text(
             "Выберите USB DAC для воспроизведения",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Row(
@@ -315,7 +302,11 @@ private fun DeviceStep(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Доступные устройства", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(
+                "Доступные устройства",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium
+            )
             IconButton(onClick = onRefresh, enabled = !isLoading) {
                 if (isLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Default.Refresh, "Обновить", Modifier.size(20.dp))
@@ -325,6 +316,7 @@ private fun DeviceStep(
         if (devices.isEmpty() && !isLoading) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
                 )
@@ -332,7 +324,7 @@ private fun DeviceStep(
                 Text(
                     "USB аудиоустройства не найдены. Подключите DAC и нажмите обновить.",
                     modifier = Modifier.padding(16.dp),
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
@@ -343,11 +335,13 @@ private fun DeviceStep(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { onSelect(device) },
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (isSelected)
                         MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                )
+                    else MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                elevation = CardDefaults.cardElevation(0.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -357,16 +351,20 @@ private fun DeviceStep(
                         Icons.Default.Usb,
                         contentDescription = null,
                         tint = if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(device.name, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        Text(
+                            device.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
                         Text(
                             device.description,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (isSelected) {
@@ -388,14 +386,13 @@ private fun FolderStep(folder: String, onFolderChange: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             "Папка с музыкой",
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 18.sp,
-            modifier = Modifier.padding(bottom = 4.dp)
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold
         )
         Text(
             "Укажите путь к папке с аудиофайлами",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedTextField(
             value = folder,
@@ -404,12 +401,13 @@ private fun FolderStep(folder: String, onFolderChange: (String) -> Unit) {
             leadingIcon = { Icon(Icons.Default.Folder, null) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
         )
         Text(
             "По умолчанию: /storage/emulated/0/Music",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         )
     }
 }
@@ -424,11 +422,12 @@ private fun ScanStep(isScanning: Boolean, progress: Int, total: Int, done: Boole
         Spacer(Modifier.height(16.dp))
         if (isScanning) {
             CircularProgressIndicator(Modifier.size(64.dp), strokeWidth = 4.dp)
-            Text("Сканирование...", fontWeight = FontWeight.SemiBold)
+            Text("Сканирование...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (total > 0) {
                 Text(
                     "$progress / $total файлов",
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 LinearProgressIndicator(
                     progress = { if (total > 0) progress.toFloat() / total else 0f },
@@ -442,10 +441,11 @@ private fun ScanStep(isScanning: Boolean, progress: Int, total: Int, done: Boole
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(64.dp)
             )
-            Text("Готово!", fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+            Text("Готово!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             Text(
                 "Найдено $total треков",
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

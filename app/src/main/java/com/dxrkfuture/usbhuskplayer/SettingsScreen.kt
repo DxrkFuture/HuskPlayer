@@ -24,46 +24,27 @@ import com.dxrkfuture.usbhuskplayer.Utils.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.graphics.drawable.Icon
-import androidx.annotation.DrawableRes
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.res.painterResource
 import java.io.File
 import com.dxrkfuture.usbhuskplayer.BuildConfig
 
-
-private enum class SettingsPage { MAIN, PLAYER_AUDIO, CONTENT, ABOUT, DEBUG }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen() {
-    var page by remember { mutableStateOf(SettingsPage.MAIN) }
-
-    when (page) {
-        SettingsPage.MAIN -> SettingsMain(
-            onPlayerAudio = { page = SettingsPage.PLAYER_AUDIO },
-            onContent = { page = SettingsPage.CONTENT },
-            onAbout = { page = SettingsPage.ABOUT },
-            onDebug = { page = SettingsPage.DEBUG }
-        )
-        SettingsPage.PLAYER_AUDIO -> PlayerAudioSettings(onBack = { page = SettingsPage.MAIN })
-        SettingsPage.CONTENT -> ContentSettings(onBack = { page = SettingsPage.MAIN })
-        SettingsPage.ABOUT -> AboutPage(onBack = { page = SettingsPage.MAIN })
-        SettingsPage.DEBUG -> DebugSettings(onBack = { page = SettingsPage.MAIN })
-    }
-}
-
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsMain(
-    onPlayerAudio: () -> Unit,
-    onContent: () -> Unit,
-    onAbout: () -> Unit,
-    onDebug: () -> Unit
+fun SettingsScreen(
+    onNavigatePlayer: () -> Unit,
+    onNavigateContent: () -> Unit,
+    onNavigateAbout: () -> Unit,
+    onNavigateDebug: () -> Unit
 ) {
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Настройки") }) }
+        topBar = {
+            TopAppBar(
+                title = { Text("Настройки") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
@@ -71,21 +52,21 @@ private fun SettingsMain(
                 .padding(padding)
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             SettingsGroup("Плеер") {
                 SettingsItem(
                     icon = Icons.Default.Headset,
                     title = "Плеер и аудио",
                     subtitle = "Устройство, буфер, передискретизация",
-                    onClick = onPlayerAudio
+                    onClick = onNavigatePlayer
                 )
                 SettingsItem(
                     icon = Icons.Default.LibraryMusic,
                     title = "Контент",
                     subtitle = "Папки с музыкой",
-                    onClick = onContent
+                    onClick = onNavigateContent
                 )
             }
             SettingsGroup("Приложение") {
@@ -93,15 +74,16 @@ private fun SettingsMain(
                     icon = Icons.Default.Info,
                     title = "О приложении",
                     subtitle = "Версия, разработчик",
-                    onClick = onAbout
+                    onClick = onNavigateAbout
                 )
                 SettingsItem(
                     icon = Icons.Default.BugReport,
                     title = "Отладка",
                     subtitle = "Логирование, диагностика",
-                    onClick = onDebug
+                    onClick = onNavigateDebug
                 )
             }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -111,16 +93,19 @@ private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> 
     Column {
         Text(
             title.uppercase(),
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
-            letterSpacing = 1.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
         )
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(0.4f))
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(0.dp)
         ) {
             Column(content = content)
         }
@@ -144,14 +129,27 @@ private fun SettingsItem(
             Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                icon,
+                null,
+                Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Icon(Icons.AutoMirrored.Filled.ArrowForwardIos, null, Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurface.copy(0.3f))
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForwardIos,
+                null,
+                Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            )
         }
     }
 }
@@ -160,7 +158,7 @@ private fun SettingsItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerAudioSettings(onBack: () -> Unit) {
+fun PlayerAudioSettings(onBack: () -> Unit) {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
@@ -179,9 +177,6 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
             val devices = GlobalUtils.getAudioDevices()
             audioDevices = devices
             isLoadingDevices = false
-            // После обновления списка устройств — восстанавливаем выбранное,
-            // если selectedDevice уже был задан (например после первой загрузки).
-            // Это нужно на случай нажатия кнопки «Обновить».
             val current = selectedDevice
             if (current != null) {
                 selectedDevice = devices.find { it.id == current.id } ?: current
@@ -192,24 +187,18 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         val settings = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
         bufferSize = settings?.bufferSize?.toString() ?: "1024"
-
-        // Загружаем устройства и сразу восстанавливаем сохранённый выбор
         isLoadingDevices = true
         val devices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
         audioDevices = devices
         isLoadingDevices = false
-
-        // Восстанавливаем выбранное устройство из базы данных
         val savedDeviceId = settings?.deviceId
         if (!savedDeviceId.isNullOrBlank()) {
             selectedDevice = devices.find { it.id == savedDeviceId }
-            if (selectedDevice == null) {
-                logDebug("Saved deviceId '$savedDeviceId' not found in current device list")
-            }
         }
-
         val saved = withContext(Dispatchers.IO) { db.resampleSettingsDao().getSettings() }
-        saved?.let { resampleSettings = ResampleSettings(it.sampleRateMap, it.bitDepthMap, it.formatMap) }
+        saved?.let {
+            resampleSettings = ResampleSettings(it.sampleRateMap, it.bitDepthMap, it.formatMap)
+        }
     }
 
     Scaffold(
@@ -222,39 +211,51 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    if (isSaving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else TextButton(onClick = {
-                        scope.launch {
-                            isSaving = true
-                            try {
-                                val dev = selectedDevice ?: run { isSaving = false; return@launch }
-                                val buf = bufferSize.toIntOrNull() ?: 1024
-                                val current = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
-                                withContext(Dispatchers.IO) {
-                                    db.appSettingsDao().saveSettings(
-                                        (current ?: AppSettings(0, dev.id, "", "", false)).copy(
-                                            deviceId = dev.id,
-                                            bufferSize = buf
+                    if (isSaving) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = {
+                            scope.launch {
+                                isSaving = true
+                                try {
+                                    val dev = selectedDevice ?: run {
+                                        isSaving = false
+                                        return@launch
+                                    }
+                                    val buf = bufferSize.toIntOrNull() ?: 1024
+                                    val current = withContext(Dispatchers.IO) {
+                                        db.appSettingsDao().getSettings()
+                                    }
+                                    withContext(Dispatchers.IO) {
+                                        db.appSettingsDao().saveSettings(
+                                            (current ?: AppSettings(0, dev.id, "", "", false)).copy(
+                                                deviceId = dev.id,
+                                                bufferSize = buf
+                                            )
                                         )
-                                    )
-                                    db.resampleSettingsDao().saveSettings(
-                                        ResampleSettingsEntity(
-                                            0,
-                                            resampleSettings.sampleRateMap,
-                                            resampleSettings.bitDepthMap,
-                                            resampleSettings.formatMap
+                                        db.resampleSettingsDao().saveSettings(
+                                            ResampleSettingsEntity(
+                                                0,
+                                                resampleSettings.sampleRateMap,
+                                                resampleSettings.bitDepthMap,
+                                                resampleSettings.formatMap
+                                            )
                                         )
-                                    )
+                                    }
+                                    Toast.makeText(context, "Сохранено", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    isSaving = false
                                 }
-                                Toast.makeText(context, "Сохранено", Toast.LENGTH_SHORT).show()
-                            } finally {
-                                isSaving = false
                             }
-                        }
-                    }) { Text("Сохранить") }
-                }
+                        }) { Text("Сохранить") }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
             )
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
@@ -266,26 +267,39 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
         ) {
             Spacer(Modifier.height(4.dp))
 
-            // Device selection
             SectionTitle("Аудиоустройство")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                elevation = CardDefaults.cardElevation(0.dp)
+            ) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             selectedDevice?.name ?: "Не выбрано",
                             Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
                         IconButton(onClick = { loadDevices() }, enabled = !isLoadingDevices) {
-                            if (isLoadingDevices) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Default.Refresh, "Обновить", Modifier.size(20.dp))
+                            if (isLoadingDevices) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Refresh, "Обновить", Modifier.size(20.dp))
+                            }
                         }
                     }
                     if (audioDevices.isEmpty() && !isLoadingDevices) {
                         Text(
                             "Устройства не найдены",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     audioDevices.forEach { device ->
@@ -301,32 +315,42 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
                             )
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text(device.name, fontSize = 14.sp)
-                                Text(device.description, fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+                                Text(device.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    device.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Buffer size
             SectionTitle("Буфер воспроизведения")
             OutlinedTextField(
                 value = bufferSize,
                 onValueChange = { bufferSize = it },
                 label = { Text("Размер буфера (сэмплы)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
             )
 
-            // Resampling
             SectionTitle("Передискретизация")
             Card(
                 onClick = { resamplingExpanded = !resamplingExpanded },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                elevation = CardDefaults.cardElevation(0.dp)
             ) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Default.Tune, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Text("Настройки передискретизации", Modifier.weight(1f))
@@ -337,27 +361,51 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
                 }
             }
             if (resamplingExpanded) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Частоты дискретизации", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(0.dp)
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "Частоты дискретизации",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         resampleSettings.sampleRateMap.entries.forEach { (label, value) ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, Modifier.weight(1f), fontSize = 14.sp)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     if (value == 0) "Оригинал" else "$value Гц",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
                         HorizontalDivider()
-                        Text("Битность", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Битность",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         resampleSettings.bitDepthMap.entries.forEach { (label, value) ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, Modifier.weight(1f), fontSize = 14.sp)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     if (value == 0) "Оригинал" else "$value бит",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -365,7 +413,7 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -374,7 +422,7 @@ private fun PlayerAudioSettings(onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ContentSettings(onBack: () -> Unit) {
+fun ContentSettings(onBack: () -> Unit) {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
@@ -398,15 +446,25 @@ private fun ContentSettings(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Контент") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                }
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
+            FloatingActionButton(
+                onClick = { showAddDialog = true },
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
                 Icon(Icons.Default.Add, "Добавить папку")
             }
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
@@ -420,15 +478,29 @@ private fun ContentSettings(onBack: () -> Unit) {
             SectionTitle("Папки с музыкой")
 
             folders.forEach { path ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Folder, null, Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.primary)
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(0.dp)
+                ) {
+                    Row(
+                        Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Folder,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             path,
                             Modifier.weight(1f),
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -438,8 +510,11 @@ private fun ContentSettings(onBack: () -> Unit) {
                                 folders = folders.filter { it != path }
                             }
                         }) {
-                            Icon(Icons.Default.Delete, "Удалить",
-                                tint = MaterialTheme.colorScheme.error.copy(0.7f))
+                            Icon(
+                                Icons.Default.Delete,
+                                "Удалить",
+                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                            )
                         }
                     }
                 }
@@ -447,10 +522,18 @@ private fun ContentSettings(onBack: () -> Unit) {
 
             Spacer(Modifier.height(8.dp))
 
-            // Scan button
             if (isScanning) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(12.dp))
@@ -463,8 +546,8 @@ private fun ContentSettings(onBack: () -> Unit) {
                             )
                             Text(
                                 "$scanProgress / $scanTotal треков",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(0.6f)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -480,7 +563,10 @@ private fun ContentSettings(onBack: () -> Unit) {
                                 folders.forEach { folder ->
                                     GlobalUtils.scanMusicLibraryOptimized(
                                         folder,
-                                        onProgress = { cur, total -> scanProgress = cur; scanTotal = total },
+                                        onProgress = { cur, total ->
+                                            scanProgress = cur
+                                            scanTotal = total
+                                        },
                                         onBatchProcessed = {}
                                     )
                                 }
@@ -490,13 +576,15 @@ private fun ContentSettings(onBack: () -> Unit) {
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Обновить библиотеку")
                 }
             }
+            Spacer(Modifier.height(80.dp))
         }
     }
 
@@ -509,7 +597,8 @@ private fun ContentSettings(onBack: () -> Unit) {
                     value = newFolder,
                     onValueChange = { newFolder = it },
                     label = { Text("Путь к папке") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
                 )
             },
             confirmButton = {
@@ -528,7 +617,9 @@ private fun ContentSettings(onBack: () -> Unit) {
                     }
                 }) { Text("Добавить") }
             },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("Отмена") } }
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Отмена") }
+            }
         )
     }
 }
@@ -537,17 +628,17 @@ private fun ContentSettings(onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AboutPage(onBack: () -> Unit) {
+fun AboutPage(onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    // Получаем состояние дебага из твоего модуля
     val debugModule = remember { DebugModule.getInstance() }
     val isDebugEnabled by debugModule.getDebugStateFlow().collectAsState()
 
     val appVersion = remember {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0" }
-        catch (e: Exception) { "1.0" }
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (e: Exception) {
+            "1.0"
+        }
     }
 
     Scaffold(
@@ -555,23 +646,33 @@ private fun AboutPage(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("О приложении") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                }
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
             )
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState()), // Добавил скролл на всякий случай
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Логотип
-            Box(Modifier.size(96.dp).padding(4.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    painter = painterResource(id = R.drawable.husklogo),
+                    painter = androidx.compose.ui.res.painterResource(id = R.drawable.husklogo),
                     contentDescription = null,
                     modifier = Modifier.size(96.dp),
                     tint = MaterialTheme.colorScheme.primary
@@ -579,43 +680,65 @@ private fun AboutPage(onBack: () -> Unit) {
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Husk Player", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("Версия $appVersion", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+            Text(
+                "Husk Player",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                "Версия $appVersion",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Spacer(Modifier.height(32.dp))
-            Text("dxrkfuture", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            Text("Разработчик", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+            Text("dxrkfuture", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Text(
+                "Разработчик",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Spacer(Modifier.height(24.dp))
 
-            // Кнопка Доната
-            OutlinedButton(onClick = {
-                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://donate.stream/dxrkfuture"))
-                try { context.startActivity(intent) } catch (e: Exception) { }
-            }) {
-                Icon(Icons.Default.Favorite, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+            OutlinedButton(
+                onClick = {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://donate.stream/dxrkfuture")
+                    )
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                    }
+                },
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Icon(
+                    Icons.Default.Favorite,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.error
+                )
                 Spacer(Modifier.width(8.dp))
                 Text("Buy Me a Coffee")
             }
 
-            // КНОПКА "СООБЩИТЬ О БАГЕ"
-            // Показываем её либо в бета-версии, либо если включена отладка
             if (BuildConfig.IS_BETA || isDebugEnabled) {
                 Spacer(Modifier.height(12.dp))
                 TextButton(onClick = {
                     val emailIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                         type = "vnd.android.cursor.dir/email"
                         putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf("admin@dxrkfuture.ru"))
-                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Bug Report: Husk Player $appVersion")
-
+                        putExtra(
+                            android.content.Intent.EXTRA_SUBJECT,
+                            "Bug Report: Husk Player $appVersion"
+                        )
                         val body = StringBuilder()
                         body.append("Устройство: ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n")
                         body.append("Версия: $appVersion\n\n")
                         body.append("Описание проблемы:\n")
-
                         putExtra(android.content.Intent.EXTRA_TEXT, body.toString())
-
-                        // Если дебаг включен — пробуем прикрепить файл лога
                         if (isDebugEnabled) {
                             val logPath = debugModule.getLogFilePath()
                             val file = logPath?.let { File(it) }
@@ -631,7 +754,9 @@ private fun AboutPage(onBack: () -> Unit) {
                         }
                     }
                     try {
-                        context.startActivity(android.content.Intent.createChooser(emailIntent, "Отправить отчет через..."))
+                        context.startActivity(
+                            android.content.Intent.createChooser(emailIntent, "Отправить отчет через...")
+                        )
                     } catch (e: Exception) {
                         Toast.makeText(context, "Не найдено почтовое приложение", Toast.LENGTH_SHORT).show()
                     }
@@ -649,7 +774,7 @@ private fun AboutPage(onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DebugSettings(onBack: () -> Unit) {
+fun DebugSettings(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val debugModule = DebugModule.getInstance()
@@ -670,9 +795,13 @@ private fun DebugSettings(onBack: () -> Unit) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
             )
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
@@ -684,19 +813,29 @@ private fun DebugSettings(onBack: () -> Unit) {
         ) {
             Spacer(Modifier.height(4.dp))
 
-            // Переключатель отладки
-            Card(Modifier.fillMaxWidth()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                elevation = CardDefaults.cardElevation(0.dp)
+            ) {
                 Row(
                     Modifier.padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Включить отладку", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Включить отладку",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
                         Text(
                             "Запись логов в файл",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
@@ -712,19 +851,31 @@ private fun DebugSettings(onBack: () -> Unit) {
             }
 
             if (isDebugEnabled) {
-                // Путь к лог-файлу
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Файл лога", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(0.dp)
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Файл лога",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Text(
                             logPath ?: "Недоступно",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(0.7f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // Кнопка поделиться
                             Button(
                                 onClick = {
                                     try {
@@ -735,12 +886,16 @@ private fun DebugSettings(onBack: () -> Unit) {
                                                 "${context.packageName}.fileprovider",
                                                 file
                                             )
-                                            val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            val shareIntent = android.content.Intent(
+                                                android.content.Intent.ACTION_SEND
+                                            ).apply {
                                                 type = "text/plain"
                                                 putExtra(android.content.Intent.EXTRA_STREAM, uri)
                                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
-                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Отправить лог"))
+                                            context.startActivity(
+                                                android.content.Intent.createChooser(shareIntent, "Отправить лог")
+                                            )
                                         } else {
                                             Toast.makeText(context, "Лог-файл не найден", Toast.LENGTH_SHORT).show()
                                         }
@@ -748,18 +903,19 @@ private fun DebugSettings(onBack: () -> Unit) {
                                         Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
                                         logError("Share log failed", e)
                                     }
-                                }
+                                },
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.Default.Share, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Поделиться")
                             }
 
-                            // Кнопка очистить
                             Button(
                                 onClick = { showClearConfirmation = true },
                                 enabled = logPath != null && File(logPath!!).exists(),
                                 modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -773,29 +929,36 @@ private fun DebugSettings(onBack: () -> Unit) {
                     }
                 }
 
-                // Предупреждение о производительности
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer ?: MaterialTheme.colorScheme.secondaryContainer
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
                     ),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Warning, null, Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.error)
+                    Row(
+                        Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            "Включение отладки может снизить производительность и заполнить память устройства. Используйте только при необходимости.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(0.7f)
+                            "Включение отладки может снизить производительность. Используйте только при необходимости.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
                         )
                     }
                 }
             }
+            Spacer(Modifier.height(24.dp))
         }
     }
 
-    // Диалог подтверждения очистки
     if (showClearConfirmation) {
         AlertDialog(
             onDismissRequest = { showClearConfirmation = false },
@@ -827,15 +990,14 @@ private fun DebugSettings(onBack: () -> Unit) {
     }
 }
 
-
 @Composable
 private fun SectionTitle(text: String) {
     Text(
         text.uppercase(),
-        fontSize = 11.sp,
+        style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
-        letterSpacing = 1.sp,
+        letterSpacing = 0.8.sp,
         modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
     )
 }

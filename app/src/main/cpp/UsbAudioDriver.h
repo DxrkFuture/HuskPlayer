@@ -252,6 +252,16 @@ public:
     bool set_volume(int volume_percent);
     int  get_volume();
 
+    // EXPERIMENTAL: mute via the Feature Unit's MUTE_CONTROL (separate from
+    // VOLUME_CONTROL). Used around the one remaining click case -- a genuine
+    // format/bit-depth change that requires a real alt-setting switch and
+    // clock SET_CUR, which stop()'s fade-out can no longer help with since it
+    // completes cleanly before the alt-switch even starts. Not guaranteed to
+    // help: some hardware's MUTE_CONTROL only gates digital gain (same effect
+    // as volume=0), in which case it won't touch a transient that originates
+    // in the analog output stage's own PLL-relock reaction. Cheap to try.
+    bool set_hw_mute(bool mute);
+
     libusb_device_handle*  get_handle()         const { return handle_; }
     const UsbAudioFormat&  get_current_format() const { return current_format_; }
     uint32_t               underrun_count()     const { return underrun_count_.load(); }

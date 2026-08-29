@@ -15,7 +15,7 @@ android {
         targetSdk = 34
         versionCode = 9
         versionName = "1.6.0"
-        
+
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
             cmake {
@@ -149,6 +149,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.firebase.crashlytics.buildtools)
+    // runtime navigation — ок, но не тяни compose 2.10
     implementation(libs.androidx.navigation.runtime.android)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.junit.ktx)
@@ -164,5 +165,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("androidx.media:media:1.7.0")
-    implementation("androidx.navigation:navigation-compose:2.10.0")
+
+    // 2.10.0 требует compileSdk 37 + AGP 9.1 — у тебя 35 / 8.7.2
+    // 2.8.5 работает с compileSdk 34–35 и AGP 8.7
+    implementation("androidx.navigation:navigation-compose:2.8.5")
 }

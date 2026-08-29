@@ -1478,3 +1478,35 @@ int UsbAudioEnhancedDriver::get_volume() {
     }
     return 50;
 }
+
+bool UsbAudioEnhancedDriver::set_hw_mute(bool mute) {
+    if (!handle_ || feature_unit_id_ == 0) return false;
+
+    uint8_t data = mute ? 1 : 0;
+    // Feature Unit: MUTE_CONTROL (0x01) for master channel (0x01) — separate
+    // control selector from VOLUME_CONTROL (0x02) used in set_volume() above.
+    // MUTE_CONTROL's data payload is a single boolean byte, not a 2-byte value.
+    uint16_t wValue = (uint16_t)(0x0100 | 0x01);
+    uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)audio_interface_);
+
+    int r = libusb_control_transfer(handle_,
+                                    0x21, UAC1_SET_CUR, wValue, wIndex, &data, 1, 1000);
+    if (r == 1) {
+        LOGI("set_hw_mute: %s", mute ? "ON" : "OFF");
+        return true;
+    }
+
+    // UAC2 fallback
+    r = libusb_control_transfer(handle_,
+                                0x21, UAC2_CS_CUR, wValue, wIndex, &data, 1, 1000);
+    if (r == 1) {
+        LOGI("set_hw_mute: %s (UAC2)", mute ? "ON" : "OFF");
+        return true;
+    }
+
+    // Not fatal — some Feature Units don't implement MUTE_CONTROL at all.
+    // Caller should proceed with the format change regardless.
+    LOGW("set_hw_mute(%s) failed: %s — device may not support MUTE_CONTROL",
+         mute ? "true" : "false", libusb_error_name(r));
+    return false;
+}

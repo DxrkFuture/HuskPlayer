@@ -10,8 +10,8 @@
 // Лог на каждый пакет/фрейм = ~43-200+ write() syscall в секунду.
 // При переполнении logd-буфера блокируется на 1-5ms → периодические лаги.
 // Раскомментировать только для локального дебага, никогда не коммитить включённым.
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-// #define LOGD(...) ((void)0)
+// #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#define LOGD(...) ((void)0)
 
 AudioDecoder::AudioDecoder() : formatCtx_(nullptr), codecCtx_(nullptr),
                                packet_(nullptr), frame_(nullptr), swrCtx_(nullptr),
@@ -87,11 +87,26 @@ bool AudioDecoder::openFile(const std::string& filepath) {
     }
     streamInfo_.format     = codecCtx_->sample_fmt;
     streamInfo_.durationMs = (formatCtx_->duration * 1000LL) / AV_TIME_BASE;
-    streamInfo_.bitDepth   = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
 
-    LOGI("File opened: %s, rate=%d, channels=%d, format=%d",
+    // FIX: av_get_bytes_per_sample(sample_fmt) reflects the CONTAINER FFmpeg
+    // decoded into, not the file's actual encoded bit depth. There's no native
+    // 24-bit sample format in FFmpeg — a 24-bit FLAC decodes into
+    // AV_SAMPLE_FMT_S32 exactly the same as a genuine 32-bit source, so this
+    // always reported 24-bit content as "32-bit" (visible e.g. as a wrong
+    // quality badge in the library, and as bitDepth=32 in every log line).
+    // codecCtx_->bits_per_raw_sample carries the true encoded depth when the
+    // codec provides it (FLAC does); fall back to the container-derived value
+    // for codecs that don't set it (leaves prior behavior unchanged for those).
+    if (codecCtx_->bits_per_raw_sample > 0) {
+        streamInfo_.bitDepth = codecCtx_->bits_per_raw_sample;
+    } else {
+        streamInfo_.bitDepth = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
+    }
+
+    LOGI("File opened: %s, rate=%d, channels=%d, format=%d, bitDepth=%d (raw=%d)",
          filepath.c_str(), streamInfo_.sampleRate,
-         streamInfo_.channels, streamInfo_.format);
+         streamInfo_.channels, streamInfo_.format,
+         streamInfo_.bitDepth, codecCtx_->bits_per_raw_sample);
 
     return true;
 }
