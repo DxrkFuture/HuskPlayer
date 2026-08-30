@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -267,6 +268,7 @@ private data class NavItem(val route: String, val icon: ImageVector, val label: 
 private val bottomNavItems = listOf(
     NavItem(Routes.LIBRARY, Icons.Default.LibraryMusic, "Библиотека"),
     NavItem(Routes.SEARCH, Icons.Default.Search, "Поиск"),
+    NavItem(Routes.PLAYER, Icons.Default.PlayCircle, "Плеер"),
     NavItem(Routes.SETTINGS, Icons.Default.Settings, "Настройки")
 )
 
@@ -338,6 +340,9 @@ private fun MainScaffold(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+
     suspend fun resolveDeviceId(): String = if (deviceId.isNotBlank()) deviceId
     else withContext(Dispatchers.IO) { db.appSettingsDao().getSettings()?.deviceId ?: "" }
 
@@ -352,23 +357,101 @@ private fun MainScaffold(
         }
     }
 
-    // Provide track selection to screens via composition local or just pass down
-    // For simplicity we keep the callback pattern inside the NavHost below.
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    @Composable
+    fun TabNavHost(modifier: Modifier = Modifier) {
+        androidx.navigation.compose.NavHost(
+            navController = navController,
+            startDestination = Routes.LIBRARY,
+            modifier = modifier
+        ) {
+            composable(Routes.LIBRARY) {
+                LibraryScreen(onTrackSelected = ::onTrackSelected)
+            }
+            composable(Routes.SEARCH) {
+                SearchScreen(onTrackSelected = ::onTrackSelected)
+            }
+            composable(Routes.PLAYER) {
+                NowPlayingScreen(deviceId = deviceId)
+            }
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    onNavigatePlayer = { navController.navigate(Routes.SETTINGS_PLAYER) },
+                    onNavigateContent = { navController.navigate(Routes.SETTINGS_CONTENT) },
+                    onNavigateAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
+                    onNavigateDebug = { navController.navigate(Routes.SETTINGS_DEBUG) }
+                )
+            }
+            composable(Routes.SETTINGS_PLAYER) {
+                PlayerAudioSettings(onBack = { navController.popBackStack() })
+            }
+            composable(Routes.SETTINGS_CONTENT) {
+                ContentSettings(onBack = { navController.popBackStack() })
+            }
+            composable(Routes.SETTINGS_ABOUT) {
+                AboutPage(onBack = { navController.popBackStack() })
+            }
+            composable(Routes.SETTINGS_DEBUG) {
+                DebugSettings(onBack = { navController.popBackStack() })
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
-        Scaffold(
-            bottomBar = {
-                Column {
-                    AnimatedVisibility(
-                        visible = currentTrack != null && !isPlayerExpanded,
-                        enter = slideInVertically { it } + fadeIn(),
-                        exit = slideOutVertically { it } + fadeOut()
-                    ) {
-                        MiniPlayer(
-                            deviceId = deviceId,
-                            onExpand = { isPlayerExpanded = true }
+        if (isLandscape) {
+            // Landscape: NavigationRail left, content + mini-player right
+            Row(Modifier.fillMaxSize()) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    bottomNavItems.forEach { item ->
+                        val selected = currentRoute == item.route ||
+                                (item.route == Routes.SETTINGS && currentRoute?.startsWith("settings") == true)
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateTo(item.route) },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = { Text(item.label) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         )
                     }
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    TabNavHost(Modifier.fillMaxSize())
+                    Box(Modifier.align(Alignment.BottomCenter)) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = currentTrack != null && !isPlayerExpanded && currentRoute != Routes.PLAYER,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
+                            MiniPlayer(
+                                deviceId = deviceId,
+                                onExpand = { navigateTo(Routes.PLAYER) }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Portrait: nav bar only in Scaffold; mini-player floats over content
+            Scaffold(
+                bottomBar = {
                     NavigationBar(
                         tonalElevation = 0.dp,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -378,15 +461,7 @@ private fun MainScaffold(
                                     (item.route == Routes.SETTINGS && currentRoute?.startsWith("settings") == true)
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = {
-                                    navController.navigate(item.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onClick = { navigateTo(item.route) },
                                 icon = { Icon(item.icon, contentDescription = item.label) },
                                 label = { Text(item.label) },
                                 alwaysShowLabel = true,
@@ -400,43 +475,27 @@ private fun MainScaffold(
                             )
                         }
                     }
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.background
-        ) { innerPadding ->
-            // Nested NavHost for tabs — restoreState keeps LazyList scroll + selection
-            androidx.navigation.compose.NavHost(
-                navController = navController,
-                startDestination = Routes.LIBRARY,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                composable(Routes.LIBRARY) {
-                    LibraryScreen(onTrackSelected = ::onTrackSelected)
-                }
-                composable(Routes.SEARCH) {
-                    SearchScreen(onTrackSelected = ::onTrackSelected)
-                }
-                composable(Routes.SETTINGS) {
-                    SettingsScreen(
-                        onNavigatePlayer = { navController.navigate(Routes.SETTINGS_PLAYER) },
-                        onNavigateContent = { navController.navigate(Routes.SETTINGS_CONTENT) },
-                        onNavigateAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
-                        onNavigateDebug = { navController.navigate(Routes.SETTINGS_DEBUG) }
-                    )
-                }
-                composable(Routes.SETTINGS_PLAYER) {
-                    PlayerAudioSettings(onBack = { navController.popBackStack() })
-                }
-                composable(Routes.SETTINGS_CONTENT) {
-                    ContentSettings(onBack = { navController.popBackStack() })
-                }
-                composable(Routes.SETTINGS_ABOUT) {
-                    AboutPage(onBack = { navController.popBackStack() })
-                }
-                composable(Routes.SETTINGS_DEBUG) {
-                    DebugSettings(onBack = { navController.popBackStack() })
+                },
+                containerColor = MaterialTheme.colorScheme.background
+            ) { innerPadding ->
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    TabNavHost(Modifier.fillMaxSize())
+                    Box(Modifier.align(Alignment.BottomCenter)) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = currentTrack != null && !isPlayerExpanded && currentRoute != Routes.PLAYER,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
+                            MiniPlayer(
+                                deviceId = deviceId,
+                                onExpand = { navigateTo(Routes.PLAYER) }
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,9 +33,8 @@ import com.dxrkfuture.usbhuskplayer.Utils.logError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
-// ─── Mini Player ─────────────────────────────────────────────────────────────
+// ─── Mini Player (Lotus floating card) ───────────────────────────────────────
 
 @Composable
 fun MiniPlayer(
@@ -58,23 +58,27 @@ fun MiniPlayer(
         }
     }
 
+    // Floating card over list — no full-width bar behind it
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .clickable(onClick = onExpand),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        tonalElevation = 0.dp,
+        shadowElevation = 2.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
             ) {
@@ -89,7 +93,7 @@ fun MiniPlayer(
                     Icon(
                         Icons.Default.MusicNote,
                         null,
-                        Modifier.size(20.dp),
+                        Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                     )
                 }
@@ -100,7 +104,7 @@ fun MiniPlayer(
             Column(Modifier.weight(1f)) {
                 Text(
                     track.name,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -118,41 +122,19 @@ fun MiniPlayer(
                 onClick = {
                     scope.launch {
                         try {
-                            PlayerController.playPrevious(deviceId, context)
-                        } catch (e: Exception) {
-                            logError("prev error", e)
-                        }
-                    }
-                },
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(
-                    Icons.Default.SkipPrevious,
-                    "Предыдущий",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            FilledIconButton(
-                onClick = {
-                    scope.launch {
-                        try {
                             PlayerController.togglePlayPause(deviceId, context)
                         } catch (e: Exception) {
                             logError("toggle error", e)
                         }
                     }
                 },
-                modifier = Modifier.size(44.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
                     if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (isPlaying) "Пауза" else "Воспроизвести",
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
 
@@ -178,7 +160,7 @@ fun MiniPlayer(
     }
 }
 
-// ─── Expanded Player ─────────────────────────────────────────────────────────
+// ─── Expanded Player (Lotus clean full player) ───────────────────────────────
 
 @SuppressLint("DefaultLocale")
 @Composable
@@ -191,6 +173,8 @@ fun ExpandedPlayer(
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
 
     var cover by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var metadata by remember { mutableStateOf<AudioMetadataEntity?>(null) }
@@ -225,210 +209,132 @@ fun ExpandedPlayer(
                         if (dragAmount > 80f) onDismiss()
                     }
                 }
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .statusBarsPadding()
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // Top bar
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Spacer(Modifier.height(12.dp))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Свернуть")
+                }
+                Spacer(Modifier.weight(1f))
+                Box {
+                    IconButton(onClick = { showMenu = !showMenu }) {
+                        Icon(Icons.Default.MoreVert, "Меню")
+                    }
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Подробнее") },
+                            onClick = {
+                                showMenu = false
+                                showMetadata = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Info, null) }
+                        )
+                    }
+                }
+            }
 
-                // Handle
-                Box(
+            if (isLandscape) {
+                Row(
                     Modifier
-                        .size(36.dp, 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
-                )
-
-                Spacer(Modifier.height(20.dp))
-
-                // Cover
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (cover != null) {
-                        Image(
-                            cover!!.asImageBitmap(),
-                            null,
-                            Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Icon(
-                            Icons.Default.MusicNote,
-                            null,
-                            Modifier.size(72.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(24.dp))
-
-                // Title + menu
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            track.name,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            track.metadata["artist"] ?: "Неизвестный",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showMenu = !showMenu }) {
-                            Icon(Icons.Default.MoreVert, "Меню")
-                        }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Подробнее") },
-                                onClick = {
-                                    showMenu = false
-                                    showMetadata = true
-                                },
-                                leadingIcon = { Icon(Icons.Default.Info, null) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Эквалайзер") },
-                                onClick = { showMenu = false },
-                                leadingIcon = { Icon(Icons.Default.Equalizer, null) }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                PlaybackSeekBar(
-                    showTimeLabels = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                )
-
-                Spacer(Modifier.height(16.dp))
-
-                // Controls
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    PlayerController.playPrevious(deviceId, context)
-                                } catch (e: Exception) {
-                                    logError("prev", e)
+                    CoverBlock(cover, Modifier
+                        .fillMaxHeight(0.85f)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(16.dp)))
+                    Spacer(Modifier.width(32.dp))
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
+                        Spacer(Modifier.height(20.dp))
+                        PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(16.dp))
+                        TransportRow(
+                            isPlaying = isPlaying,
+                            onPrev = {
+                                scope.launch {
+                                    try { PlayerController.playPrevious(deviceId, context) }
+                                    catch (e: Exception) { logError("prev", e) }
+                                }
+                            },
+                            onToggle = {
+                                scope.launch {
+                                    try { PlayerController.togglePlayPause(deviceId, context) }
+                                    catch (e: Exception) { logError("toggle", e) }
+                                }
+                            },
+                            onNext = {
+                                scope.launch {
+                                    try { PlayerController.playNext(deviceId, context) }
+                                    catch (e: Exception) { logError("next", e) }
                                 }
                             }
-                        },
-                        enabled = PlayerController.hasPrev(),
-                        modifier = Modifier.size(56.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.SkipPrevious,
-                            "Предыдущий",
-                            Modifier.size(36.dp),
-                            tint = if (PlayerController.hasPrev())
-                                MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                        )
-                    }
-
-                    FilledIconButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    PlayerController.togglePlayPause(deviceId, context)
-                                } catch (e: Exception) {
-                                    logError("toggle", e)
-                                }
-                            }
-                        },
-                        modifier = Modifier.size(72.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            if (isPlaying) "Пауза" else "Воспроизвести",
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    PlayerController.playNext(deviceId, context)
-                                } catch (e: Exception) {
-                                    logError("next", e)
-                                }
-                            }
-                        },
-                        enabled = PlayerController.hasNext(),
-                        modifier = Modifier.size(56.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.SkipNext,
-                            "Следующий",
-                            Modifier.size(36.dp),
-                            tint = if (PlayerController.hasNext())
-                                MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         )
                     }
                 }
-
-                Spacer(Modifier.height(28.dp))
-
-                // Secondary actions
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    OutlinedButton(
-                        onClick = {},
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Icon(Icons.Default.QueueMusic, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Очередь")
-                    }
-                    OutlinedButton(
-                        onClick = {},
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Icon(Icons.Default.Lyrics, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Текст")
-                    }
+                    Spacer(Modifier.height(48.dp))
+
+                    CoverBlock(
+                        cover,
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .widthIn(max = 360.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                    )
+
+                    Spacer(Modifier.height(28.dp))
+
+                    TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
+
+                    Spacer(Modifier.height(24.dp))
+
+                    PlaybackSeekBar(
+                        showTimeLabels = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(20.dp))
+
+                    TransportRow(
+                        isPlaying = isPlaying,
+                        onPrev = {
+                            scope.launch {
+                                try { PlayerController.playPrevious(deviceId, context) }
+                                catch (e: Exception) { logError("prev", e) }
+                            }
+                        },
+                        onToggle = {
+                            scope.launch {
+                                try { PlayerController.togglePlayPause(deviceId, context) }
+                                catch (e: Exception) { logError("toggle", e) }
+                            }
+                        },
+                        onNext = {
+                            scope.launch {
+                                try { PlayerController.playNext(deviceId, context) }
+                                catch (e: Exception) { logError("next", e) }
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -436,6 +342,114 @@ fun ExpandedPlayer(
 
     if (showMetadata && metadata != null) {
         MetadataDialog(meta = metadata!!, onDismiss = { showMetadata = false })
+    }
+}
+
+@Composable
+private fun CoverBlock(cover: android.graphics.Bitmap?, modifier: Modifier) {
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        if (cover != null) {
+            Image(
+                cover.asImageBitmap(),
+                null,
+                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Icon(
+                Icons.Default.MusicNote,
+                null,
+                Modifier.size(72.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TitleBlock(title: String, artist: String) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            artist,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TransportRow(
+    isPlaying: Boolean,
+    onPrev: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onPrev,
+            enabled = PlayerController.hasPrev(),
+            modifier = Modifier.size(56.dp)
+        ) {
+            Icon(
+                Icons.Default.SkipPrevious,
+                "Предыдущий",
+                Modifier.size(36.dp),
+                tint = if (PlayerController.hasPrev())
+                    MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+            )
+        }
+
+        FilledIconButton(
+            onClick = onToggle,
+            modifier = Modifier.size(72.dp),
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        ) {
+            Icon(
+                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                if (isPlaying) "Пауза" else "Воспроизвести",
+                modifier = Modifier.size(36.dp)
+            )
+        }
+
+        IconButton(
+            onClick = onNext,
+            enabled = PlayerController.hasNext(),
+            modifier = Modifier.size(56.dp)
+        ) {
+            Icon(
+                Icons.Default.SkipNext,
+                "Следующий",
+                Modifier.size(36.dp),
+                tint = if (PlayerController.hasNext())
+                    MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+            )
+        }
     }
 }
 
@@ -486,11 +500,4 @@ private fun MetaRow(label: String, value: String) {
             fontWeight = FontWeight.Medium
         )
     }
-}
-
-@SuppressLint("DefaultLocale")
-private fun formatMs(ms: Long): String {
-    val min = TimeUnit.MILLISECONDS.toMinutes(ms)
-    val sec = TimeUnit.MILLISECONDS.toSeconds(ms) % 60
-    return "%d:%02d".format(min, sec)
 }

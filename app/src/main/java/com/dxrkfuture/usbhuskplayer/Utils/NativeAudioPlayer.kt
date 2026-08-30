@@ -34,6 +34,9 @@ class NativeAudioPlayer {
 
         @JvmStatic external fun nativeSetBufferMs(bufferMs: Int)
 
+        /** Live pipeline: file rate/bits → SWR? → DAC rate/bits/format */
+        @JvmStatic external fun nativeGetPipelineInfo(): Map<String, Any>?
+
         @JvmStatic external fun nativeGetMetadata(filePath: String): Map<String, Any>?
         @JvmStatic external fun nativeGetCoverArt(filePath: String): ByteArray?
         @JvmStatic external fun nativeHasCoverArt(filePath: String): Boolean

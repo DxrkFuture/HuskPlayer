@@ -59,37 +59,37 @@ static jmethodID  g_HashMap_init    = nullptr;
 static jmethodID  g_HashMap_put     = nullptr;
 
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
-JNIEnv* env = nullptr;
-if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-return JNI_ERR;
-}
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
 
 // Создаём глобальные ссылки — они живут всё время жизни .so
-auto findAndRef = [&](const char* cls) -> jclass {
-    jclass local = env->FindClass(cls);
-    if (!local) return nullptr;
-    jclass global = static_cast<jclass>(env->NewGlobalRef(local));
-    env->DeleteLocalRef(local);
-    return global;
-};
+    auto findAndRef = [&](const char* cls) -> jclass {
+        jclass local = env->FindClass(cls);
+        if (!local) return nullptr;
+        jclass global = static_cast<jclass>(env->NewGlobalRef(local));
+        env->DeleteLocalRef(local);
+        return global;
+    };
 
-g_Integer_class = findAndRef("java/lang/Integer");
-g_Long_class    = findAndRef("java/lang/Long");
-g_HashMap_class = findAndRef("java/util/HashMap");
+    g_Integer_class = findAndRef("java/lang/Integer");
+    g_Long_class    = findAndRef("java/lang/Long");
+    g_HashMap_class = findAndRef("java/util/HashMap");
 
-if (!g_Integer_class || !g_Long_class || !g_HashMap_class) {
-LOGE("JNI_OnLoad: FindClass failed");
-return JNI_ERR;
-}
+    if (!g_Integer_class || !g_Long_class || !g_HashMap_class) {
+        LOGE("JNI_OnLoad: FindClass failed");
+        return JNI_ERR;
+    }
 
-g_Integer_init = env->GetMethodID(g_Integer_class, "<init>", "(I)V");
-g_Long_init    = env->GetMethodID(g_Long_class,    "<init>", "(J)V");
-g_HashMap_init = env->GetMethodID(g_HashMap_class, "<init>", "()V");
-g_HashMap_put  = env->GetMethodID(g_HashMap_class, "put",
-                                  "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    g_Integer_init = env->GetMethodID(g_Integer_class, "<init>", "(I)V");
+    g_Long_init    = env->GetMethodID(g_Long_class,    "<init>", "(J)V");
+    g_HashMap_init = env->GetMethodID(g_HashMap_class, "<init>", "()V");
+    g_HashMap_put  = env->GetMethodID(g_HashMap_class, "put",
+                                      "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
 
-LOGI("JNI_OnLoad: global refs cached OK");
-return JNI_VERSION_1_6;
+    LOGI("JNI_OnLoad: global refs cached OK");
+    return JNI_VERSION_1_6;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,6 +126,16 @@ std::atomic<int> g_buffer_ms{0};
 // Когда DAC хочет S24_3LE, SWR выдаёт S32, фильтр обрабатывает как S32,
 // а затем мы конвертируем S32→S24_3LE вручную перед записью в ring_buf.
 static bool g_need_s24_3le_pack = false;
+
+// Live pipeline snapshot — updated in nativeInit, read by nativeGetPipelineInfo
+static int  g_pipe_file_rate     = 0;
+static int  g_pipe_file_bits     = 0;
+static int  g_pipe_dac_rate      = 0;
+static int  g_pipe_dac_bits      = 0;
+static bool g_pipe_swr_active    = false;
+static char g_pipe_file_fmt[32]  = {};
+static char g_pipe_dac_fmt[64]   = {};
+static char g_pipe_dac_name[96]  = {};
 
 static int g_pendingUsbFd = -1;
 
@@ -200,40 +210,40 @@ static jobject jni_new_hashmap(JNIEnv* env) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetPendingUsbFd(
         JNIEnv* /*env*/, jclass /*clazz*/, jint fd) {
-g_pendingUsbFd = (int)fd;
-LOGD("nativeSetPendingUsbFd: fd=%d", g_pendingUsbFd);
+    g_pendingUsbFd = (int)fd;
+    LOGD("nativeSetPendingUsbFd: fd=%d", g_pendingUsbFd);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // nativeInit
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         JNIEnv* env, jobject /*thiz*/,
         jstring jFilePath, jstring jDevice,
         jint sampleRate, jint channels, jint bitDepth,
-jlong startPositionMs) {
+        jlong startPositionMs) {
 
-g_stop_requested.store(false, std::memory_order_relaxed);
-g_need_s24_3le_pack = false;  // сбрасываем флаг конвертации
+    g_stop_requested.store(false, std::memory_order_relaxed);
+    g_need_s24_3le_pack = false;  // сбрасываем флаг конвертации
 
-std::lock_guard<std::mutex> _lock(g_native_mutex);
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
 
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-const char* device   = env->GetStringUTFChars(jDevice, nullptr);
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    const char* device   = env->GetStringUTFChars(jDevice, nullptr);
 
-LOGD("nativeInit: file=%s, device=%s, rate=%d, ch=%d, bits=%d, startPositionMs=%lld",
-     filepath, device, sampleRate, channels, bitDepth, (long long)startPositionMs);
+    LOGD("nativeInit: file=%s, device=%s, rate=%d, ch=%d, bits=%d, startPositionMs=%lld",
+         filepath, device, sampleRate, channels, bitDepth, (long long)startPositionMs);
 
-g_currentFilePath = filepath;
+    g_currentFilePath = filepath;
 
-g_decoder = std::make_shared<AudioDecoder>();
-if (!g_decoder->openFile(filepath)) {
-LOGE("Failed to open audio file: %s", filepath);
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jDevice, device);
-return JNI_FALSE;
-}
+    g_decoder = std::make_shared<AudioDecoder>();
+    if (!g_decoder->openFile(filepath)) {
+        LOGE("Failed to open audio file: %s", filepath);
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        env->ReleaseStringUTFChars(jDevice, device);
+        return JNI_FALSE;
+    }
 
 // FIX (click + delay on resume/track-switch): seek the decoder to the
 // resume position HERE, before g_output->open() below ever runs (i.e.
@@ -247,80 +257,96 @@ return JNI_FALSE;
 // set up — audible as a click, then a delay while the buffer refills from
 // scratch. Seeking before anything has been buffered removes the race
 // entirely: there's nothing to flush yet.
-if (startPositionMs > 0) {
-if (!g_decoder->seekTo(startPositionMs)) {
-LOGW("nativeInit: seek to %lld ms failed, starting from 0", (long long)startPositionMs);
-}
-}
+    if (startPositionMs > 0) {
+        if (!g_decoder->seekTo(startPositionMs)) {
+            LOGW("nativeInit: seek to %lld ms failed, starting from 0", (long long)startPositionMs);
+        }
+    }
 
-auto info = g_decoder->getStreamInfo();
-LOGD("Audio stream info: rate=%d, channels=%d, bits=%d, duration=%ld",
-     info.sampleRate, info.channels, info.bitDepth, info.durationMs);
+    auto info = g_decoder->getStreamInfo();
+    LOGD("Audio stream info: rate=%d, channels=%d, bits=%d, duration=%ld",
+         info.sampleRate, info.channels, info.bitDepth, info.durationMs);
 
-AudioOutputConfig outputConfig;
+    g_pipe_file_rate = info.sampleRate;
+    g_pipe_file_bits = info.bitDepth;
+    {
+        const char* fn = av_get_sample_fmt_name(info.format);
+        if (fn) {
+            strncpy(g_pipe_file_fmt, fn, sizeof(g_pipe_file_fmt) - 1);
+            g_pipe_file_fmt[sizeof(g_pipe_file_fmt) - 1] = '\0';
+        } else {
+            g_pipe_file_fmt[0] = '\0';
+        }
+    }
+    g_pipe_dac_rate = 0;
+    g_pipe_dac_bits = 0;
+    g_pipe_swr_active = false;
+    g_pipe_dac_fmt[0] = g_pipe_dac_name[0] = '\0';
 
-std::string deviceStr(device);
-if (deviceStr.find("usb_") == 0) {
-outputConfig.mode = OutputMode::MODE_LIBUSB;
+    AudioOutputConfig outputConfig;
 
-unsigned int vid = 0, pid = 0;
-if (sscanf(device, "usb_%x_%x", &vid, &pid) == 2) {
-outputConfig.usbParams.vid = static_cast<int>(vid);
-outputConfig.usbParams.pid = static_cast<int>(pid);
-} else {
-outputConfig.usbParams.vid = 0x1234;
-outputConfig.usbParams.pid = 0x5678;
-}
+    std::string deviceStr(device);
+    if (deviceStr.find("usb_") == 0) {
+        outputConfig.mode = OutputMode::MODE_LIBUSB;
 
-if (g_pendingUsbFd > 0) {
-outputConfig.usbParams.fd = g_pendingUsbFd;
-outputConfig.usbParams.useAndroidFd = true;
-g_pendingUsbFd = -1;
-} else {
-if (!g_output) {
-LOGE("nativeInit: USB mode, no pending fd. Call nativeSetPendingUsbFd() first.");
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jDevice, device);
-return JNI_FALSE;
-}
-LOGD("No pending USB fd — reusing existing AudioOutput");
-}
-} else {
-outputConfig.mode = OutputMode::MODE_TINYALSA;
-}
+        unsigned int vid = 0, pid = 0;
+        if (sscanf(device, "usb_%x_%x", &vid, &pid) == 2) {
+            outputConfig.usbParams.vid = static_cast<int>(vid);
+            outputConfig.usbParams.pid = static_cast<int>(pid);
+        } else {
+            outputConfig.usbParams.vid = 0x1234;
+            outputConfig.usbParams.pid = 0x5678;
+        }
 
-outputConfig.deviceName   = device;
-outputConfig.sampleRate   = (sampleRate > 0) ? sampleRate : info.sampleRate;
-outputConfig.channels     = (channels > 0)   ? channels   : info.channels;
-outputConfig.bitsPerSample = (bitDepth > 0)  ? bitDepth   : info.bitDepth;
-outputConfig.bufferMs     = g_buffer_ms.load(std::memory_order_relaxed);
+        if (g_pendingUsbFd > 0) {
+            outputConfig.usbParams.fd = g_pendingUsbFd;
+            outputConfig.usbParams.useAndroidFd = true;
+            g_pendingUsbFd = -1;
+        } else {
+            if (!g_output) {
+                LOGE("nativeInit: USB mode, no pending fd. Call nativeSetPendingUsbFd() first.");
+                env->ReleaseStringUTFChars(jFilePath, filepath);
+                env->ReleaseStringUTFChars(jDevice, device);
+                return JNI_FALSE;
+            }
+            LOGD("No pending USB fd — reusing existing AudioOutput");
+        }
+    } else {
+        outputConfig.mode = OutputMode::MODE_TINYALSA;
+    }
 
-if (!g_output) {
-g_output = std::make_shared<AudioOutput>();
-}
+    outputConfig.deviceName   = device;
+    outputConfig.sampleRate   = (sampleRate > 0) ? sampleRate : info.sampleRate;
+    outputConfig.channels     = (channels > 0)   ? channels   : info.channels;
+    outputConfig.bitsPerSample = (bitDepth > 0)  ? bitDepth   : info.bitDepth;
+    outputConfig.bufferMs     = g_buffer_ms.load(std::memory_order_relaxed);
 
-if (!g_output->open(outputConfig)) {
-LOGE("Failed to open audio output");
-g_decoder->close();
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jDevice, device);
-return JNI_FALSE;
-}
+    if (!g_output) {
+        g_output = std::make_shared<AudioOutput>();
+    }
 
-g_filter = std::make_shared<AudioFilter>();
-if (!g_filter->init(info.sampleRate, info.channels, info.format)) {
-LOGD("Filter initialization failed, continuing without filter");
-g_filter.reset();
-}
+    if (!g_output->open(outputConfig)) {
+        LOGE("Failed to open audio output");
+        g_decoder->close();
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        env->ReleaseStringUTFChars(jDevice, device);
+        return JNI_FALSE;
+    }
 
-if (g_filter) {
-g_filter->setVolume(g_pending_volume.load(std::memory_order_relaxed));
-}
+    g_filter = std::make_shared<AudioFilter>();
+    if (!g_filter->init(info.sampleRate, info.channels, info.format)) {
+        LOGD("Filter initialization failed, continuing without filter");
+        g_filter.reset();
+    }
+
+    if (g_filter) {
+        g_filter->setVolume(g_pending_volume.load(std::memory_order_relaxed));
+    }
 
 // ── Настройка SWR и rawFormat ─────────────────────────────────────────────
-{
-const UsbAudioFormat* actualFmt = g_output->getActualFormat();
-if (actualFmt) {
+    {
+        const UsbAudioFormat* actualFmt = g_output->getActualFormat();
+        if (actualFmt) {
 // FIX #2: Маппинг format_type → rawFormat для AudioFilter.
 //
 // ПРОБЛЕМА: SWR не имеет AV_SAMPLE_FMT_S24_3LE. Для S24_3LE DAC
@@ -334,74 +360,92 @@ if (actualFmt) {
 // S24_LE (4-байтный контейнер) — аналогично, SWR выдаёт S32.
 // S16_LE и S32_LE — без изменений, прямое соответствие.
 
-if (g_filter) {
-RawSampleFormat rawFmt = RawSampleFormat::UNKNOWN;
-switch (actualFmt->format_type) {
-case UsbAudioFormatType::PCM_S16_LE:
-rawFmt = RawSampleFormat::S16_LE;
-break;
-case UsbAudioFormatType::PCM_S24_3LE:
-case UsbAudioFormatType::PCM_S24_LE:
+            if (g_filter) {
+                RawSampleFormat rawFmt = RawSampleFormat::UNKNOWN;
+                switch (actualFmt->format_type) {
+                    case UsbAudioFormatType::PCM_S16_LE:
+                        rawFmt = RawSampleFormat::S16_LE;
+                        break;
+                    case UsbAudioFormatType::PCM_S24_3LE:
+                    case UsbAudioFormatType::PCM_S24_LE:
 // SWR выдаёт S32 → фильтр работает с S32_LE
-rawFmt = RawSampleFormat::S32_LE;
-break;
-case UsbAudioFormatType::PCM_S32_LE:
-rawFmt = RawSampleFormat::S32_LE;
-break;
-default:
-break;
-}
-if (rawFmt != RawSampleFormat::UNKNOWN) {
-g_filter->setRawFormat(rawFmt);
-LOGI("Filter raw format set to %d", (int)rawFmt);
-}
-}
+                        rawFmt = RawSampleFormat::S32_LE;
+                        break;
+                    case UsbAudioFormatType::PCM_S32_LE:
+                        rawFmt = RawSampleFormat::S32_LE;
+                        break;
+                    default:
+                        break;
+                }
+                if (rawFmt != RawSampleFormat::UNKNOWN) {
+                    g_filter->setRawFormat(rawFmt);
+                    LOGI("Filter raw format set to %d", (int)rawFmt);
+                }
+            }
 
-int dacRate = actualFmt->sample_rate;
-int dacCh   = info.channels;
-AVSampleFormat dacFmt = AV_SAMPLE_FMT_NONE;
+            int dacRate = actualFmt->sample_rate;
+            int dacCh   = info.channels;
+            AVSampleFormat dacFmt = AV_SAMPLE_FMT_NONE;
 
-switch (actualFmt->format_type) {
-case UsbAudioFormatType::PCM_S16_LE:
-dacFmt = AV_SAMPLE_FMT_S16;
-g_need_s24_3le_pack = false;
-break;
-case UsbAudioFormatType::PCM_S24_3LE:
+            switch (actualFmt->format_type) {
+                case UsbAudioFormatType::PCM_S16_LE:
+                    dacFmt = AV_SAMPLE_FMT_S16;
+                    g_need_s24_3le_pack = false;
+                    break;
+                case UsbAudioFormatType::PCM_S24_3LE:
 // SWR не умеет S24_3LE — используем S32, конвертируем после фильтра
-dacFmt = AV_SAMPLE_FMT_S32;
-g_need_s24_3le_pack = true;
-LOGI("nativeInit: S24_3LE DAC — SWR→S32, post-filter S32→S24_3LE conversion enabled");
-break;
-case UsbAudioFormatType::PCM_S24_LE:
-case UsbAudioFormatType::PCM_S32_LE:
-dacFmt = AV_SAMPLE_FMT_S32;
-g_need_s24_3le_pack = false;
-break;
-default:
-dacFmt = info.format;
-g_need_s24_3le_pack = false;
-break;
-}
+                    dacFmt = AV_SAMPLE_FMT_S32;
+                    g_need_s24_3le_pack = true;
+                    LOGI("nativeInit: S24_3LE DAC — SWR→S32, post-filter S32→S24_3LE conversion enabled");
+                    break;
+                case UsbAudioFormatType::PCM_S24_LE:
+                case UsbAudioFormatType::PCM_S32_LE:
+                    dacFmt = AV_SAMPLE_FMT_S32;
+                    g_need_s24_3le_pack = false;
+                    break;
+                default:
+                    dacFmt = info.format;
+                    g_need_s24_3le_pack = false;
+                    break;
+            }
 
-bool needsResample = (dacRate != info.sampleRate) || (dacFmt != info.format);
-if (needsResample && dacFmt != AV_SAMPLE_FMT_NONE) {
-if (!g_decoder->setOutputFormat(dacRate, dacCh, dacFmt)) {
-LOGE("setOutputFormat failed — audio will play at wrong speed!");
-} else {
-LOGI("SWR configured: file %d Hz %s → DAC %d Hz %s%s",
-     info.sampleRate, av_get_sample_fmt_name(info.format),
-     dacRate,         av_get_sample_fmt_name(dacFmt),
-     g_need_s24_3le_pack ? " (+S32→S24_3LE)" : "");
-}
-}
-}
-}
+            bool needsResample = (dacRate != info.sampleRate) || (dacFmt != info.format);
+            g_pipe_dac_rate = dacRate;
+            g_pipe_dac_bits = actualFmt->bit_depth;
+            {
+                const char* dn = av_get_sample_fmt_name(dacFmt);
+                if (dn) {
+                    strncpy(g_pipe_dac_fmt, dn, sizeof(g_pipe_dac_fmt) - 1);
+                    g_pipe_dac_fmt[sizeof(g_pipe_dac_fmt) - 1] = '\0';
+                } else {
+                    g_pipe_dac_fmt[0] = '\0';
+                }
+                strncpy(g_pipe_dac_name, actualFmt->name.c_str(), sizeof(g_pipe_dac_name) - 1);
+                g_pipe_dac_name[sizeof(g_pipe_dac_name) - 1] = '\0';
+            }
+            if (needsResample && dacFmt != AV_SAMPLE_FMT_NONE) {
+                if (!g_decoder->setOutputFormat(dacRate, dacCh, dacFmt)) {
+                    LOGE("setOutputFormat failed — audio will play at wrong speed!");
+                    g_pipe_swr_active = false;
+                } else {
+                    g_pipe_swr_active = true;
+                    LOGI("SWR configured: file %d Hz %s → DAC %d Hz %s%s",
+                         info.sampleRate, av_get_sample_fmt_name(info.format),
+                         dacRate,         av_get_sample_fmt_name(dacFmt),
+                         g_need_s24_3le_pack ? " (+S32→S24_3LE)" : "");
+                }
+            } else {
+                g_pipe_swr_active = false;
+                LOGI("Bit-perfect path: file matches DAC (%d Hz)", dacRate);
+            }
+        }
+    }
 
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jDevice, device);
+    env->ReleaseStringUTFChars(jFilePath, filepath);
+    env->ReleaseStringUTFChars(jDevice, device);
 
-LOGD("Native audio player initialized successfully");
-return JNI_TRUE;
+    LOGD("Native audio player initialized successfully");
+    return JNI_TRUE;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -492,48 +536,48 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
 // nativeSeek
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
         JNIEnv* /*env*/, jobject /*thiz*/, jlong positionMs) {
 
-if (!g_decoder) {
-LOGE("Decoder not initialized");
-return JNI_FALSE;
-}
+    if (!g_decoder) {
+        LOGE("Decoder not initialized");
+        return JNI_FALSE;
+    }
 
-LOGD("Seek requested: %ld ms", positionMs);
+    LOGD("Seek requested: %ld ms", positionMs);
 
-if (g_output && g_output->isOpen()) {
-g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
-g_seek_requested.store(true, std::memory_order_release);
-} else {
-bool ok = g_decoder->seekTo(positionMs);
-return ok ? JNI_TRUE : JNI_FALSE;
-}
+    if (g_output && g_output->isOpen()) {
+        g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
+        g_seek_requested.store(true, std::memory_order_release);
+    } else {
+        bool ok = g_decoder->seekTo(positionMs);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
 
-return JNI_TRUE;
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeFlushRingBuffer(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-if (g_output && g_output->getUsbDriver()) {
-g_output->getUsbDriver()->flush_ring_buffer();
-LOGD("nativeFlushRingBuffer: ring buffer flushed successfully");
-}
+    if (g_output && g_output->getUsbDriver()) {
+        g_output->getUsbDriver()->flush_ring_buffer();
+        LOGD("nativeFlushRingBuffer: ring buffer flushed successfully");
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeResetFade(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-if (g_output && g_output->getUsbDriver()) {
-auto* driver = g_output->getUsbDriver();
-driver->fade_in_remaining_.store(0, std::memory_order_relaxed);
-driver->fade_in_total_.store(0, std::memory_order_relaxed);
-driver->fade_out_remaining_.store(0, std::memory_order_relaxed);
-driver->fade_out_total_.store(0, std::memory_order_relaxed);
-driver->flush_ring_buffer();
-LOGD("nativeResetFade: fade and ring buffer reset");
-}
+    if (g_output && g_output->getUsbDriver()) {
+        auto* driver = g_output->getUsbDriver();
+        driver->fade_in_remaining_.store(0, std::memory_order_relaxed);
+        driver->fade_in_total_.store(0, std::memory_order_relaxed);
+        driver->fade_out_remaining_.store(0, std::memory_order_relaxed);
+        driver->fade_out_total_.store(0, std::memory_order_relaxed);
+        driver->flush_ring_buffer();
+        LOGD("nativeResetFade: fade and ring buffer reset");
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -544,130 +588,133 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeMute(
 // to silence. unmute() happens automatically inside AudioOutput::open()
 // the next time nativeInit() runs with the same format, so there's no
 // separate nativeUnmute() call needed from Kotlin.
-std::lock_guard<std::mutex> _lock(g_native_mutex);
-LOGD("nativeMute: fading to silence, ISO pipeline stays alive");
-if (g_output && g_output->getUsbDriver()) {
-g_output->getUsbDriver()->mute();
-}
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    LOGD("nativeMute: fading to silence, ISO pipeline stays alive");
+    if (g_output && g_output->getUsbDriver()) {
+        g_output->getUsbDriver()->mute();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-std::lock_guard<std::mutex> _lock(g_native_mutex);
-LOGD("nativeStop: stopping ISO transfers");
-g_stop_requested.store(true, std::memory_order_relaxed);
-if (g_output) {
-g_output->stopTransfers();
-}
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    LOGD("nativeStop: stopping ISO transfers");
+    g_stop_requested.store(true, std::memory_order_relaxed);
+    if (g_output) {
+        g_output->stopTransfers();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-std::lock_guard<std::mutex> _lock(g_native_mutex);
-LOGD("nativeCleanup: releasing all resources");
-g_stop_requested.store(false, std::memory_order_relaxed);
-g_need_s24_3le_pack = false;
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    LOGD("nativeCleanup: releasing all resources");
+    g_stop_requested.store(false, std::memory_order_relaxed);
+    g_need_s24_3le_pack = false;
+    g_pipe_file_rate = g_pipe_file_bits = g_pipe_dac_rate = g_pipe_dac_bits = 0;
+    g_pipe_swr_active = false;
+    g_pipe_file_fmt[0] = g_pipe_dac_fmt[0] = g_pipe_dac_name[0] = '\0';
 
-if (g_output) {
-if (g_output->isOpen()) g_output->close();
-g_output.reset();
-}
-if (g_decoder) { g_decoder->close(); g_decoder.reset(); }
-if (g_filter)  { g_filter.reset(); }
+    if (g_output) {
+        if (g_output->isOpen()) g_output->close();
+        g_output.reset();
+    }
+    if (g_decoder) { g_decoder->close(); g_decoder.reset(); }
+    if (g_filter)  { g_filter.reset(); }
 
-g_currentFilePath.clear();
-LOGD("nativeCleanup: done");
+    g_currentFilePath.clear();
+    LOGD("nativeCleanup: done");
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetVolume(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetVolume(
         JNIEnv* env, jobject /*thiz*/, jstring jDevice, jint volumePercent) {
-const char* device = env->GetStringUTFChars(jDevice, nullptr);
-bool result = false;
+    const char* device = env->GetStringUTFChars(jDevice, nullptr);
+    bool result = false;
 
-if (g_output && g_output->isOpen()) {
-result = g_output->setVolume(std::string(device), volumePercent);
-}
+    if (g_output && g_output->isOpen()) {
+        result = g_output->setVolume(std::string(device), volumePercent);
+    }
 
-std::string deviceStr(device);
-if (deviceStr.find("usb_") == 0) {
-for (const auto& [handle, output] : usbOutputs) {
-if (output && output->isOpen()) {
-result = output->setVolume(std::string(device), volumePercent);
-break;
-}
-}
-}
+    std::string deviceStr(device);
+    if (deviceStr.find("usb_") == 0) {
+        for (const auto& [handle, output] : usbOutputs) {
+            if (output && output->isOpen()) {
+                result = output->setVolume(std::string(device), volumePercent);
+                break;
+            }
+        }
+    }
 
-env->ReleaseStringUTFChars(jDevice, device);
-return result ? JNI_TRUE : JNI_FALSE;
+    env->ReleaseStringUTFChars(jDevice, device);
+    return result ? JNI_TRUE : JNI_FALSE;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // USB device functions
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jlong JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeOpenUsbDevice(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeOpenUsbDevice(
         JNIEnv* /*env*/, jobject /*thiz*/,
         jint vid, jint pid, jint fd,
-jint busNumber, jint deviceAddress,
-jint sampleRate, jint channels, jint bitDepth) {
+        jint busNumber, jint deviceAddress,
+        jint sampleRate, jint channels, jint bitDepth) {
 
-LOGD("Opening USB device: VID=0x%04X, PID=0x%04X, fd=%d", vid, pid, fd);
+    LOGD("Opening USB device: VID=0x%04X, PID=0x%04X, fd=%d", vid, pid, fd);
 
-AudioOutputConfig config;
-config.mode = OutputMode::MODE_LIBUSB;
-config.sampleRate    = sampleRate;
-config.channels      = channels;
-config.bitsPerSample = bitDepth;
-config.deviceName    = "usb_audio";
-config.usbParams.vid            = vid;
-config.usbParams.pid            = pid;
-config.usbParams.fd             = fd;
-config.usbParams.busNumber      = busNumber;
-config.usbParams.deviceAddress  = deviceAddress;
-config.usbParams.useAndroidFd   = (fd > 0);
+    AudioOutputConfig config;
+    config.mode = OutputMode::MODE_LIBUSB;
+    config.sampleRate    = sampleRate;
+    config.channels      = channels;
+    config.bitsPerSample = bitDepth;
+    config.deviceName    = "usb_audio";
+    config.usbParams.vid            = vid;
+    config.usbParams.pid            = pid;
+    config.usbParams.fd             = fd;
+    config.usbParams.busNumber      = busNumber;
+    config.usbParams.deviceAddress  = deviceAddress;
+    config.usbParams.useAndroidFd   = (fd > 0);
 
-auto output = std::make_unique<AudioOutput>();
-if (output->open(config)) {
-jlong handle = nextUsbHandle++;
-usbOutputs[handle] = std::move(output);
-return handle;
-}
-LOGE("Failed to open USB device");
-return 0;
+    auto output = std::make_unique<AudioOutput>();
+    if (output->open(config)) {
+        jlong handle = nextUsbHandle++;
+        usbOutputs[handle] = std::move(output);
+        return handle;
+    }
+    LOGE("Failed to open USB device");
+    return 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeWriteUsbAudio(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeWriteUsbAudio(
         JNIEnv* env, jobject /*thiz*/,
         jlong handle, jbyteArray audioData, jint size) {
 
-auto it = usbOutputs.find(handle);
-if (it == usbOutputs.end() || !it->second) {
-LOGE("Invalid USB handle: %ld", handle);
-return JNI_FALSE;
-}
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) {
+        LOGE("Invalid USB handle: %ld", handle);
+        return JNI_FALSE;
+    }
 
-jbyte* data = env->GetByteArrayElements(audioData, nullptr);
-ssize_t written = it->second->write(reinterpret_cast<uint8_t*>(data), size);
+    jbyte* data = env->GetByteArrayElements(audioData, nullptr);
+    ssize_t written = it->second->write(reinterpret_cast<uint8_t*>(data), size);
 // FIX #8: JNI_ABORT — не копировать данные обратно в JVM (мы их не меняли).
 // Флаг 0 (старый): JVM копирует байты обратно даже при чтении → лишняя работа GC.
-env->ReleaseByteArrayElements(audioData, data, JNI_ABORT);
+    env->ReleaseByteArrayElements(audioData, data, JNI_ABORT);
 
-return (written == size) ? JNI_TRUE : JNI_FALSE;
+    return (written == size) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCloseUsbDevice(
         JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
-auto it = usbOutputs.find(handle);
-if (it != usbOutputs.end()) {
-it->second->close();
-usbOutputs.erase(it);
-}
+    auto it = usbOutputs.find(handle);
+    if (it != usbOutputs.end()) {
+        it->second->close();
+        usbOutputs.erase(it);
+    }
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
@@ -687,159 +734,159 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbSupportedF
 // nativeGetMetadata — использует кэшированные jclass (FIX #7)
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jobject JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetMetadata(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetMetadata(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
 
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-if (!filepath) return nullptr;
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    if (!filepath) return nullptr;
 
-struct stat fileStat;
-if (stat(filepath, &fileStat) != 0 || fileStat.st_size == 0) {
-LOGE("File does not exist or empty: %s", filepath);
-env->ReleaseStringUTFChars(jFilePath, filepath);
-return nullptr;
-}
+    struct stat fileStat;
+    if (stat(filepath, &fileStat) != 0 || fileStat.st_size == 0) {
+        LOGE("File does not exist or empty: %s", filepath);
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        return nullptr;
+    }
 
-av_log_set_level(AV_LOG_ERROR);
-AudioMetadataScanner scanner;
-AudioMetadataNative metadata;
+    av_log_set_level(AV_LOG_ERROR);
+    AudioMetadataScanner scanner;
+    AudioMetadataNative metadata;
 
-try {
-metadata = scanner.scanFile(filepath);
-} catch (...) {
-LOGE("Exception during metadata scan");
-env->ReleaseStringUTFChars(jFilePath, filepath);
-return nullptr;
-}
+    try {
+        metadata = scanner.scanFile(filepath);
+    } catch (...) {
+        LOGE("Exception during metadata scan");
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        return nullptr;
+    }
 
-env->ReleaseStringUTFChars(jFilePath, filepath);
+    env->ReleaseStringUTFChars(jFilePath, filepath);
 
 // Используем кэшированные глобальные ссылки (FIX #7)
-jobject hashMap = jni_new_hashmap(env);
-if (!hashMap) return nullptr;
+    jobject hashMap = jni_new_hashmap(env);
+    if (!hashMap) return nullptr;
 
 // Вычисляем имя файла без расширения
-std::string nameOnly = metadata.path;
-size_t sl = nameOnly.find_last_of("/\\");
-if (sl != std::string::npos) nameOnly = nameOnly.substr(sl + 1);
-size_t dot = nameOnly.find_last_of('.');
-if (dot != std::string::npos) nameOnly = nameOnly.substr(0, dot);
+    std::string nameOnly = metadata.path;
+    size_t sl = nameOnly.find_last_of("/\\");
+    if (sl != std::string::npos) nameOnly = nameOnly.substr(sl + 1);
+    size_t dot = nameOnly.find_last_of('.');
+    if (dot != std::string::npos) nameOnly = nameOnly.substr(0, dot);
 
-jni_put_string(env, hashMap, "path",   metadata.path);
-jni_put_string(env, hashMap, "title",  !metadata.title.empty()  ? metadata.title  : nameOnly);
-jni_put_string(env, hashMap, "artist", !metadata.artist.empty() ? metadata.artist : "Unknown Artist");
-jni_put_string(env, hashMap, "album",  !metadata.album.empty()  ? metadata.album  : "Unknown Album");
-jni_put_string(env, hashMap, "genre",    metadata.genre);
-jni_put_string(env, hashMap, "comment",  metadata.comment);
-jni_put_string(env, hashMap, "composer", metadata.composer);
-jni_put_string(env, hashMap, "year",     metadata.year);
-jni_put_string(env, hashMap, "track",    metadata.track);
-jni_put_string(env, hashMap, "disc",     metadata.disc);
-jni_put_string(env, hashMap, "album_artist", metadata.album_artist);
-jni_put_string(env, hashMap, "isrc",    metadata.isrc);
-jni_put_string(env, hashMap, "encoder", metadata.encoder);
-jni_put_string(env, hashMap, "mood",    metadata.mood);
-jni_put_string(env, hashMap, "lyrics",  metadata.lyrics);
-jni_put_string(env, hashMap, "codec",   metadata.codec);
-jni_put_string(env, hashMap, "format",  metadata.format);
+    jni_put_string(env, hashMap, "path",   metadata.path);
+    jni_put_string(env, hashMap, "title",  !metadata.title.empty()  ? metadata.title  : nameOnly);
+    jni_put_string(env, hashMap, "artist", !metadata.artist.empty() ? metadata.artist : "Unknown Artist");
+    jni_put_string(env, hashMap, "album",  !metadata.album.empty()  ? metadata.album  : "Unknown Album");
+    jni_put_string(env, hashMap, "genre",    metadata.genre);
+    jni_put_string(env, hashMap, "comment",  metadata.comment);
+    jni_put_string(env, hashMap, "composer", metadata.composer);
+    jni_put_string(env, hashMap, "year",     metadata.year);
+    jni_put_string(env, hashMap, "track",    metadata.track);
+    jni_put_string(env, hashMap, "disc",     metadata.disc);
+    jni_put_string(env, hashMap, "album_artist", metadata.album_artist);
+    jni_put_string(env, hashMap, "isrc",    metadata.isrc);
+    jni_put_string(env, hashMap, "encoder", metadata.encoder);
+    jni_put_string(env, hashMap, "mood",    metadata.mood);
+    jni_put_string(env, hashMap, "lyrics",  metadata.lyrics);
+    jni_put_string(env, hashMap, "codec",   metadata.codec);
+    jni_put_string(env, hashMap, "format",  metadata.format);
 
-jni_put_int (env, hashMap, "sampleRate", metadata.sampleRate);
-jni_put_int (env, hashMap, "channels",   metadata.channels);
-jni_put_int (env, hashMap, "bitDepth",   metadata.bitDepth);
-jni_put_long(env, hashMap, "durationMs", metadata.durationMs);
-jni_put_long(env, hashMap, "bitRate",    metadata.bitRate);
-jni_put_long(env, hashMap, "fileSize",   metadata.fileSize);
-jni_put_long(env, hashMap, "lastModified", metadata.lastModified);
-jni_put_int (env, hashMap, "coverWidth",  metadata.coverWidth);
-jni_put_int (env, hashMap, "coverHeight", metadata.coverHeight);
+    jni_put_int (env, hashMap, "sampleRate", metadata.sampleRate);
+    jni_put_int (env, hashMap, "channels",   metadata.channels);
+    jni_put_int (env, hashMap, "bitDepth",   metadata.bitDepth);
+    jni_put_long(env, hashMap, "durationMs", metadata.durationMs);
+    jni_put_long(env, hashMap, "bitRate",    metadata.bitRate);
+    jni_put_long(env, hashMap, "fileSize",   metadata.fileSize);
+    jni_put_long(env, hashMap, "lastModified", metadata.lastModified);
+    jni_put_int (env, hashMap, "coverWidth",  metadata.coverWidth);
+    jni_put_int (env, hashMap, "coverHeight", metadata.coverHeight);
 
-if (!metadata.coverData.empty()) {
-jbyteArray coverArray = env->NewByteArray((jsize)metadata.coverData.size());
-env->SetByteArrayRegion(coverArray, 0, (jsize)metadata.coverData.size(),
-reinterpret_cast<const jbyte*>(metadata.coverData.data()));
-jstring jKey = env->NewStringUTF("coverData");
-env->CallObjectMethod(hashMap, g_HashMap_put, jKey, coverArray);
-env->DeleteLocalRef(jKey);
-env->DeleteLocalRef(coverArray);
-jni_put_string(env, hashMap, "coverMimeType", metadata.coverMimeType);
-}
+    if (!metadata.coverData.empty()) {
+        jbyteArray coverArray = env->NewByteArray((jsize)metadata.coverData.size());
+        env->SetByteArrayRegion(coverArray, 0, (jsize)metadata.coverData.size(),
+                                reinterpret_cast<const jbyte*>(metadata.coverData.data()));
+        jstring jKey = env->NewStringUTF("coverData");
+        env->CallObjectMethod(hashMap, g_HashMap_put, jKey, coverArray);
+        env->DeleteLocalRef(jKey);
+        env->DeleteLocalRef(coverArray);
+        jni_put_string(env, hashMap, "coverMimeType", metadata.coverMimeType);
+    }
 
-for (const auto& tag : metadata.extraTags) {
-jni_put_string(env, hashMap, tag.first.c_str(), tag.second);
-}
+    for (const auto& tag : metadata.extraTags) {
+        jni_put_string(env, hashMap, tag.first.c_str(), tag.second);
+    }
 
-return hashMap;
+    return hashMap;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // nativeGetCoverArt / nativeHasCoverArt
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jbyteArray JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetCoverArt(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetCoverArt(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-AudioMetadataScanner scanner;
-auto coverData = scanner.extractCover(filepath);
-env->ReleaseStringUTFChars(jFilePath, filepath);
-if (coverData.empty()) return nullptr;
-jbyteArray result = env->NewByteArray((jsize)coverData.size());
-env->SetByteArrayRegion(result, 0, (jsize)coverData.size(),
-reinterpret_cast<const jbyte*>(coverData.data()));
-return result;
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    AudioMetadataScanner scanner;
+    auto coverData = scanner.extractCover(filepath);
+    env->ReleaseStringUTFChars(jFilePath, filepath);
+    if (coverData.empty()) return nullptr;
+    jbyteArray result = env->NewByteArray((jsize)coverData.size());
+    env->SetByteArrayRegion(result, 0, (jsize)coverData.size(),
+                            reinterpret_cast<const jbyte*>(coverData.data()));
+    return result;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeHasCoverArt(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeHasCoverArt(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-AudioMetadataScanner scanner;
-auto coverData = scanner.extractCover(filepath);
-env->ReleaseStringUTFChars(jFilePath, filepath);
-return coverData.empty() ? JNI_FALSE : JNI_TRUE;
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    AudioMetadataScanner scanner;
+    auto coverData = scanner.extractCover(filepath);
+    env->ReleaseStringUTFChars(jFilePath, filepath);
+    return coverData.empty() ? JNI_FALSE : JNI_TRUE;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // nativeGetFileInfo — использует кэшированные jclass (FIX #7)
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jobject JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFileInfo(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFileInfo(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-if (!filepath) return nullptr;
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    if (!filepath) return nullptr;
 
-auto decoder = std::make_unique<AudioDecoder>();
-if (!decoder->openFile(filepath)) {
-env->ReleaseStringUTFChars(jFilePath, filepath);
-return nullptr;
-}
+    auto decoder = std::make_unique<AudioDecoder>();
+    if (!decoder->openFile(filepath)) {
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        return nullptr;
+    }
 
-auto info = decoder->getStreamInfo();
-decoder->close();
-env->ReleaseStringUTFChars(jFilePath, filepath);
+    auto info = decoder->getStreamInfo();
+    decoder->close();
+    env->ReleaseStringUTFChars(jFilePath, filepath);
 
-jobject hashMap = jni_new_hashmap(env);
-if (!hashMap) return nullptr;
+    jobject hashMap = jni_new_hashmap(env);
+    if (!hashMap) return nullptr;
 
-jni_put_int (env, hashMap, "sampleRate",   info.sampleRate);
-jni_put_int (env, hashMap, "channels",     info.channels);
-jni_put_long(env, hashMap, "channelLayout",info.channelLayout);
-jni_put_int (env, hashMap, "format",       (int)info.format);
-jni_put_long(env, hashMap, "durationMs",   info.durationMs);
-jni_put_int (env, hashMap, "bitDepth",     info.bitDepth);
+    jni_put_int (env, hashMap, "sampleRate",   info.sampleRate);
+    jni_put_int (env, hashMap, "channels",     info.channels);
+    jni_put_long(env, hashMap, "channelLayout",info.channelLayout);
+    jni_put_int (env, hashMap, "format",       (int)info.format);
+    jni_put_long(env, hashMap, "durationMs",   info.durationMs);
+    jni_put_int (env, hashMap, "bitDepth",     info.bitDepth);
 
-return hashMap;
+    return hashMap;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Volume control
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetFilterVolume(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetFilterVolume(
         JNIEnv* /*env*/, jobject /*thiz*/, jint volumePercent) {
-g_pending_volume.store((int)volumePercent, std::memory_order_relaxed);
-if (!g_filter) return JNI_FALSE;
-g_filter->setVolume((int)volumePercent);
-return JNI_TRUE;
+    g_pending_volume.store((int)volumePercent, std::memory_order_relaxed);
+    if (!g_filter) return JNI_FALSE;
+    g_filter->setVolume((int)volumePercent);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -852,180 +899,245 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFilterVolume(
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetBufferMs(
         JNIEnv* /*env*/, jobject /*thiz*/, jint bufferMs) {
-int clamped = bufferMs < 50 ? 50 : (bufferMs > 2000 ? 2000 : (int)bufferMs);
-g_buffer_ms.store(clamped, std::memory_order_relaxed);
-LOGD("nativeSetBufferMs: %d ms", clamped);
+    int clamped = bufferMs < 50 ? 50 : (bufferMs > 2000 ? 2000 : (int)bufferMs);
+    g_buffer_ms.store(clamped, std::memory_order_relaxed);
+    LOGD("nativeSetBufferMs: %d ms", clamped);
+}
+
+// Live pipeline: file → (optional SWR) → DAC. Safe to call anytime.
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
+        JNIEnv* env, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+
+    int dacRate = g_pipe_dac_rate;
+    int dacBits = g_pipe_dac_bits;
+    char dacName[96];
+    strncpy(dacName, g_pipe_dac_name, sizeof(dacName) - 1);
+    dacName[sizeof(dacName) - 1] = '\0';
+
+    if (g_output) {
+        const UsbAudioFormat* live = g_output->getActualFormat();
+        if (live && live->sample_rate > 0) {
+            dacRate = live->sample_rate;
+            dacBits = live->bit_depth;
+            strncpy(dacName, live->name.c_str(), sizeof(dacName) - 1);
+            dacName[sizeof(dacName) - 1] = '\0';
+        }
+    }
+
+    jobject map = jni_new_hashmap(env);
+    if (!map) return nullptr;
+
+    jni_put_int(env, map, "fileSampleRate", g_pipe_file_rate);
+    jni_put_int(env, map, "fileBitDepth",   g_pipe_file_bits);
+    jni_put_string(env, map, "fileFormat",  g_pipe_file_fmt);
+
+    jni_put_int(env, map, "dacSampleRate", dacRate);
+    jni_put_int(env, map, "dacBitDepth",   dacBits);
+    jni_put_string(env, map, "dacFormat",  g_pipe_dac_fmt);
+    jni_put_string(env, map, "dacName",    dacName);
+
+    jni_put_int(env, map, "swrActive", g_pipe_swr_active ? 1 : 0);
+    jni_put_int(env, map, "s24Pack",   g_need_s24_3le_pack ? 1 : 0);
+
+    // Rates the DAC actually advertised (unique, sorted) — explains unexpected SWR
+    if (g_output) {
+        const std::vector<UsbAudioFormat>* fmts = g_output->getAvailableFormats();
+        if (fmts && !fmts->empty()) {
+            std::vector<int> rates;
+            for (const auto& f : *fmts) {
+                if (f.is_dsd) continue;
+                if (std::find(rates.begin(), rates.end(), f.sample_rate) == rates.end())
+                    rates.push_back(f.sample_rate);
+            }
+            std::sort(rates.begin(), rates.end());
+            std::string list;
+            for (size_t i = 0; i < rates.size(); ++i) {
+                if (i) list += ", ";
+                char buf[24];
+                if (rates[i] % 1000 == 0)
+                    snprintf(buf, sizeof(buf), "%dk", rates[i] / 1000);
+                else
+                    snprintf(buf, sizeof(buf), "%.1fk", rates[i] / 1000.0);
+                list += buf;
+            }
+            jni_put_string(env, map, "availableFormats", list);
+        }
+    }
+
+    return map;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // USB volume helpers
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetUsbVolume(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetUsbVolume(
         JNIEnv* env, jobject /*thiz*/,
         jlong handle, jstring jControlName, jstring jChannel, jint volumePercent) {
 
-auto it = usbOutputs.find(handle);
-if (it == usbOutputs.end() || !it->second) return JNI_FALSE;
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) return JNI_FALSE;
 
-const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
-const char* channel     = env->GetStringUTFChars(jChannel, nullptr);
+    const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
+    const char* channel     = env->GetStringUTFChars(jChannel, nullptr);
 
-uint16_t volumeValue = (uint16_t)((volumePercent * 65535) / 100);
-uint8_t  data[2] = {(uint8_t)(volumeValue & 0xFF), (uint8_t)(volumeValue >> 8)};
-uint16_t value = 0x0200, index = 0x0100;
+    uint16_t volumeValue = (uint16_t)((volumePercent * 65535) / 100);
+    uint8_t  data[2] = {(uint8_t)(volumeValue & 0xFF), (uint8_t)(volumeValue >> 8)};
+    uint16_t value = 0x0200, index = 0x0100;
 
-if (strcmp(controlName, "Master") == 0) {
-if      (strcmp(channel, "Left")  == 0) value = 0x0202;
-else if (strcmp(channel, "Right") == 0) value = 0x0203;
-else                                     value = 0x0201;
-} else if (strcmp(controlName, "Headphone") == 0) {
-index = 0x0200;
-if      (strcmp(channel, "Left")  == 0) value = 0x0202;
-else if (strcmp(channel, "Right") == 0) value = 0x0203;
-else                                     value = 0x0201;
-} else if (strcmp(controlName, "Speaker") == 0) {
-index = 0x0300; value = 0x0201;
-}
+    if (strcmp(controlName, "Master") == 0) {
+        if      (strcmp(channel, "Left")  == 0) value = 0x0202;
+        else if (strcmp(channel, "Right") == 0) value = 0x0203;
+        else                                     value = 0x0201;
+    } else if (strcmp(controlName, "Headphone") == 0) {
+        index = 0x0200;
+        if      (strcmp(channel, "Left")  == 0) value = 0x0202;
+        else if (strcmp(channel, "Right") == 0) value = 0x0203;
+        else                                     value = 0x0201;
+    } else if (strcmp(controlName, "Speaker") == 0) {
+        index = 0x0300; value = 0x0201;
+    }
 
-int ret = libusb_control_transfer(it->second->getUsbHandle(),
-                                  0x21, 0x01, value, index, data, 2, 1000);
+    int ret = libusb_control_transfer(it->second->getUsbHandle(),
+                                      0x21, 0x01, value, index, data, 2, 1000);
 
-env->ReleaseStringUTFChars(jControlName, controlName);
-env->ReleaseStringUTFChars(jChannel, channel);
-return (ret == 2) ? JNI_TRUE : JNI_FALSE;
+    env->ReleaseStringUTFChars(jControlName, controlName);
+    env->ReleaseStringUTFChars(jChannel, channel);
+    return (ret == 2) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolume(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolume(
         JNIEnv* env, jobject /*thiz*/,
         jlong handle, jstring jControlName, jstring jChannel) {
 
-auto it = usbOutputs.find(handle);
-if (it == usbOutputs.end() || !it->second) return 0;
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) return 0;
 
-const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
-const char* channel     = env->GetStringUTFChars(jChannel, nullptr);
+    const char* controlName = env->GetStringUTFChars(jControlName, nullptr);
+    const char* channel     = env->GetStringUTFChars(jChannel, nullptr);
 
-uint16_t value = 0x0201, index = 0x0100;
-if (strcmp(controlName, "Master") == 0) {
-if      (strcmp(channel, "Left")  == 0) value = 0x0202;
-else if (strcmp(channel, "Right") == 0) value = 0x0203;
-} else if (strcmp(controlName, "Headphone") == 0) {
-index = 0x0200;
-if      (strcmp(channel, "Left")  == 0) value = 0x0202;
-else if (strcmp(channel, "Right") == 0) value = 0x0203;
-} else if (strcmp(controlName, "Speaker") == 0) {
-index = 0x0300; value = 0x0201;
-}
+    uint16_t value = 0x0201, index = 0x0100;
+    if (strcmp(controlName, "Master") == 0) {
+        if      (strcmp(channel, "Left")  == 0) value = 0x0202;
+        else if (strcmp(channel, "Right") == 0) value = 0x0203;
+    } else if (strcmp(controlName, "Headphone") == 0) {
+        index = 0x0200;
+        if      (strcmp(channel, "Left")  == 0) value = 0x0202;
+        else if (strcmp(channel, "Right") == 0) value = 0x0203;
+    } else if (strcmp(controlName, "Speaker") == 0) {
+        index = 0x0300; value = 0x0201;
+    }
 
-uint8_t data[2] = {0, 0};
-int ret = libusb_control_transfer(it->second->getUsbHandle(),
-                                  0xA1, 0x81, value, index, data, 2, 1000);
+    uint8_t data[2] = {0, 0};
+    int ret = libusb_control_transfer(it->second->getUsbHandle(),
+                                      0xA1, 0x81, value, index, data, 2, 1000);
 
-env->ReleaseStringUTFChars(jControlName, controlName);
-env->ReleaseStringUTFChars(jChannel, channel);
+    env->ReleaseStringUTFChars(jControlName, controlName);
+    env->ReleaseStringUTFChars(jChannel, channel);
 
-if (ret == 2) {
-uint16_t vol = (uint16_t)(data[0] | (data[1] << 8));
-return (int)((vol * 100) / 65535);
-}
-return 50;
+    if (ret == 2) {
+        uint16_t vol = (uint16_t)(data[0] | (data[1] << 8));
+        return (int)((vol * 100) / 65535);
+    }
+    return 50;
 }
 
 extern "C" JNIEXPORT jobject JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolumeChannels(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetUsbVolumeChannels(
         JNIEnv* env, jobject /*thiz*/, jlong handle) {
 
-auto it = usbOutputs.find(handle);
-if (it == usbOutputs.end() || !it->second) return nullptr;
-libusb_device_handle* usbHandle = it->second->getUsbHandle();
-if (!usbHandle) return nullptr;
+    auto it = usbOutputs.find(handle);
+    if (it == usbOutputs.end() || !it->second) return nullptr;
+    libusb_device_handle* usbHandle = it->second->getUsbHandle();
+    if (!usbHandle) return nullptr;
 
-auto queryVol = [&](uint16_t wValue, uint16_t wIndex) -> int {
-    uint8_t data[2] = {0, 0};
-    int r = libusb_control_transfer(usbHandle, 0xA1, 0x81, wValue, wIndex, data, 2, 1000);
-    if (r != 2) return 50;
-    uint16_t vol = (uint16_t)(data[0] | (data[1] << 8));
-    return (int)((vol * 100) / 65535);
-};
+    auto queryVol = [&](uint16_t wValue, uint16_t wIndex) -> int {
+        uint8_t data[2] = {0, 0};
+        int r = libusb_control_transfer(usbHandle, 0xA1, 0x81, wValue, wIndex, data, 2, 1000);
+        if (r != 2) return 50;
+        uint16_t vol = (uint16_t)(data[0] | (data[1] << 8));
+        return (int)((vol * 100) / 65535);
+    };
 
-jobject result = jni_new_hashmap(env);
-jobject masterChannels = jni_new_hashmap(env);
+    jobject result = jni_new_hashmap(env);
+    jobject masterChannels = jni_new_hashmap(env);
 
-struct { const char* name; uint16_t wValue; } channels[] = {
-        {"Left", 0x0202}, {"Right", 0x0203}
-};
-for (auto& ch : channels) {
-int pct = queryVol(ch.wValue, 0x0100);
-jni_put_int(env, masterChannels, ch.name, pct);
-}
+    struct { const char* name; uint16_t wValue; } channels[] = {
+            {"Left", 0x0202}, {"Right", 0x0203}
+    };
+    for (auto& ch : channels) {
+        int pct = queryVol(ch.wValue, 0x0100);
+        jni_put_int(env, masterChannels, ch.name, pct);
+    }
 
-jstring masterKey = env->NewStringUTF("Master");
-env->CallObjectMethod(result, g_HashMap_put, masterKey, masterChannels);
-env->DeleteLocalRef(masterKey);
-env->DeleteLocalRef(masterChannels);
+    jstring masterKey = env->NewStringUTF("Master");
+    env->CallObjectMethod(result, g_HashMap_put, masterKey, masterChannels);
+    env->DeleteLocalRef(masterKey);
+    env->DeleteLocalRef(masterChannels);
 
-return result;
+    return result;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Test functions
 // ─────────────────────────────────────────────────────────────────────────────
 extern "C" JNIEXPORT jbyteArray JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeTestDecodeFile(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeTestDecodeFile(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath, jint /*maxSamples*/) {
-const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
-if (!filepath) return nullptr;
+    const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    if (!filepath) return nullptr;
 
-auto decoder = std::make_unique<AudioDecoder>();
-if (!decoder->openFile(filepath)) {
-env->ReleaseStringUTFChars(jFilePath, filepath);
-return nullptr;
-}
+    auto decoder = std::make_unique<AudioDecoder>();
+    if (!decoder->openFile(filepath)) {
+        env->ReleaseStringUTFChars(jFilePath, filepath);
+        return nullptr;
+    }
 
-std::vector<uint8_t> rawAudioData;
-for (int i = 0; i < 5; i++) {
-std::vector<uint8_t> buf;
-if (!decoder->decodePacket(buf)) break;
-rawAudioData.insert(rawAudioData.end(), buf.begin(), buf.end());
-}
-decoder->close();
-env->ReleaseStringUTFChars(jFilePath, filepath);
+    std::vector<uint8_t> rawAudioData;
+    for (int i = 0; i < 5; i++) {
+        std::vector<uint8_t> buf;
+        if (!decoder->decodePacket(buf)) break;
+        rawAudioData.insert(rawAudioData.end(), buf.begin(), buf.end());
+    }
+    decoder->close();
+    env->ReleaseStringUTFChars(jFilePath, filepath);
 
-if (rawAudioData.empty()) return nullptr;
-jbyteArray result = env->NewByteArray((jsize)rawAudioData.size());
-env->SetByteArrayRegion(result, 0, (jsize)rawAudioData.size(),
-reinterpret_cast<const jbyte*>(rawAudioData.data()));
-return result;
+    if (rawAudioData.empty()) return nullptr;
+    jbyteArray result = env->NewByteArray((jsize)rawAudioData.size());
+    env->SetByteArrayRegion(result, 0, (jsize)rawAudioData.size(),
+                            reinterpret_cast<const jbyte*>(rawAudioData.data()));
+    return result;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-        Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDumpRawAudio(
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDumpRawAudio(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath, jstring jOutputPath) {
-const char* filepath   = env->GetStringUTFChars(jFilePath, nullptr);
-const char* outputpath = env->GetStringUTFChars(jOutputPath, nullptr);
-if (!filepath || !outputpath) {
-if (filepath)   env->ReleaseStringUTFChars(jFilePath, filepath);
-if (outputpath) env->ReleaseStringUTFChars(jOutputPath, outputpath);
-return JNI_FALSE;
-}
+    const char* filepath   = env->GetStringUTFChars(jFilePath, nullptr);
+    const char* outputpath = env->GetStringUTFChars(jOutputPath, nullptr);
+    if (!filepath || !outputpath) {
+        if (filepath)   env->ReleaseStringUTFChars(jFilePath, filepath);
+        if (outputpath) env->ReleaseStringUTFChars(jOutputPath, outputpath);
+        return JNI_FALSE;
+    }
 
-auto decoder = std::make_unique<AudioDecoder>();
-bool ok = false;
-if (decoder->openFile(filepath)) {
-std::ofstream outFile(outputpath, std::ios::binary);
-if (outFile.is_open()) {
-for (int i = 0; i < 100; i++) {
-std::vector<uint8_t> buf;
-if (!decoder->decodePacket(buf)) break;
-outFile.write(reinterpret_cast<const char*>(buf.data()), (std::streamsize)buf.size());
-}
-ok = true;
-}
-decoder->close();
-}
-env->ReleaseStringUTFChars(jFilePath, filepath);
-env->ReleaseStringUTFChars(jOutputPath, outputpath);
-return ok ? JNI_TRUE : JNI_FALSE;
+    auto decoder = std::make_unique<AudioDecoder>();
+    bool ok = false;
+    if (decoder->openFile(filepath)) {
+        std::ofstream outFile(outputpath, std::ios::binary);
+        if (outFile.is_open()) {
+            for (int i = 0; i < 100; i++) {
+                std::vector<uint8_t> buf;
+                if (!decoder->decodePacket(buf)) break;
+                outFile.write(reinterpret_cast<const char*>(buf.data()), (std::streamsize)buf.size());
+            }
+            ok = true;
+        }
+        decoder->close();
+    }
+    env->ReleaseStringUTFChars(jFilePath, filepath);
+    env->ReleaseStringUTFChars(jOutputPath, outputpath);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

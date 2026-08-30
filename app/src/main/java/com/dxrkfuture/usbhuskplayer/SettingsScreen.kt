@@ -1,6 +1,7 @@
 package com.dxrkfuture.usbhuskplayer
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,25 +37,18 @@ fun SettingsScreen(
     onNavigateDebug: () -> Unit
 ) {
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Настройки") },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
-        },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .statusBarsPadding()
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(12.dp))
             SettingsGroup("Плеер") {
                 SettingsItem(
                     icon = Icons.Default.Headset,
@@ -378,15 +372,34 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Text(
+                            "Тап по значению — цикл: Оригинал → 44.1 → 48 → … → 384",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val rateCycle = listOf(0, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000)
+                        val bitCycle = listOf(0, 16, 24, 32)
                         resampleSettings.sampleRateMap.entries.forEach { (label, value) ->
                             Row(
-                                Modifier.fillMaxWidth(),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val idx = rateCycle.indexOf(value).let { if (it < 0) 0 else it }
+                                        val next = rateCycle[(idx + 1) % rateCycle.size]
+                                        resampleSettings = resampleSettings.copy(
+                                            sampleRateMap = resampleSettings.sampleRateMap.toMutableMap().apply {
+                                                put(label, next)
+                                            }
+                                        )
+                                    }
+                                    .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     if (value == 0) "Оригинал" else "$value Гц",
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -399,13 +412,25 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
                         )
                         resampleSettings.bitDepthMap.entries.forEach { (label, value) ->
                             Row(
-                                Modifier.fillMaxWidth(),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val idx = bitCycle.indexOf(value).let { if (it < 0) 0 else it }
+                                        val next = bitCycle[(idx + 1) % bitCycle.size]
+                                        resampleSettings = resampleSettings.copy(
+                                            bitDepthMap = resampleSettings.bitDepthMap.toMutableMap().apply {
+                                                put(label, next)
+                                            }
+                                        )
+                                    }
+                                    .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     if (value == 0) "Оригинал" else "$value бит",
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }

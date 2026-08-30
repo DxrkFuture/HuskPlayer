@@ -642,13 +642,43 @@ object GlobalUtils {
                 }
             }
 
+            // Force-resample targets from settings (0 / missing = use file native)
+            var targetRate = metadata.sampleRate
+            var targetBits = metadata.bitsPerSample
+            try {
+                val rs = database.resampleSettingsDao().getSettings()
+                if (rs != null) {
+                    val stdRates = listOf(44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000)
+                    val nearest = stdRates.minByOrNull { kotlin.math.abs(it - metadata.sampleRate) }
+                        ?: metadata.sampleRate
+                    rs.sampleRateMap.entries.firstOrNull { (label, v) ->
+                        v != 0 && (
+                                label.contains((nearest / 1000).toString()) ||
+                                        label.contains("%.1f".format(nearest / 1000.0).replace(',', '.')) ||
+                                        (nearest == 44100 && label.contains("44")) ||
+                                        (nearest == 88200 && label.contains("88")) ||
+                                        (nearest == 176400 && label.contains("176")) ||
+                                        (nearest == 352800 && label.contains("352"))
+                                )
+                    }?.value?.takeIf { it > 0 }?.let { targetRate = it }
+
+                    rs.bitDepthMap.entries.firstOrNull { (_, v) -> v != 0 }?.value
+                        ?.takeIf { it > 0 }?.let { targetBits = it }
+                }
+            } catch (e: Exception) {
+                logError("Resample settings lookup failed", e)
+            }
+            if (targetRate != metadata.sampleRate || targetBits != metadata.bitsPerSample) {
+                logDebug("Force resample: file ${metadata.sampleRate}/${metadata.bitsPerSample} → target $targetRate/$targetBits")
+            }
+
             val initialized = nativePlayer?.initialize(
                 context = context,
                 audioFile = audioFile,
                 deviceId = deviceId,
-                targetSampleRate = metadata.sampleRate,
+                targetSampleRate = targetRate,
                 targetChannels = metadata.channels,
-                targetBitDepth = metadata.bitsPerSample,
+                targetBitDepth = targetBits,
                 startPositionMs = actualStartPosition
             ) ?: false
 
@@ -879,6 +909,21 @@ object GlobalUtils {
             NativeAudioPlayer.nativeGetFilterVolume()
         } catch (e: Exception) {
             currentVolumePercent
+        }
+    }
+
+    /**
+     * Live audio pipeline snapshot from native.
+     * Keys: fileSampleRate, fileBitDepth, fileFormat,
+     *       dacSampleRate, dacBitDepth, dacFormat, dacName,
+     *       swrActive (0/1), s24Pack (0/1)
+     */
+    fun getPipelineInfo(): Map<String, Any>? {
+        return try {
+            NativeAudioPlayer.nativeGetPipelineInfo()
+        } catch (e: Exception) {
+            logError("getPipelineInfo failed", e)
+            null
         }
     }
 

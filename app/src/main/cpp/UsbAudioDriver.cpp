@@ -1,5 +1,6 @@
 #include "UsbAudioDriver.h"
 #include <cmath>
+#include <algorithm>
 #include <android/log.h>
 #include <pthread.h>
 #include <sched.h>
@@ -125,15 +126,37 @@ std::vector<int> UsbAudioDescriptorParser::query_uac2_sample_rates(uint8_t clock
     std::vector<int> rates;
     uint8_t buf[2 + 12 * 16] = {};  // up to 16 frequency ranges
 
-    int r = libusb_control_transfer(handle_,
+    // Try AC interface 0..2 — some devices bind the clock entity to a non-zero IF
+    int r = -1;
+    for (uint8_t ac_if = 0; ac_if <= 2; ac_if++) {
+        r = libusb_control_transfer(handle_,
                                     0xA1,                                // Device→Host, Class, Interface
                                     UAC2_CS_RANGE,                       // 0x02
                                     0x0100,                              // CS_SAM_FREQ_CONTROL
-                                    (uint16_t)((clock_id << 8) | 0x00), // clock_id | AC interface 0
+                                    (uint16_t)((clock_id << 8) | ac_if),
                                     buf, (uint16_t)sizeof(buf), 1000);
+        if (r >= 4) {
+            LOGI("    UAC2 GET_RANGE clock %d on AC if %d: %d bytes",
+                 (int)clock_id, (int)ac_if, r);
+            break;
+        }
+    }
 
     if (r < 4) {
         LOGW("    UAC2 GET_RANGE clock %d: %s", (int)clock_id, libusb_error_name(r));
+        // Last resort: GET_CUR for current rate only (still better than inventing)
+        uint8_t cur[4] = {};
+        int rc = libusb_control_transfer(handle_,
+                                         0xA1, UAC2_CS_CUR, 0x0100,
+                                         (uint16_t)((clock_id << 8) | 0x00),
+                                         cur, 4, 1000);
+        if (rc == 4) {
+            uint32_t freq = (uint32_t)(cur[0]|(cur[1]<<8)|(cur[2]<<16)|(cur[3]<<24));
+            if (freq >= 8000 && freq <= 768000) {
+                LOGI("    UAC2 GET_CUR rate=%u (range unavailable)", freq);
+                rates.push_back((int)freq);
+            }
+        }
         return rates;
     }
 
@@ -149,14 +172,13 @@ std::vector<int> UsbAudioDescriptorParser::query_uac2_sample_rates(uint8_t clock
         if (step == 0 || lo == hi) {
             if (lo > 0) rates.push_back((int)lo);
         } else {
-            // Add common audio rates that fall in [lo..hi]
             static const int kStd[] = {
                     44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 0
             };
             for (int k = 0; kStd[k]; k++)
                 if ((uint32_t)kStd[k] >= lo && (uint32_t)kStd[k] <= hi)
                     rates.push_back(kStd[k]);
-            if (rates.empty())   // fallback: min + max
+            if (rates.empty() && lo > 0)
                 rates.push_back((int)lo);
         }
     }
@@ -192,12 +214,20 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
             uint8_t subtype = extra[pos + 2];
 
             if (subtype == UAC1_AS_GENERAL) {
-                if (uac_version_ == 2 && bLen >= 16) {
-                    // UAC2: [3]=bClockID, [4]=bFormatType
-                    clock_id   = extra[pos + 3];
-                    format_tag = extra[pos + 4];
-                    LOGD("    UAC2 AS General: clock_id=%d format_type=0x%02X",
-                         (int)clock_id, format_tag);
+                if (uac_version_ == 2 && bLen >= 10) {
+                    // UAC2 AS_GENERAL (USB Audio Class 2.0 Table 4-27):
+                    //   [3]=bTerminalLink  [4]=bmControls  [5]=bFormatType
+                    //   [6..9]=bmFormats (bitmap, bit0=PCM)
+                    // Clock is NOT here — comes from Clock Source entity on AC.
+                    uint8_t fmt_type = extra[pos + 5];
+                    uint32_t bmFormats = (uint32_t)(
+                            extra[pos + 6] | (extra[pos + 7] << 8) |
+                            (extra[pos + 8] << 16) | (extra[pos + 9] << 24));
+                    // Treat as PCM if TYPE_I and PCM bit set; otherwise raw/DSD-ish
+                    format_tag = (fmt_type == 0x01 && (bmFormats & 0x1)) ? 0x01 : 0x00;
+                    LOGD("    UAC2 AS General: fmtType=%d bmFormats=0x%08X → %s",
+                         (int)fmt_type, bmFormats,
+                         format_tag == 0x01 ? "PCM" : "RAW/DSD");
                 } else if (bLen >= 7) {
                     // UAC1: [4..5]=wFormatTag
                     format_tag = extra[pos + 4] | (extra[pos + 5] << 8);
@@ -205,7 +235,7 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
                 }
             } else if (subtype == UAC1_AS_FORMAT_TYPE) {
                 if (uac_version_ == 2 && bLen >= 6) {
-                    // UAC2 Format Type I: [5]=bBitResolution
+                    // UAC2 Format Type I: [4]=bSubslotSize [5]=bBitResolution
                     bit_resolution = extra[pos + 5];
                     LOGD("    UAC2 FormatType: bBitRes=%d", bit_resolution);
                 } else if (bLen >= 8) {
@@ -249,17 +279,24 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
         if ((ep->bmAttributes & 0x03) != LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) continue;
 
         UsbEndpointInfo epi;
-        epi.address         = ep->bEndpointAddress;
-        epi.max_packet_size = ep->wMaxPacketSize;
-        epi.interval        = ep->bInterval;
-        epi.sync_type       = (uint8_t)(ep->bmAttributes & 0x0C);
+        epi.address  = ep->bEndpointAddress;
+        // High-speed: bits 10..11 = additional transactions per microframe
+        {
+            int base = ep->wMaxPacketSize & 0x07FF;
+            int mult = ((ep->wMaxPacketSize >> 11) & 0x03) + 1;
+            epi.max_packet_size = (uint16_t)(base * mult);
+        }
+        epi.interval  = ep->bInterval;
+        epi.sync_type = (uint8_t)(ep->bmAttributes & 0x0C);
 
-        // IN endpoint or feedback usage = feedback endpoint
         bool is_in = (ep->bEndpointAddress & 0x80) != 0;
-        if (is_in) {
+        // Usage Type bits 4-5: 0=data, 1=feedback, 2=implicit feedback
+        uint8_t usage = (uint8_t)((ep->bmAttributes >> 4) & 0x03);
+        if (is_in || usage == 1) {
             fmt.feedback_endpoint = epi;
             fmt.has_feedback      = true;
-            LOGI("    Feedback EP 0x%02X", (int)epi.address);
+            LOGI("    Feedback EP 0x%02X maxPkt=%d",
+                 (int)epi.address, (int)epi.max_packet_size);
         } else {
             fmt.endpoint = epi;
             LOGI("    Audio OUT EP 0x%02X maxPkt=%d",
@@ -271,27 +308,65 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
         LOGD("    Alt %d: no OUT endpoint — skipping", fmt.alt_setting);
         return;
     }
+    if (fmt.endpoint.max_packet_size == 0) {
+        LOGW("    Alt %d: OUT EP maxPacket=0 — skipping (broken descriptor)",
+             fmt.alt_setting);
+        return;
+    }
 
     // ── Resolve sample rates ──────────────────────────────────────────────────
-    if (uac_version_ == 2 && sample_rates.empty() && clock_id != 0) {
-        LOGI("    Querying UAC2 clock %d...", (int)clock_id);
-        sample_rates = query_uac2_sample_rates(clock_id);
+    // UAC2: try every known Clock Source entity (AS_GENERAL has no clock id)
+    if (uac_version_ == 2 && sample_rates.empty()) {
+        std::vector<uint8_t> clocks;
+        if (clock_id != 0) clocks.push_back(clock_id);
+        for (const auto& cs : clock_sources_) {
+            if (std::find(clocks.begin(), clocks.end(), cs.id) == clocks.end())
+                clocks.push_back(cs.id);
+        }
+        for (uint8_t cid : clocks) {
+            LOGI("    Querying UAC2 clock %d...", (int)cid);
+            sample_rates = query_uac2_sample_rates(cid);
+            if (!sample_rates.empty()) {
+                clock_id = cid;
+                break;
+            }
+        }
     }
 
     if (sample_rates.empty()) {
         bool dsd_tag = (format_tag != 0x01);
         if (dsd_tag) {
+            // DoP rates only — never invent PCM rates on a DSD alt
             sample_rates = {88200, 176400, 352800};
         } else {
-            switch (desc->bAlternateSetting) {
-                case 1: sample_rates = {44100, 48000, 88200, 96000};               break;
-                case 2: sample_rates = {44100, 48000, 88200, 96000, 176400, 192000}; break;
-                default: sample_rates = {44100,48000,88200,96000,176400,192000,
-                                         352800,384000}; break;
+            // GET_RANGE failed / no discrete rates in descriptor.
+            // Offer the full standard PCM matrix, but drop rates that cannot
+            // fit the endpoint's wMaxPacketSize (nominal bytes/µframe =
+            // rate * 2ch * bps / 8000). Adaptive mode may need ~2× headroom.
+            // Official Dawn Pro matrix is the full set: 44.1…384 + DSD DoP.
+            static const int kStd[] = {
+                    44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 0
+            };
+            int bps_guess = (bit_resolution > 0) ? ((bit_resolution + 7) / 8) : 2;
+            if (bps_guess < 2) bps_guess = 2;
+            int max_pkt = (int)fmt.endpoint.max_packet_size;
+            for (int i = 0; kStd[i]; i++) {
+                int need = (kStd[i] * 2 * bps_guess) / 8000;
+                if (need < 1) need = 1;
+                if (max_pkt <= 0 || need <= max_pkt * 2)
+                    sample_rates.push_back(kStd[i]);
             }
+            if (sample_rates.empty()) {
+                // max_pkt tiny / unknown — still expose common rates so
+                // find_best_format can match the file rather than invent nothing
+                for (int i = 0; kStd[i]; i++) sample_rates.push_back(kStd[i]);
+            }
+            LOGI("    Fallback PCM rates for alt %d: %d entries (maxPkt=%d, bps=%d)",
+                 fmt.alt_setting, (int)sample_rates.size(), max_pkt, bps_guess);
         }
-        LOGI("    Fallback rates for alt %d (%d entries)",
-             fmt.alt_setting, (int)sample_rates.size());
+        LOGI("    Fallback rates for alt %d (%d entries, maxPkt=%d)",
+             fmt.alt_setting, (int)sample_rates.size(),
+             (int)fmt.endpoint.max_packet_size);
     }
 
     // ── Resolve bit depth ─────────────────────────────────────────────────────
@@ -451,6 +526,112 @@ bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
         LOGE("No audio formats found on any interface");
         close();
         return false;
+    }
+
+    // ── Device-specific format tables ───────────────────────────────────────
+    // Generic UAC descriptor parsing mis-labels Moondrop Dawn Pro (and similar
+    // CS43131 dongles): 88.2 / 176.4 / 352.8 alts are DSD-DoP only, not PCM.
+    // The first working Dawn Pro driver hard-coded the real matrix:
+    //   alt1  48 kHz  S16
+    //   alt2  96 kHz  S24_3LE
+    //   alt3  192/384 kHz  S32
+    //   alt4  88.2/176.4/352.8  DSD DoP
+    // Without this override, find_best_format happily picks "PCM 88kHz" for a
+    // 44.1/48/96 source and forces a nonsense resample path (seen in the UI as
+    // 96→88, 48→88, 44.1→88).
+    // Known-device safety net: only when automatic parse produced nothing usable
+    // (empty list or every entry has max_packet_size==0). Prefer the improved
+    // descriptor path for all other cases.
+    bool parse_unusable = available_formats_.empty();
+    if (!parse_unusable) {
+        parse_unusable = true;
+        for (const auto& f : available_formats_) {
+            if (f.endpoint.max_packet_size > 0 && f.sample_rate > 0 && !f.is_dsd) {
+                parse_unusable = false;
+                break;
+            }
+        }
+    }
+    if (parse_unusable && vid == 0x2fc6 && pid == 0xf06a) {
+        LOGI("Moondrop Dawn Pro: parse unusable — applying known format table");
+
+        // Keep endpoint / feedback / clock info from the first parsed entry
+        UsbAudioFormat base = available_formats_[0];
+        // Dawn Pro streaming interface is 1, OUT EP 0x01, feedback 0x81
+        // (matches the original main_full.cpp test driver). Prefer parser
+        // values when present; fall back to the known constants.
+        if (base.endpoint.address == 0) {
+            base.endpoint.address = 0x01;
+            base.endpoint.max_packet_size = 776;
+            base.endpoint.interval = 1;
+        }
+        if (!base.has_feedback || base.feedback_endpoint.address == 0) {
+            base.has_feedback = true;
+            base.feedback_endpoint.address = 0x81;
+            base.feedback_endpoint.max_packet_size = 4;
+            base.feedback_endpoint.interval = 1;
+        }
+        audio_interface_ = 1;  // Dawn Pro AS interface
+
+        auto make = [&](int rate, int alt, int bits, UsbAudioFormatType type,
+                        int bps, bool dsd, const char* name) -> UsbAudioFormat {
+            UsbAudioFormat f = base;
+            f.sample_rate = rate;
+            f.alt_setting = alt;
+            f.bit_depth = bits;
+            f.format_type = type;
+            f.bytes_per_sample = bps;
+            f.is_dsd = dsd;
+            f.name = name;
+            f.uac_version = base.uac_version ? base.uac_version : 1;
+            return f;
+        };
+
+        available_formats_.clear();
+        // Official Moondrop Dawn Pro matrix (LED: red ≤96, green 176.4–192, blue ≥352.8)
+        // PCM on alts 1–3 — full rate set; bit depth follows alt (16 / 24 / 32)
+        static const int kPcmRates[] = {
+                44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000
+        };
+        for (int rate : kPcmRates) {
+            int alt, bits, bps;
+            UsbAudioFormatType type;
+            if (rate <= 96000) {
+                // Prefer alt matching bit depth tiers; rates ≤96 share red LED
+                alt = (rate <= 48000) ? 1 : 2;
+                if (alt == 1) { bits = 16; bps = 2; type = UsbAudioFormatType::PCM_S16_LE; }
+                else          { bits = 24; bps = 3; type = UsbAudioFormatType::PCM_S24_3LE; }
+            } else if (rate <= 192000) {
+                alt = 3; bits = 32; bps = 4; type = UsbAudioFormatType::PCM_S32_LE;
+            } else {
+                alt = 3; bits = 32; bps = 4; type = UsbAudioFormatType::PCM_S32_LE;
+            }
+            char name[48];
+            snprintf(name, sizeof(name), "PCM %gkHz %d-bit", rate / 1000.0, bits);
+            available_formats_.push_back(make(rate, alt, bits, type, bps, false, name));
+        }
+        // Also expose 24-bit and 32-bit variants for mid rates so find_best can
+        // match file bit depth without forcing a rate change.
+        for (int rate : {44100, 48000, 88200, 96000}) {
+            char n24[48];
+            snprintf(n24, sizeof(n24), "PCM %gkHz 24-bit", rate / 1000.0);
+            available_formats_.push_back(
+                    make(rate, 2, 24, UsbAudioFormatType::PCM_S24_3LE, 3, false, n24));
+        }
+        for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
+            char n32[48];
+            snprintf(n32, sizeof(n32), "PCM %gkHz 32-bit", rate / 1000.0);
+            available_formats_.push_back(
+                    make(rate, 3, 32, UsbAudioFormatType::PCM_S32_LE, 4, false, n32));
+        }
+        // DSD DoP (alt 4) — only when want_dsd=true
+        available_formats_.push_back(make(88200,  4, 24, UsbAudioFormatType::DSD_DoP24, 3, true, "DSD64 (DoP)"));
+        available_formats_.push_back(make(176400, 4, 24, UsbAudioFormatType::DSD_DoP24, 3, true, "DSD128 (DoP)"));
+        available_formats_.push_back(make(352800, 4, 24, UsbAudioFormatType::DSD_DoP24, 3, true, "DSD256 (DoP)"));
+
+        for (const auto& f : available_formats_) {
+            LOGI("  Dawn Pro format: %s (alt=%d)", f.name.c_str(), f.alt_setting);
+        }
     }
 
     const auto& fus = parser_->get_feature_units();
@@ -656,22 +837,45 @@ bool UsbAudioEnhancedDriver::set_audio_format(const UsbAudioFormat& fmt) {
 // ─── set_sample_rate_uac1 ────────────────────────────────────────────────────
 
 bool UsbAudioEnhancedDriver::set_sample_rate_uac1(int sample_rate) {
-    uint8_t data[3] = {
+    // 3-byte UAC1 standard (endpoint destination, bmRequestType 0x22)
+    uint8_t data3[3] = {
             (uint8_t)( sample_rate        & 0xFF),
             (uint8_t)((sample_rate >> 8)  & 0xFF),
             (uint8_t)((sample_rate >> 16) & 0xFF)
     };
-    // Try several common endpoint index values
+    // 4-byte variant used by Moondrop Dawn Pro / some CS43131 dongles
+    // (interface destination, bmRequestType 0x21) — see main_full.cpp
+    uint8_t data4[4] = {
+            (uint8_t)( sample_rate        & 0xFF),
+            (uint8_t)((sample_rate >> 8)  & 0xFF),
+            (uint8_t)((sample_rate >> 16) & 0xFF),
+            (uint8_t)((sample_rate >> 24) & 0xFF)
+    };
+
+    // Dawn Pro order first: 0x21 + 4 bytes + wIndex 0x0500 / 0x0300
+    {
+        const uint16_t idx[] = {0x0500, 0x0300, 0x0100};
+        for (uint16_t wIndex : idx) {
+            int r = libusb_control_transfer(handle_,
+                                            0x21, UAC1_SET_CUR, 0x0100, wIndex, data4, 4, 1000);
+            if (r == 4) {
+                LOGI("  UAC1 SET_CUR OK (iface 0x21, 4-byte, idx=0x%04X)", (int)wIndex);
+                return true;
+            }
+        }
+    }
+
+    // Generic UAC1 endpoint path
     const uint16_t eps[] = {0x0100, 0x0101, 0x0500, 0x0300, 0x0200};
     for (int i = 0; i < 5; i++) {
         int r = libusb_control_transfer(handle_,
-                                        0x22, UAC1_SET_CUR, 0x0100, eps[i], data, 3, 1000);
+                                        0x22, UAC1_SET_CUR, 0x0100, eps[i], data3, 3, 1000);
         if (r == 3) {
-            LOGI("  UAC1 SET_CUR OK (ep_idx=0x%04X)", (int)eps[i]);
+            LOGI("  UAC1 SET_CUR OK (ep 0x22, 3-byte, idx=0x%04X)", (int)eps[i]);
             return true;
         }
     }
-    LOGW("  UAC1 SET_CUR failed on all ep indices");
+    LOGW("  UAC1 SET_CUR failed on all variants");
     return false;
 }
 
