@@ -52,7 +52,8 @@ fun SetupScreen(onComplete: () -> Unit) {
 
     LaunchedEffect(Unit) {
         try {
-            audioDevices = GlobalUtils.getAudioDevices()
+            // getAudioDevices() внутри делает runBlocking — на Main это блокировало UI.
+            audioDevices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
         } catch (e: Exception) {
             error = "Ошибка загрузки устройств: ${e.message}"
         } finally {
@@ -146,11 +147,11 @@ fun SetupScreen(onComplete: () -> Unit) {
                     devices = audioDevices,
                     selected = selectedDevice,
                     isLoading = isLoadingDevices,
-                    onSelect = { selectedDevice = it },
+                    onSelect = { selectedDevice = it; error = null },
                     onRefresh = {
                         scope.launch {
                             isLoadingDevices = true
-                            audioDevices = GlobalUtils.getAudioDevices()
+                            audioDevices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
                             isLoadingDevices = false
                         }
                     }

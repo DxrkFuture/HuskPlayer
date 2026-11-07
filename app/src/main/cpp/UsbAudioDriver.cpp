@@ -22,6 +22,24 @@ static void sleep_ms(long ms) {
     nanosleep(&ts, nullptr);
 }
 
+// Что отдавать в ISO вместо «тишины» (пауза, relock hold, prebuffer).
+// true  = keep-alive шум ±1 LSB (≈ -138 dBFS для 24 бит, -96 dBFS для 16 бит):
+//         многие ЦАП детектят ЦИФРОВОЙ НОЛЬ (zero-detect / auto-mute) и глушат
+//         выход с щелчком, а при первом ненулевом сэмпле — размьют, тоже со
+//         щелчком. Шум в 1 LSB это детектирование сбивает, но на слух не слышен.
+// false = чистые нули (старое поведение). Флаг для быстрого A/B на слух.
+static constexpr bool kSilenceDither = true;
+
+// true  = между двумя streaming-alt переключаемся напрямую (без alt 0);
+// false = старое поведение alt N → 0 → M. Один флаг для быстрого A/B на слух.
+static constexpr bool kDirectAltSwitch = true;
+
+static int64_t mono_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // UsbAudioDescriptorParser
 // ─────────────────────────────────────────────────────────────────────────────
@@ -47,6 +65,7 @@ bool UsbAudioDescriptorParser::parse() {
 
             if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOCONTROL) {
                 LOGI("  AudioControl iface=%d alt=%d", (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
+                ac_interface_num_ = alt->bInterfaceNumber;
                 parse_audio_control(alt);
             } else if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOSTREAMING) {
                 if (alt->bAlternateSetting > 0) {  // skip zero-bandwidth alt 0
@@ -636,11 +655,14 @@ bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
 
     const auto& fus = parser_->get_feature_units();
     if (!fus.empty()) feature_unit_id_ = fus[0].id;
+    ac_interface_ = parser_->get_ac_interface();
 
     current_format_ = available_formats_[0];
+    active_alt_setting_ = -1;    // no streaming alt active on a fresh open
+    format_configured_  = false;
 
-    LOGI("USB Audio ready: UAC%d, %zu format(s), feature_unit=%d",
-         uac_version_, available_formats_.size(), (int)feature_unit_id_);
+    LOGI("USB Audio ready: UAC%d, %zu format(s), feature_unit=%d (AC iface %d)",
+         uac_version_, available_formats_.size(), (int)feature_unit_id_, ac_interface_);
     return true;
 }
 
@@ -655,6 +677,8 @@ void UsbAudioEnhancedDriver::close() {
     if (handle_) {
         libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
         sleep_ms(50);
+        // Не оставляем ЦАП аппаратно заглушенным для других приложений.
+        if (hw_muted_.load()) set_hw_mute(false);
         for (int i = 0; i <= 2; i++)
             libusb_release_interface(handle_, i);
         libusb_close(handle_);
@@ -662,6 +686,9 @@ void UsbAudioEnhancedDriver::close() {
     }
     device_ = nullptr;
     parser_.reset();
+
+    active_alt_setting_ = -1;
+    format_configured_  = false;
 }
 
 // ─── find_best_format ────────────────────────────────────────────────────────
@@ -789,40 +816,89 @@ bool UsbAudioEnhancedDriver::set_audio_format(const UsbAudioFormat& fmt) {
         return false;
     }
 
+    // FIX (щелчок при смене частоты дискретизации):
+    // смена sample rate внутри уже активного alt setting НЕ требует
+    // teardown'а alt 0 → alt N. Достаточно послать новый SET_CUR в clock
+    // source, что разрешено делать на активном стриминговом интерфейсе.
+    // Переключение alt заставляет ЦАП сбросить и заново захватить клок —
+    // это и есть слышимый щелчок/треск, плюс ~250 мс sleep'ов.
+    const bool alt_already_active = format_configured_ &&
+                                    active_alt_setting_ == fmt.alt_setting;
+    const int  previous_rate      = current_format_.sample_rate;
+
     current_format_ = fmt;
     LOGI("set_audio_format: %s (alt=%d)", fmt.name.c_str(), fmt.alt_setting);
 
-    // ── Step 1: Reset to alt 0 (zero-bandwidth) ───────────────────────────────
-    int r = libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
-    if (r < 0) {
-        LOGE("  alt 0 reset failed: %s", libusb_error_name(r));
-        return false;
-    }
-    LOGI("  alt 0 reset OK");
-    sleep_ms(100);
+    if (alt_already_active) {
+        LOGI("  alt %d already active — skipping alt 0/alt N renegotiation",
+             fmt.alt_setting);
+    } else {
+        // FIX (первый щелчок при смене битности): раньше всегда делали
+        // alt N → alt 0 → alt M. Alt 0 = zero-bandwidth, для ЦАП это "поток
+        // закрыт" → он обесточивает выходной каскад (щелчок #1), а alt M
+        // включает его заново и ~секунду захватывает клок (щелчок #2).
+        // Same-alt смена rate уже была избавлена от alt 0 по той же причине.
+        // SET_INTERFACE между двумя streaming-alt по спецификации допустим
+        // напрямую — пробуем так; если устройство отказалось, откатываемся на
+        // старую цепочку через alt 0.
+        bool switched_directly = false;
+        if (kDirectAltSwitch && format_configured_ && active_alt_setting_ > 0) {
+            int r = libusb_set_interface_alt_setting(handle_, audio_interface_,
+                                                     fmt.alt_setting);
+            if (r >= 0) {
+                LOGI("  direct alt %d -> %d OK (alt 0 skipped)",
+                     active_alt_setting_, fmt.alt_setting);
+                switched_directly = true;
+                sleep_ms(150);
+            } else {
+                LOGW("  direct alt switch failed: %s — falling back via alt 0",
+                     libusb_error_name(r));
+            }
+        }
 
-    // ── Step 2: Activate target alt setting ───────────────────────────────────
-    r = libusb_set_interface_alt_setting(handle_, audio_interface_, fmt.alt_setting);
-    if (r < 0) {
-        LOGE("  alt %d activate failed: %s", fmt.alt_setting, libusb_error_name(r));
-        return false;
+        if (!switched_directly) {
+            // ── Step 1: Reset to alt 0 (zero-bandwidth) ───────────────────────
+            int r = libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
+            if (r < 0) {
+                LOGE("  alt 0 reset failed: %s", libusb_error_name(r));
+                return false;
+            }
+            LOGI("  alt 0 reset OK");
+            sleep_ms(100);
+
+            // ── Step 2: Activate target alt setting ───────────────────────────
+            r = libusb_set_interface_alt_setting(handle_, audio_interface_, fmt.alt_setting);
+            if (r < 0) {
+                LOGE("  alt %d activate failed: %s", fmt.alt_setting, libusb_error_name(r));
+                return false;
+            }
+            LOGI("  alt %d activated OK", fmt.alt_setting);
+            sleep_ms(150);
+        }
     }
-    LOGI("  alt %d activated OK", fmt.alt_setting);
-    sleep_ms(150);
 
     // ── Step 3: Set sample rate ───────────────────────────────────────────────
-    bool ok;
-    if (uac_version_ == 2 && fmt.has_clock_source)
-        ok = set_sample_rate_uac2(fmt.sample_rate, fmt.clock_source_id);
-    else
-        ok = set_sample_rate_uac1(fmt.sample_rate);
+    // Skip the control transfer when neither the alt setting nor the rate
+    // changed (e.g. only the software bit-depth mapping differs).
+    if (!alt_already_active || previous_rate != fmt.sample_rate) {
+        bool ok;
+        if (uac_version_ == 2 && fmt.has_clock_source)
+            ok = set_sample_rate_uac2(fmt.sample_rate, fmt.clock_source_id);
+        else
+            ok = set_sample_rate_uac1(fmt.sample_rate);
 
-    if (!ok) {
-        LOGW("  Sample rate SET_CUR failed — device may auto-configure");
+        if (!ok) {
+            LOGW("  Sample rate SET_CUR failed — device may auto-configure");
+        } else {
+            LOGI("  Sample rate set to %d Hz", fmt.sample_rate);
+        }
+        sleep_ms(100);
     } else {
-        LOGI("  Sample rate set to %d Hz", fmt.sample_rate);
+        LOGI("  Sample rate already %d Hz — skipping SET_CUR", fmt.sample_rate);
     }
-    sleep_ms(100);
+
+    active_alt_setting_ = fmt.alt_setting;
+    format_configured_  = true;
 
     // Reset accumulator
     actual_samples_per_uframe_.store((double)fmt.sample_rate / 8000.0,
@@ -940,10 +1016,11 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
 
     // ── Динамический размер ring buffer ──────────────────────────────────────
     {
-        const int    sr      = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
-        const int    bps     = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample : 2;
-        const size_t raw     = (size_t)sr * 2 * bps * buffer_ms_ / 1000;
-        const size_t ring_sz = (raw + 4095) & ~(size_t)4095;
+        const int sr = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
+        const int bps = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample
+                                                               : 2;
+        const size_t raw = (size_t) sr * 2 * bps * buffer_ms_ / 1000;
+        const size_t ring_sz = (raw + 4095) & ~(size_t) 4095;
         ring_buf_ = std::make_unique<AudioRingBuffer>(ring_sz);
         LOGI("setup_transfers: ring buffer = %zu bytes (%d ms @ %d Hz/%d-bit/stereo)",
              ring_sz, buffer_ms_, sr, bps * 8);
@@ -954,26 +1031,34 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
         return false;
     }
 
-    const int dev_frame  = current_format_.bytes_per_sample * 2;
-    const int sr         = current_format_.sample_rate;
-    const int nominal_fr = sr / 8000;
-    const int nominal_b  = nominal_fr * dev_frame;
-    int       ep_max     = (int)current_format_.endpoint.max_packet_size;
-    const int max_pkt    = (ep_max > 0)
-                           ? (ep_max * 2 < MAX_ISO_PACKET_SZ ? ep_max * 2 : MAX_ISO_PACKET_SZ)
-                           : MAX_ISO_PACKET_SZ;
+    const int dev_frame = current_format_.bytes_per_sample * 2;
+    const int sr = current_format_.sample_rate;
+    int ep_max = (int) current_format_.endpoint.max_packet_size;
+    const int max_pkt = (ep_max > 0)
+                        ? (ep_max * 2 < MAX_ISO_PACKET_SZ ? ep_max * 2 : MAX_ISO_PACKET_SZ)
+                        : MAX_ISO_PACKET_SZ;
 
-    actual_samples_per_uframe_.store((double)sr / 8000.0, std::memory_order_relaxed);
+    double s_per_u = (double) sr / 8000.0;
+    actual_samples_per_uframe_.store(s_per_u, std::memory_order_relaxed);
     sample_accumulator_ = 0.0;
-
-    LOGI("setup_transfers: %d ISO transfers, sr=%d, frame=%dB, nominal_pkt=%dB, max_pkt=%dB",
-         NUM_USB_TRANSFERS, sr, dev_frame, nominal_b, max_pkt);
 
     transfers_.resize(NUM_USB_TRANSFERS, nullptr);
     buffers_.resize(NUM_USB_TRANSFERS);
 
     for (int i = 0; i < NUM_USB_TRANSFERS; i++) {
-        buffers_[i].assign((size_t)max_pkt, 0);
+        // Сразу считаем правильный дробный размер пакета (5 или 6 сэмплов для 44.1k)
+        sample_accumulator_ += s_per_u;
+        int num_s = (int) sample_accumulator_;
+        sample_accumulator_ -= (double) num_s;
+
+        int pkt = num_s * dev_frame;
+        if (pkt > max_pkt) pkt = max_pkt;
+        if (pkt < dev_frame) pkt = dev_frame;
+        pkt = (pkt / dev_frame) * dev_frame;
+
+        buffers_[i].assign((size_t) max_pkt, 0);
+        // Заполняем dither-тишиной вместо чистых нулей, чтобы ЦАП не уходил в auto-mute
+        write_silence(buffers_[i].data(), (size_t) pkt);
 
         transfers_[i] = libusb_alloc_transfer(1);
         if (!transfers_[i]) {
@@ -989,11 +1074,10 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
                 transfer_callback, this,
                 5000);
 
-        transfers_[i]->iso_packet_desc[0].length = (unsigned)nominal_b;
+        transfers_[i]->iso_packet_desc[0].length = (unsigned) pkt;
     }
-
-    LOGI("setup_transfers: OK (%d × %dB)", NUM_USB_TRANSFERS, nominal_b);
-    return true;
+    LOGI("setup_transfers: OK (%d transfers)", NUM_USB_TRANSFERS);
+    return true; // <-- ВОТ ЭТА СТРОЧКА!
 }
 
 // ─── setup_feedback ──────────────────────────────────────────────────────────
@@ -1026,30 +1110,28 @@ bool UsbAudioEnhancedDriver::setup_feedback() {
 void UsbAudioEnhancedDriver::start() {
     if (running_.load()) return;
 
+    // На случай если предыдущий поток не был закрыт из-за ошибки submit
+    if (event_thread_.joinable()) {
+        stop_requested_.store(true, std::memory_order_release);
+        event_thread_.join();
+    }
+
     running_            = true;
     stop_requested_     = false;
     underrun_count_     = 0;
-    sample_accumulator_ = 0.0;
     muted_.store(false, std::memory_order_relaxed);
 
     {
-        int fade_samples = current_format_.sample_rate / 40;
-        if (fade_samples < 1024) fade_samples = 1024;
+        // Увеличиваем fade-in до 50 мс (sample_rate / 20) для абсолютно бесшовного входа
+        int fade_samples = current_format_.sample_rate / 20;
+        if (fade_samples < 2048) fade_samples = 2048;
         fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_in_total_.store(fade_samples, std::memory_order_relaxed);
     }
 
-    // FIX (click on track switch / sample-rate change): previously AudioOutput::open()
-    // pushed 100ms of literal silence into ring_buf_ before calling start(). fade_in_remaining_
-    // is decremented in fill_transfer_buffer() on ANY frames read from the ring buffer,
-    // silence or not — so the ~25ms fade-in envelope was entirely consumed while draining
-    // that pushed silence, and the real decoded audio (arriving up to 100ms later) started
-    // at full amplitude with no ramp: an audible click. arm_prebuffer() makes
-    // fill_transfer_buffer() return synthesized silence via memset() while waiting for real
-    // data to cross the threshold — that path returns BEFORE the fade-in logic runs, so the
-    // envelope stays intact until actual audio is what's being read. Same mechanism
-    // flush_ring_buffer() already uses for seeks; this just applies it to a fresh start too.
-    arm_prebuffer(20);
+    arm_prebuffer(40); // 40 мс запас перед стартом, чтобы исключить стартовый микро-underrun
+    underrun_episode_ = false;
+    audible_.store(false, std::memory_order_relaxed);
 
     LOGI("start: submitting ISO pipeline...");
 
@@ -1057,7 +1139,9 @@ void UsbAudioEnhancedDriver::start() {
     event_thread_ = std::thread([this, ctx_local]() {
         struct sched_param sp{};
         sp.sched_priority = 70;
+        bool rt_ok = false;
         if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0) {
+            rt_ok = true;
             LOGI("event_thread: SCHED_FIFO prio=70");
         } else {
             LOGW("event_thread: SCHED_FIFO unavailable, falling back to nice=-19");
@@ -1067,6 +1151,9 @@ void UsbAudioEnhancedDriver::start() {
                 LOGW("event_thread: setpriority failed");
         }
 
+        cpu_set_t desired;
+        CPU_ZERO(&desired);
+        bool pinned_ok = false;
         {
             cpu_set_t cpuset;
             CPU_ZERO(&cpuset);
@@ -1075,6 +1162,8 @@ void UsbAudioEnhancedDriver::start() {
             int start_core = std::max(0, num_cores - 4);
             for (int c = start_core; c < num_cores; ++c) CPU_SET(c, &cpuset);
             if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == 0) {
+                desired = cpuset;
+                pinned_ok = true;
                 LOGI("event_thread: pinned to big cores %d-%d (total %d)",
                      start_core, num_cores - 1, num_cores);
             } else {
@@ -1082,9 +1171,41 @@ void UsbAudioEnhancedDriver::start() {
             }
         }
 
+        bool policy_drift   = false;
+        bool affinity_drift = false;
+        int64_t next_check  = mono_ns() + 250000000LL;
+
         struct timeval tv = {0, 500};
         while (!stop_requested_.load(std::memory_order_relaxed)) {
             libusb_handle_events_timeout(ctx_local, &tv);
+
+            const int64_t now = mono_ns();
+            if (now < next_check) continue;
+            next_check = now + 250000000LL;
+
+            if (rt_ok) {
+                const int pol = sched_getscheduler(0) & 0xFF;
+                const bool drifted = (pol != SCHED_FIFO);
+                if (drifted) pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+                if (drifted != policy_drift) {
+                    policy_drift = drifted;
+                    if (drifted) LOGW("event_thread: scheduling policy changed by system (policy=%d), re-applying SCHED_FIFO", pol);
+                    else         LOGI("event_thread: SCHED_FIFO restored");
+                }
+            }
+            if (pinned_ok) {
+                cpu_set_t cur;
+                CPU_ZERO(&cur);
+                if (sched_getaffinity(0, sizeof(cur), &cur) == 0) {
+                    const bool drifted = !CPU_EQUAL(&cur, &desired);
+                    if (drifted) sched_setaffinity(0, sizeof(desired), &desired);
+                    if (drifted != affinity_drift) {
+                        affinity_drift = drifted;
+                        if (drifted) LOGW("event_thread: affinity changed by system (now on cpu %d), re-pinning", sched_getcpu());
+                        else         LOGI("event_thread: affinity restored (cpu %d)", sched_getcpu());
+                    }
+                }
+            }
         }
     });
 
@@ -1096,24 +1217,13 @@ void UsbAudioEnhancedDriver::start() {
 
     int submitted = 0;
     for (size_t i = 0; i < transfers_.size(); i++) {
-
-        // FIX: проверяем и transfers_[i] И dev_handle внутри него.
-        //
-        // transfers_[i]==NULL:        alloc_transfer вернул NULL (OOM)
-        // dev_handle==NULL:           fill_iso_transfer был вызван с handle_=NULL
-        //
-        // Второй случай — реальная причина SIGSEGV at 0x8:
-        //   libusb_submit_transfer(t) делает:
-        //     ctx = HANDLE_CTX(t->dev_handle)  →  t->dev_handle->dev->ctx
-        //   если dev_handle=NULL: разыменование NULL+8 → SIGSEGV.
-        //
-        // handle_ guard в setup_transfers() предотвращает это заранее.
-        // Этот guard — финальная защита.
         if (!transfers_[i] || !transfers_[i]->dev_handle) {
-            LOGE("start: transfers_[%zu] invalid (ptr=%p dev_handle=%p) — aborting",
-                 i,
-                 static_cast<void*>(transfers_[i]),
-                 transfers_[i] ? static_cast<void*>(transfers_[i]->dev_handle) : nullptr);
+            LOGE("start: transfers_[%zu] invalid — aborting", i);
+            for (size_t j = 0; j < i; j++) {
+                if (transfers_[j]) libusb_cancel_transfer(transfers_[j]);
+            }
+            if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
+            sleep_ms(50);
             running_        = false;
             stop_requested_ = true;
             if (event_thread_.joinable()) {
@@ -1125,7 +1235,17 @@ void UsbAudioEnhancedDriver::start() {
         int r = libusb_submit_transfer(transfers_[i]);
         if (r < 0) {
             LOGE("  transfer[%zu] submit failed: %s", i, libusb_error_name(r));
-            running_ = false;
+            // Отменяем уже отправленные трансферы и корректно гасим поток!
+            for (size_t j = 0; j < i; j++) {
+                if (transfers_[j]) libusb_cancel_transfer(transfers_[j]);
+            }
+            if (feedback_transfer_) libusb_cancel_transfer(feedback_transfer_);
+            sleep_ms(50);
+            running_        = false;
+            stop_requested_ = true;
+            if (event_thread_.joinable()) {
+                event_thread_.join();
+            }
             return;
         }
         submitted++;
@@ -1140,6 +1260,15 @@ void UsbAudioEnhancedDriver::start() {
 // for those cases — only the real teardown path (device disconnect, app exit,
 // genuine format change) still calls stop().
 
+void UsbAudioEnhancedDriver::arm_settle(int ms) {
+    if (ms <= 0) {
+        settle_until_ns_.store(0, std::memory_order_release);
+        return;
+    }
+    settle_until_ns_.store(mono_ns() + (int64_t)ms * 1000000LL, std::memory_order_release);
+    LOGI("arm_settle: holding digital silence for %d ms (DAC relock after format change)", ms);
+}
+
 void UsbAudioEnhancedDriver::mute() {
     if (!running_.load(std::memory_order_relaxed)) {
         LOGW("mute: not running, nothing to mute");
@@ -1151,6 +1280,22 @@ void UsbAudioEnhancedDriver::mute() {
 
     int fade_samples = current_format_.sample_rate / 40;
     if (fade_samples < 1024) fade_samples = 1024;
+
+    // Fade-out читает данные из ring_buf. Если там меньше аудио, чем длина fade
+    // (пауза сразу после старта, медленный декодер), fade не успеет дойти до нуля —
+    // данные кончатся на ненулевой амплитуде = щелчок. Укорачиваем fade до того,
+    // что реально есть (с запасом на то, что event thread читает прямо сейчас).
+    const size_t frame_bytes = (size_t)std::max(1, current_format_.bytes_per_sample) * 2;
+    const size_t ring_frames = ring_buf_ ? ring_buf_->size() / frame_bytes : 0;
+    const int    ring_ms     = current_format_.sample_rate > 0
+                               ? (int)(ring_frames * 1000 / (size_t)current_format_.sample_rate) : 0;
+    if ((size_t)fade_samples + 64 > ring_frames) {
+        const int shortened = (int)std::max<size_t>(64, ring_frames * 3 / 4);
+        LOGW("mute: ring has only %d ms (%zu frames) < fade %d — shortening fade to %d",
+             ring_ms, ring_frames, fade_samples, shortened);
+        fade_samples = shortened;
+    }
+
     fade_out_remaining_.store(fade_samples, std::memory_order_relaxed);
     fade_out_total_.store(fade_samples, std::memory_order_relaxed);
 
@@ -1166,7 +1311,8 @@ void UsbAudioEnhancedDriver::mute() {
     // unmute(), so let it return immediately instead of waiting out the buffer.
     seek_interrupt_.store(true, std::memory_order_release);
 
-    LOGI("mute: fading to silence over %d samples, ISO pipeline stays alive", fade_samples);
+    LOGI("mute: fading to silence over %d samples (ring %d ms), ISO pipeline stays alive",
+         fade_samples, ring_ms);
 }
 
 void UsbAudioEnhancedDriver::unmute() {
@@ -1175,40 +1321,82 @@ void UsbAudioEnhancedDriver::unmute() {
         return;
     }
 
-    // Drop whatever's left in the ring buffer from before the mute (already
-    // faded to silence, no longer relevant) so the new track's real audio
-    // isn't preceded by stale leftover bytes.
+    // FIX (click on quick next/prev): give an in-flight fade-out from the
+    // preceding mute() time to actually play out before dropping the ring
+    // buffer. jobToJoin?.join() on the Kotlin side only proves the decode
+    // coroutine stopped — it says nothing about whether mute()'s ~25 ms
+    // fade-out has been rendered yet. Zeroing fade_out_remaining_ immediately
+    // (as this function used to) cut the old track off mid-envelope at
+    // non-zero amplitude, i.e. exactly the step discontinuity a fade exists to
+    // avoid. The event thread keeps draining while we wait here, so the
+    // cosine fade reaches true silence first.
+    int waited_ms = 0;
+    for (; waited_ms < 40; ++waited_ms) {
+        if (fade_out_remaining_.load(std::memory_order_relaxed) <= 0) break;
+        sleep_ms(1);
+    }
+    {
+        const int left = fade_out_remaining_.load(std::memory_order_relaxed);
+        if (left > 0) {
+            LOGW("unmute: fade-out did NOT finish in 40 ms (%d of %d samples left) — "
+                 "old audio is cut at non-zero amplitude",
+                 left, fade_out_total_.load(std::memory_order_relaxed));
+        } else {
+            LOGI("unmute: fade-out finished, waited %d ms", waited_ms);
+        }
+    }
+
+    // Drop whatever's left in the ring buffer from before the mute (faded to
+    // silence by now, no longer relevant) so the new track's real audio isn't
+    // preceded by stale leftover bytes.
     if (ring_buf_) {
         ring_buf_->reset();
     }
 
-    // FIX (click/glitch on quick track-switch): cancel any fade-out still in
-    // progress from a preceding mute(). jobToJoin?.join() on the Kotlin side
-    // only guarantees the decode coroutine stopped — it says nothing about
-    // whether mute()'s ~25ms fade-out has actually finished playing out on
-    // this (still-running) event thread. If unmute() runs before that
-    // finishes, fade_out_remaining_/fade_out_total_ are left nonzero, and the
-    // fade-out block below (which checks them independently of muted_) can
-    // still apply a decaying envelope to the NEW track's freshly-arrived
-    // audio, stacked on top of the fade-in this function is about to arm.
-    // Explicitly zeroing both here makes unmute() unconditionally win.
+    // The fade-out has either completed or timed out above; make unmute()
+    // unconditionally win so a lingering envelope can't stack on top of the
+    // fade-in this function is about to arm.
     fade_out_remaining_.store(0, std::memory_order_relaxed);
     fade_out_total_.store(0, std::memory_order_relaxed);
 
     seek_interrupt_.store(false, std::memory_order_release);
+    audible_.store(false, std::memory_order_relaxed);
     muted_.store(false, std::memory_order_release);
 
-    int fade_samples = current_format_.sample_rate / 40;
-    if (fade_samples < 1024) fade_samples = 1024;
+    int fade_samples = current_format_.sample_rate / 20; // 50 мс вместо 25 мс
+    if (fade_samples < 2048) fade_samples = 2048;
     fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
     fade_in_total_.store(fade_samples, std::memory_order_relaxed);
 
-    // Same prebuffer gate a fresh start() uses: hold synthesized silence until
-    // real decoded audio has actually queued up, so the fade-in applies to the
-    // real attack of the new track instead of being consumed on nothing.
-    arm_prebuffer(20);
+    arm_prebuffer(40);
 
     LOGI("unmute: ready for new audio, ISO pipeline was never interrupted");
+}
+
+void UsbAudioEnhancedDriver::drain_and_mute() {
+    if (!running_.load(std::memory_order_relaxed) || !ring_buf_) return;
+
+    const size_t frame_bytes = (size_t)std::max(1, current_format_.bytes_per_sample) * 2;
+    const int sr = std::max(8000, current_format_.sample_rate);
+    // Оставляем в буфере только последние ~30 мс для плавного fade-out в mute()
+    const size_t fade_bytes = (size_t)(sr / 35) * frame_bytes;
+
+    LOGI("drain_and_mute: waiting for ring buffer (%zu bytes) to finish playing...",
+         ring_buf_->size());
+
+    int waited_ms = 0;
+    const int max_wait_ms = buffer_ms_ + 500;
+    while (running_.load(std::memory_order_relaxed) &&
+           !stop_requested_.load(std::memory_order_relaxed) &&
+           !seek_interrupt_.load(std::memory_order_relaxed) &&
+           ring_buf_->size() > fade_bytes &&
+           waited_ms < max_wait_ms) {
+        sleep_ms(5);
+        waited_ms += 5;
+    }
+
+    LOGI("drain_and_mute: drained in %d ms, muting now", waited_ms);
+    mute();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1265,14 +1453,25 @@ void UsbAudioEnhancedDriver::stop() {
     // Шаг 1: останавливаем подачу данных, разблокируем push_audio_blocking
     running_.store(false, std::memory_order_release);
     seek_interrupt_.store(true, std::memory_order_release);
-    muted_.store(true, std::memory_order_release);
+    const bool already_muted = muted_.exchange(true, std::memory_order_acq_rel);
 
     // Шаг 2: запускаем fade-out пока event thread ещё жив
-    {
+    //
+    // FIX (старый трек «выныривает» перед сменой формата): на пути
+    // mute() → stop() (переключение трека/пауза) fade-out уже отработал и
+    // fill_transfer_buffer() держит тишину (muted_ && fade_out_remaining_==0),
+    // НЕ читая ring_buf. Если здесь заново взвести fade_out_remaining_,
+    // условие в fill_transfer_buffer() перестанет выполняться и event thread
+    // снова начнёт читать stale-данные из ring_buf на полной амплитуде,
+    // плавно затухая — слышно как 25 мс предыдущего трека прямо перед
+    // переключением ЦАП. Поэтому повторно fade не взводим.
+    if (!already_muted) {
         int fade_samples = current_format_.sample_rate / 40;  // 25ms
         if (fade_samples < 1024) fade_samples = 1024;
         fade_out_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_out_total_.store(fade_samples, std::memory_order_relaxed);
+    } else {
+        LOGI("stop: already muted by pause/mute — holding silence, not re-arming fade");
     }
 
     // Шаг 3: ждём пока fade отыграет (fade duration + запас).
@@ -1291,6 +1490,14 @@ void UsbAudioEnhancedDriver::stop() {
                       ? (fade_samples_for_sleep * 1000) / current_format_.sample_rate
                       : 25;
         sleep_ms(fade_ms + 10);
+    }
+
+    // Шаг 3b: hardware mute ПЕРЕД обрывом ISO-потока. Сам факт конца потока даёт у
+    // ЦАП резкий щелчок (проверено standalone-тестом на Dawn Pro) — программным
+    // fade его не убрать, а Feature Unit mute маскирует. Mute остаётся включённым
+    // и снимается после старта следующего потока (AudioOutput::openLibUsb) либо в close().
+    if (set_hw_mute(true)) {
+        sleep_ms(30);   // дать ЦАП заглушиться до обрыва потока
     }
 
     // Шаг 4: теперь останавливаем event thread
@@ -1330,6 +1537,7 @@ void UsbAudioEnhancedDriver::stop() {
     }
 
     // Сбрасываем флаги — при следующем start() не должны мешать
+    settle_until_ns_.store(0, std::memory_order_relaxed);
     seek_interrupt_.store(false, std::memory_order_relaxed);
     flush_pending_.store(false, std::memory_order_relaxed);
     muted_.store(false, std::memory_order_relaxed);
@@ -1404,6 +1612,36 @@ ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t 
 
 // ─── fill_transfer_buffer ────────────────────────────────────────────────────
 // (без изменений относительно предыдущего патча)
+void UsbAudioEnhancedDriver::write_silence(uint8_t* buf, size_t len) {
+    const int bps = current_format_.bytes_per_sample;
+    if (!kSilenceDither || bps < 2 || bps > 4) {
+        std::memset(buf, 0, len);
+        return;
+    }
+    uint32_t x = dither_state_;
+    const size_t samples = len / (size_t)bps;
+    for (size_t i = 0; i < samples; ++i) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;           // xorshift32
+        const int32_t v = (int32_t)(x & 1u) - (int32_t)((x >> 1) & 1u);   // -1, 0, +1 (TPDF)
+        uint8_t* p = buf + i * (size_t)bps;
+        if (bps == 2) {
+            const int16_t s = (int16_t)v;
+            std::memcpy(p, &s, 2);
+        } else if (bps == 3) {
+            p[0] = (uint8_t)(v & 0xFF);
+            p[1] = (uint8_t)((v >> 8) & 0xFF);
+            p[2] = (uint8_t)((v >> 16) & 0xFF);
+        } else {
+            const int32_t s = v * 256;                      // 1 LSB 24-бит в 32-бит контейнере
+            std::memcpy(p, &s, 4);
+        }
+    }
+    if (len > samples * (size_t)bps) {                      // хвост (не бывает при frame-aligned len)
+        std::memset(buf + samples * (size_t)bps, 0, len - samples * (size_t)bps);
+    }
+    dither_state_ = x;
+}
+
 void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     if (len == 0) return;
 
@@ -1411,22 +1649,41 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     if (frame > 0) len = (len / (size_t)frame) * (size_t)frame;
     if (len == 0) return;
 
+    // DAC-relock hold (см. arm_settle()): чистая тишина, ring_buf_/fade/prebuffer
+    // не трогаем — они достанутся первым реальным сэмплам трека после gate.
+    // Seek/flush, пришедший во время hold, обрабатываем тихо, иначе он бы
+    // отыграл поверх gate'а старый хвост буфера.
+    {
+        const int64_t until = settle_until_ns_.load(std::memory_order_acquire);
+        if (until != 0) {
+            if (mono_ns() < until) {
+                if (flush_pending_.exchange(false, std::memory_order_acq_rel)) {
+                    seek_interrupt_.store(false, std::memory_order_release);
+                    ring_buf_->reset();
+                }
+                write_silence(buf, len);
+                return;
+            }
+            settle_until_ns_.store(0, std::memory_order_release);
+        }
+    }
+
     // FIX: flush при seek/смене позиции — читаем последний буфер из ring_buf
     // и применяем быстрый cosine fade-out (1 колбэк ≈ 3ms при 44100Hz)
     // вместо немедленной тишины.
-    //
-    // БЕЗ этого: аудио(N-1) → тишина(flush) → тишина(prebuffer) → fade-in
-    //   На границе аудио(N-1)→тишина происходит клик (скачок амплитуды).
-    //
-    // С этим: аудио(N-1) → fade-out(flush callback) → тишина(prebuffer) → fade-in
-    //   Плавный переход, клик исчезает.
     if (flush_pending_.load(std::memory_order_acquire)) {
         flush_pending_.store(false,  std::memory_order_release);
         seek_interrupt_.store(false, std::memory_order_release);
 
+        if (!audible_.exchange(false, std::memory_order_relaxed)) {
+            ring_buf_->reset();
+            write_silence(buf, len);
+            return;
+        }
+
         // Читаем доступные данные из ring_buf (старое аудио или тишина)
         size_t got = ring_buf_->read(buf, len);
-        if (got < len) std::memset(buf + got, 0, len - got);
+        if (got < len) write_silence(buf + got, len - got);
 
         // Применяем cosine fade-out от текущей амплитуды к нулю
         const int bps = current_format_.bytes_per_sample;
@@ -1434,7 +1691,6 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
             const int frames = (int)(got / (size_t)(bps * 2));
             if (frames > 0) {
                 for (int i = 0; i < frames; ++i) {
-                    // cosine: 1 → 0 за один буфер
                     float scale = 0.5f * (1.0f + cosf((float)M_PI * (float)i / (float)frames));
 
                     if (bps == 2) {
@@ -1465,38 +1721,38 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
         return;
     }
 
-    // FIX (crackle on stop/pause/track-switch): a fade-out (from stop() or mute())
-    // takes ~25ms to actually complete (fade_out_remaining_ counting down), but
-    // fade_out_total_ / muted_ stay set for as long as we want silence held —
-    // for stop() that's just the brief remainder of its sleep before the hard
-    // cutoff; for mute() it can be an arbitrary pause duration. Once the fade
-    // has finished, hold pure silence without reading ring_buf_ at all — don't
-    // drain it, don't count underruns, just wait for unmute() (or the cancel in
-    // stop()'s case).
     if (muted_.load(std::memory_order_relaxed)) {
         int fo_left = fade_out_remaining_.load(std::memory_order_relaxed);
         if (fo_left == 0) {
-            std::memset(buf, 0, len);
+            audible_.store(false, std::memory_order_relaxed);
+            write_silence(buf, len);
             return;
         }
-        // else: fall through to the normal read+fade-out path below, which
-        // will consume fade_out_remaining_ down to 0 over the next few
-        // callbacks, fading whatever was still in ring_buf_ down to silence.
     }
 
     // FIX #1: prebuffer — тишина пока буфер не накоплен
     size_t prebuf = prebuffer_threshold_bytes_.load(std::memory_order_relaxed);
     if (prebuf > 0) {
         if (ring_buf_->size() < prebuf) {
-            std::memset(buf, 0, len);
+            write_silence(buf, len);
             return;
         }
         prebuffer_threshold_bytes_.store(0, std::memory_order_relaxed);
     }
 
+    // ── Основное чтение из ring_buf ───────────────────────────────────────────
     size_t got = ring_buf_->read(buf, len);
     if (got < len) {
+        // Заполняем нехватку dither-тишиной, а не нулями!
+        write_silence(buf + got, len - got);
         underrun_count_.fetch_add(1, std::memory_order_relaxed);
+        if (!underrun_episode_) {           // один лог на эпизод, не на каждый коллбэк
+            underrun_episode_ = true;
+            LOGW("underrun: got %zu/%zu bytes, ring empty, event_thread on cpu %d",
+                 got, len, sched_getcpu());
+        }
+    } else {
+        underrun_episode_ = false;
     }
 
     const int bps = current_format_.bytes_per_sample;
@@ -1505,7 +1761,12 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     // ── Fade-out ──────────────────────────────────────────────────────────────
     int fade_out_left  = fade_out_remaining_.load(std::memory_order_relaxed);
     int fade_out_total = fade_out_total_.load(std::memory_order_relaxed);
-    if (fade_out_left > 0 && frames_this_buf > 0 && fade_out_total > 0) {
+    if (fade_out_left > 0) {
+        if (frames_this_buf == 0 || fade_out_total <= 0) {
+            fade_out_remaining_.store(0, std::memory_order_relaxed);
+            write_silence(buf, len);
+            return;
+        }
         int apply    = std::min(fade_out_left, frames_this_buf);
         int pos_base = fade_out_total - fade_out_left;
 
@@ -1534,6 +1795,9 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
                 p[0] = (int32_t)((float)p[0] * scale);
                 p[1] = (int32_t)((float)p[1] * scale);
             }
+        }
+        if (apply < frames_this_buf) {
+            write_silence(buf + apply * bps * 2, len - (size_t)(apply * bps * 2));
         }
 
         fade_out_remaining_.fetch_sub(apply, std::memory_order_relaxed);
@@ -1576,6 +1840,10 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
         }
 
         fade_in_remaining_.fetch_sub(apply, std::memory_order_relaxed);
+    }
+
+    if (got > 0 && fade_in_remaining_.load(std::memory_order_relaxed) <= 0) {
+        audible_.store(true, std::memory_order_relaxed);
     }
 }
 
@@ -1686,30 +1954,37 @@ int UsbAudioEnhancedDriver::get_volume() {
 bool UsbAudioEnhancedDriver::set_hw_mute(bool mute) {
     if (!handle_ || feature_unit_id_ == 0) return false;
 
+    // Размьют сразу после старта потока: даём ЦАП ~60 мс принять живой поток, иначе
+    // размьют падает на ещё не захваченный клок (в тесте mute снимался через 100 мс).
+    if (!mute && hw_muted_.load()) sleep_ms(200);
+
     uint8_t data = mute ? 1 : 0;
-    // Feature Unit: MUTE_CONTROL (0x01) for master channel (0x01) — separate
-    // control selector from VOLUME_CONTROL (0x02) used in set_volume() above.
-    // MUTE_CONTROL's data payload is a single boolean byte, not a 2-byte value.
-    uint16_t wValue = (uint16_t)(0x0100 | 0x01);
-    uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)audio_interface_);
 
-    int r = libusb_control_transfer(handle_,
-                                    0x21, UAC1_SET_CUR, wValue, wIndex, &data, 1, 1000);
-    if (r == 1) {
-        LOGI("set_hw_mute: %s", mute ? "ON" : "OFF");
+    // FIX адресации (раньше mute молча получал STALL и считался «неподдерживаемым»):
+    //  * wIndex = (FU_ID << 8) | AudioControl-интерфейс — запросы к Feature Unit идут на
+    //    AC-интерфейс, а не на streaming-интерфейс (audio_interface_ = 1);
+    //  * канал: 0 = master; если ЦАП держит mute только по каналам — пробуем 1 и 2.
+    // CUR (0x01) одинаков для UAC1 SET_CUR и UAC2 CUR. Проверено на Moondrop Dawn Pro.
+    const uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)ac_interface_);
+    int r = 0;
+    bool ok = false;
+    for (int ch = 0; ch <= 2; ++ch) {
+        const uint16_t wValue = (uint16_t)((0x01 << 8) | ch);   // MUTE_CONTROL, канал ch
+        r = libusb_control_transfer(handle_, 0x21, UAC2_CS_CUR, wValue, wIndex, &data, 1, 300);
+        if (r == 1) {
+            ok = true;
+            if (ch == 0) break;   // master принял — по каналам не ходим
+        }
+    }
+
+    if (ok) {
+        hw_muted_.store(mute);
+        LOGI("set_hw_mute: %s (FU %d, AC iface %d)", mute ? "ON" : "OFF",
+             (int)feature_unit_id_, ac_interface_);
         return true;
     }
 
-    // UAC2 fallback
-    r = libusb_control_transfer(handle_,
-                                0x21, UAC2_CS_CUR, wValue, wIndex, &data, 1, 1000);
-    if (r == 1) {
-        LOGI("set_hw_mute: %s (UAC2)", mute ? "ON" : "OFF");
-        return true;
-    }
-
-    // Not fatal — some Feature Units don't implement MUTE_CONTROL at all.
-    // Caller should proceed with the format change regardless.
+    // Не фатально — не у каждого FU реализован MUTE_CONTROL.
     LOGW("set_hw_mute(%s) failed: %s — device may not support MUTE_CONTROL",
          mute ? "true" : "false", libusb_error_name(r));
     return false;

@@ -154,11 +154,15 @@ public:
     }
     const std::vector<UsbClockSource>& get_clock_sources() const { return clock_sources_; }
     const std::vector<UsbFeatureUnit>& get_feature_units()  const { return feature_units_; }
+    // Номер AudioControl-интерфейса: запросы к Feature Unit адресуются ИМЕННО на него
+    // (а не на streaming-интерфейс).
+    int get_ac_interface() const { return ac_interface_num_; }
 
 private:
     libusb_device*        device_;
     libusb_device_handle* handle_;
     int                   uac_version_ = 0;
+    int                   ac_interface_num_ = 0;
     std::vector<UsbClockSource>                    clock_sources_;
     std::vector<UsbFeatureUnit>                    feature_units_;
     std::map<uint8_t, std::vector<UsbAudioFormat>> formats_by_interface_;
@@ -222,6 +226,18 @@ public:
     void unmute();
     bool is_muted() const { return muted_.load(std::memory_order_relaxed); }
 
+    // Ждёт, пока ring_buf_ полностью доиграет в конце трека (EOF),
+    // и только затем плавно уводит в тишину (mute).
+    void drain_and_mute();
+
+    // Сколько миллисекунд аудио сейчас находится в кольцевом буфере
+    int get_buffered_ms() const {
+        if (!ring_buf_ || current_format_.sample_rate <= 0) return 0;
+        size_t frame_bytes = (size_t)std::max(1, current_format_.bytes_per_sample) * 2;
+        size_t frames = ring_buf_->size() / frame_bytes;
+        return (int)((frames * 1000) / (size_t)current_format_.sample_rate);
+    }
+
     size_t  push_audio(const uint8_t* data, size_t size);
     ssize_t push_audio_blocking(const uint8_t* data, size_t size);
 
@@ -249,6 +265,20 @@ public:
         arm_prebuffer(20);
     }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // arm_settle(ms) — "DAC relock hold" после смены формата/частоты.
+    //
+    // После alt-switch / SET_CUR clock ЦАП на ~секунду глохнет (PLL relock +
+    // собственный soft-mute), и всё, что мы в это время шлём по ISO, пропадает:
+    // трек стартовал "с секунды", а размьют ЦАП щёлкал уже поверх музыки.
+    // Пока gate активен, fill_transfer_buffer() отдаёт чистую тишину и НЕ
+    // трогает ring_buf_ / fade-in / prebuffer — ISO-поток живой (ЦАП захватывает
+    // клок), decode-поток спокойно копит начало трека в ring buffer. Когда
+    // время вышло, трек начинается с первого сэмпла с обычным fade-in.
+    // Не блокирует вызывающего. Сбрасывается в stop().
+    // ─────────────────────────────────────────────────────────────────────────
+    void arm_settle(int ms);
+
     bool set_volume(int volume_percent);
     int  get_volume();
 
@@ -265,6 +295,12 @@ public:
     libusb_device_handle*  get_handle()         const { return handle_; }
     const UsbAudioFormat&  get_current_format() const { return current_format_; }
     uint32_t               underrun_count()     const { return underrun_count_.load(); }
+
+    // True when current_format_ was actually negotiated with the device (not
+    // just the default entry copied from the descriptor table). openLibUsb()
+    // uses this to decide whether a format really has to be renegotiated.
+    bool is_format_configured() const { return format_configured_; }
+    int  active_alt_setting()   const { return active_alt_setting_; }
 
     std::atomic<int> fade_out_total_{0};
     std::atomic<int> fade_in_remaining_{0};
@@ -292,6 +328,17 @@ private:
     int            audio_interface_    = 1;
     int            uac_version_        = 1;
     uint8_t        feature_unit_id_    = 0;
+    int            ac_interface_       = 0;      // AudioControl interface (адресат FU-запросов)
+    std::atomic<bool> hw_muted_{false};          // hardware mute сейчас включён нами
+
+    // Streaming alt setting currently active on the device (-1 / 0 = none), and
+    // whether current_format_ reflects a successfully negotiated format. A pure
+    // sample-rate change on UAC2 keeps the same alt setting active through the
+    // clock source, so there is no need to tear the alt setting down and back
+    // up — doing so makes the DAC drop and re-lock its clock (audible pop) and
+    // adds ~250 ms of sleeps in set_audio_format().
+    int  active_alt_setting_ = -1;
+    bool format_configured_  = false;
 
     std::unique_ptr<UsbAudioDescriptorParser> parser_;
     std::vector<UsbAudioFormat>               available_formats_;
@@ -335,6 +382,26 @@ private:
     // hold steady digital silence without touching ring_buf_, while running_
     // stays true and the ISO transfer queue keeps flowing uninterrupted.
     std::atomic<bool> muted_{false};
+
+    // Монотонный дедлайн (ns) окончания settle-gate; 0 = gate не активен.
+    std::atomic<int64_t> settle_until_ns_{0};
+
+    // Только event-thread: true, пока идёт текущий эпизод underrun (лог 1 раз на эпизод).
+    bool underrun_episode_ = false;
+
+    // true — на выходе сейчас реальное (не затухающее с нуля) аудио. Нужен, чтобы
+    // отличить «горячий» flush (seek во время игры → играем затухающий хвост) от
+    // «холодного» (seek сразу после старта/unmute, когда в ring_buf лежит лишь
+    // свежедекодированное НАЧАЛО трека, которое нельзя выпускать на полной
+    // громкости — это и был громкий фрагмент → щелчок перед fade-in).
+    std::atomic<bool> audible_{false};
+
+    // Только event-thread: состояние xorshift32 для write_silence().
+    uint32_t dither_state_ = 0x2545F491u;
+
+    // «Тишина» для ISO-потока: чистые нули либо keep-alive шум ±1 LSB
+    // (см. kSilenceDither в .cpp). Вызывать только из fill_transfer_buffer().
+    void write_silence(uint8_t* buf, size_t len);
 
     static void transfer_callback(libusb_transfer* transfer);
     static void feedback_callback(libusb_transfer* transfer);

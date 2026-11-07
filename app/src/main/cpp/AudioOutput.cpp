@@ -10,6 +10,14 @@
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
 
+// How long the ISO stream carries pure digital silence after a real format /
+// rate change (alt-switch or clock SET_CUR) before the new track's first
+// sample is allowed out. The DAC re-locks its clock and soft-mutes for roughly
+// a second; audio sent during that window is simply lost (track used to start
+// ~1 s in, with the DAC's unmute pop landing on top of the music). Too short =
+// track still starts late; too long = a longer silent gap before it starts.
+static constexpr int kFormatChangeSettleMs = 250;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Construction / destruction
 // ─────────────────────────────────────────────────────────────────────────────
@@ -61,7 +69,12 @@ bool AudioOutput::open(const AudioOutputConfig& config) {
 }
 
 void AudioOutput::close() {
-    if (!isOpen_) return;
+    // FIX: stopTransfers() deliberately sets isOpen_ = false while keeping the
+    // libusb context/handle alive for the next open(). The old isOpen_ check
+    // therefore skipped the real teardown on nativeCleanup()/device-change,
+    // leaking the libusb handle and leaving the streaming interface claimed
+    // with a non-zero alt setting. Only skip when there is nothing to release.
+    if (!isOpen_ && !usbDriver_ && !usbContext_) return;
 
     switch (currentMode_) {
         case OutputMode::MODE_LIBUSB:
@@ -238,40 +251,36 @@ bool AudioOutput::openLibUsb() {
     }
 
     restart_transfers:
-    // ── Выбор формata ─────────────────────────────────────────────────────────
+    // ── Выбор формата ─────────────────────────────────────────────────────────
+    // Releases the Feature Unit mute (no-op when the device has none) so the
+    // hardware unmute always lands on silence — after start(), never on audio.
+    auto release_hw_mute = [&]() { usbDriver_->set_hw_mute(false); };
+    bool format_switched = false;   // true once set_audio_format() really ran
+
     {
         bool want_dsd = false;
-        const UsbAudioFormat* fmt = nullptr;
-        bool pipe_is_running = reusingContext && usbDriver_->is_running();
-        bool same_format = false;
+        const bool pipe_is_running = reusingContext && usbDriver_->is_running();
 
-        // NEW: keep the ISO pipe alive across track switches and pause instead
-        // of tearing it down every time. Repeatedly cancelling/resubmitting USB
-        // isochronous transfers turned out to produce an audible transient on
-        // real hardware even with a perfectly clean digital fade beforehand —
-        // confirmed via debug logs showing 0 underruns and correct fade timing
-        // on every stop(), yet the crackle persisted. The fix is architectural:
-        // don't stop() at all unless the format is actually changing.
-        //
-        // "same format" now means BOTH alt_setting AND sample_rate match — not
-        // just alt_setting. The old check only compared alt_setting, which
-        // meant a same-alt-setting sample-rate change (common on UAC2 devices
-        // where one alt-setting covers multiple rates via the clock source)
-        // silently never reached the device at all: set_audio_format() was
-        // skipped entirely, so the DAC kept running at the OLD rate while the
-        // app believed it had switched. Routing any real rate change through
-        // the full set_audio_format() path (below) fixes that as a side effect.
-        if (pipe_is_running) {
-            fmt = usbDriver_->find_best_format(
-                    config_.sampleRate, config_.bitsPerSample, want_dsd);
-            if (fmt) {
-                const UsbAudioFormat& cur = usbDriver_->get_current_format();
-                same_format = (fmt->alt_setting == cur.alt_setting) &&
-                              (fmt->sample_rate == cur.sample_rate);
-            }
-        }
+        const UsbAudioFormat* fmt = usbDriver_->find_best_format(
+                config_.sampleRate, config_.bitsPerSample, want_dsd);
 
-        if (same_format) {
+        // Compare against what is ACTUALLY programmed on the device, not just
+        // against "is the pipe running". After stop()/stopTransfers() the pipe
+        // is down, but the alt setting and clock remain configured on the DAC;
+        // tearing them down and re-arming them for an identical format is what
+        // produced a pop on every library tap / auto-advance. bit_depth and
+        // format_type are part of the comparison as well: on UAC2 one alt
+        // setting can cover several bit depths over the same wire format, and
+        // native-lib needs current_format_ updated so SWR maps the right
+        // sample format.
+        const UsbAudioFormat& cur = usbDriver_->get_current_format();
+        const bool same_format = usbDriver_->is_format_configured() && fmt &&
+                                 fmt->alt_setting == cur.alt_setting &&
+                                 fmt->sample_rate == cur.sample_rate &&
+                                 fmt->bit_depth   == cur.bit_depth &&
+                                 fmt->format_type == cur.format_type;
+
+        if (pipe_is_running && same_format) {
             // Case 2: pipe already running, format identical — don't touch
             // transfers, alt-setting, or the event thread at all. Just unmute;
             // the caller's decode loop will start pushing the new track's
@@ -284,67 +293,69 @@ bool AudioOutput::openLibUsb() {
             return true;
         }
 
-        if (pipe_is_running) {
-            // Case 3: pipe running but format genuinely differs — changing the
-            // DAC's clock/alt-setting while transfers are live isn't safe, so a
-            // real stop is unavoidable here. This is the one case that still
-            // gets a hardware transient, same as it always would on any player,
-            // because the clock itself is changing, not just software state.
-            LOGI("openLibUsb: format changed while running — real stop required "
-                 "before re-negotiating (this is the one case still expected to "
-                 "produce a hardware transient)");
-            // EXPERIMENTAL: try muting via the Feature Unit before the alt-switch
-            // sequence. stop() already fades cleanly to digital silence with 0
-            // underruns before the alt-switch even begins (confirmed via logs),
-            // so the remaining click isn't a fade-timing issue — it's the DAC
-            // reacting to the alt-setting/clock SET_CUR control transfers
-            // themselves. If this hardware's MUTE_CONTROL gates the analog
-            // output stage (rather than just digital gain, same as volume=0),
-            // this should suppress that. Not fatal if unsupported — proceeds
-            // with the format change either way.
-            usbDriver_->set_hw_mute(true);
-            usbDriver_->stop();
-        }
+        if (same_format) {
+            // Case 3: pipe stopped (stopPlaybackInternal() / natural EOF) but the
+            // device is still programmed for exactly this format. Skip the whole
+            // alt-setting/clock renegotiation — setup_transfers() below rebuilds
+            // a clean ring buffer and start() arms its own prebuffer + fade-in.
+            LOGI("openLibUsb: device already configured for %s (alt=%d, %d Hz) "
+                 "— skipping USB format renegotiation",
+                 fmt->name.c_str(), fmt->alt_setting, fmt->sample_rate);
+        } else {
+            // Case 4 (fresh start, or a genuine format/rate change): mute the
+            // Feature Unit first, if the device has one, so the alt-setting and
+            // clock control transfers land on an analog-muted output. Not fatal
+            // when unsupported — some Feature Units have no MUTE_CONTROL.
+            if (!usbDriver_->set_hw_mute(true)) {
+                LOGW("openLibUsb: Feature Unit mute unavailable — "
+                     "format switch may click on this DAC");
+            }
 
-        // Case 1 (fresh start, or falling through from case 3 after a real
-        // stop): full format negotiation, same as before.
-        if (!fmt) {
-            fmt = usbDriver_->find_best_format(
-                    config_.sampleRate, config_.bitsPerSample, want_dsd);
-        }
+            if (pipe_is_running) {
+                // Changing the DAC's clock/alt-setting while transfers are live
+                // isn't safe, so this is the one path that still needs a real stop.
+                LOGI("openLibUsb: format changed while running — real stop required "
+                     "before re-negotiating (this is the one case still expected to "
+                     "produce a hardware transient)");
+                usbDriver_->stop();
+            }
 
-        if (!fmt) {
-            LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
-                 config_.sampleRate, config_.bitsPerSample);
-            for (const auto& f : usbDriver_->get_available_formats()) {
-                if (!f.is_dsd) {
-                    fmt = &f;
-                    LOGI("  falling back to: %s", f.name.c_str());
-                    break;
+            if (!fmt) {
+                LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
+                     config_.sampleRate, config_.bitsPerSample);
+                for (const auto& f : usbDriver_->get_available_formats()) {
+                    if (!f.is_dsd) {
+                        fmt = &f;
+                        LOGI("  falling back to: %s", f.name.c_str());
+                        break;
+                    }
                 }
             }
-        }
 
-        if (!fmt) {
-            LOGE("No usable audio format found on device");
-            if (!reusingContext) {
-                usbDriver_.reset();
-                libusb_exit(usbContext_);
-                usbContext_ = nullptr;
+            if (!fmt) {
+                LOGE("No usable audio format found on device");
+                release_hw_mute();
+                if (!reusingContext) {
+                    usbDriver_.reset();
+                    libusb_exit(usbContext_);
+                    usbContext_ = nullptr;
+                }
+                return false;
             }
-            return false;
-        }
 
-        LOGI("Selected format: %s", fmt->name.c_str());
+            LOGI("Selected format: %s", fmt->name.c_str());
 
-        if (!usbDriver_->set_audio_format(*fmt)) {
-            LOGE("set_audio_format failed");
-            if (!reusingContext) {
-                usbDriver_.reset();
-                libusb_exit(usbContext_);
-                usbContext_ = nullptr;
+            if (!usbDriver_->set_audio_format(*fmt)) {
+                LOGE("set_audio_format failed");
+                release_hw_mute();
+                if (!reusingContext) {
+                    usbDriver_.reset();
+                    libusb_exit(usbContext_);
+                    usbContext_ = nullptr;
+                }
+                return false;
             }
-            return false;
+            format_switched = true;
         }
     }
 
@@ -357,6 +368,7 @@ bool AudioOutput::openLibUsb() {
     // ── Настройка и запуск ISO трансферов ────────────────────────────────────
     if (!usbDriver_->setup_transfers()) {
         LOGE("setup_transfers failed");
+        release_hw_mute();
         if (!reusingContext) {
             usbDriver_.reset();
             libusb_exit(usbContext_);
@@ -374,15 +386,21 @@ bool AudioOutput::openLibUsb() {
     // UsbAudioEnhancedDriver::start() for the full explanation. start() now arms its own
     // prebuffer gate, which covers the "don't underrun on the very first callback" goal
     // this was trying to solve, without consuming the fade-in envelope on silence.
+    // Format/rate was actually renegotiated → let the DAC re-lock on silence
+    // before the first real sample (see kFormatChangeSettleMs). Non-blocking:
+    // the gate lives in the ISO callback, nativeInit() returns immediately.
+    if (format_switched) {
+        usbDriver_->arm_settle(kFormatChangeSettleMs);
+    }
     usbDriver_->start();
 
-    // EXPERIMENTAL: release the Feature Unit mute set before the alt-switch (see
-    // the set_hw_mute(true) call above). By now the ISO pipeline is submitting a
-    // clean, silent stream on the new format (prebuffer gate holding), so the
+    // Release the Feature Unit mute set before the alt-switch (see
+    // set_hw_mute(true) above). By now the ISO pipeline is submitting a clean,
+    // silent stream on the new format (prebuffer gate holding), so the
     // hardware's own unmute event lands on silence rather than colliding with
     // an amplitude jump — the fade-in ramps up over real audio moments later.
-    // No-op if this device didn't have hw mute engaged (fresh/first-time open).
-    usbDriver_->set_hw_mute(false);
+    // Also covers a mute left over from a previously aborted switch.
+    release_hw_mute();
 
     if (reusingContext) {
         LOGI("USB Audio restarted (reused context): VID=0x%04X PID=0x%04X",

@@ -525,18 +525,13 @@ object GlobalUtils {
             // dereference a decoder/output that's being freed out from under it. This is the
             // same use-after-free pattern documented in the native SIGSEGV fixes, just
             // reachable from the normal "play a different track" path instead of a bypassed
-            // Kotlin mutex. pausePlaybackInternal() cancels AND joins the old coroutine, so by
+            // Kotlin mutex. stopPlaybackInternal() cancels AND joins the old coroutine, so by
             // the time we proceed, no native call from the previous track can still be in
-            // flight. Safe to call directly (not via pausePlayback()) since we already hold
-            // playbackMutex here and pausePlaybackInternal() doesn't try to re-acquire it.
-            //
-            // NEW: uses pausePlaybackInternal() (mute) instead of stopPlaybackInternal()
-            // (real stop) — this covers the case where the user taps a different track
-            // directly in the library while something's playing, bypassing playNext()/
-            // playPrevious(). Same reused-pipe benefit applies here.
+            // flight. Safe to call directly (not via stopPlayback()) since we already hold
+            // playbackMutex here and stopPlaybackInternal() doesn't try to re-acquire it.
             if (playbackJob?.isActive == true) {
-                logDebug("Previous playback still active — pausing before switching tracks")
-                pausePlaybackInternal()
+                logDebug("Previous playback still active — stopping before switching tracks")
+                stopPlaybackInternal()
             }
 
             var actualStartPosition = startPositionMs
@@ -565,18 +560,16 @@ object GlobalUtils {
                     return@withLock false
                 }
                 nativePlayer = NativeAudioPlayer()
-                // FIX: removed unconditional flushRingBuffer()/resetFade() calls that ran
-                // here on every track start. By this point the driver is either not created
-                // yet (first-ever play) or was already fully stopped by stopPlayback() a
-                // moment earlier (event thread joined, seek_interrupt_/flush_pending_ already
-                // reset to false in stop()). Calling flush_ring_buffer() here just re-arms
-                // those flags as stale `true` values that the NEW track's first ISO callback
-                // then has to silently consume — currently harmless only because
-                // setup_transfers() creates a brand-new ring_buf_ moments later in
-                // nativeInit(), so there's nothing real to lose. This is the same double-flush
-                // pattern already identified and fixed once below in seekTo() (see the FIX
-                // comment there) — removing it here too instead of relying on today's exact
-                // call ordering to keep it harmless.
+                // NOTE: do NOT flush the ring buffer / reset fades here. The old
+                // code called flushRingBuffer() + resetFade() before every
+                // nativeInit(), which zeroed the fade-out that pausePlayback()/
+                // stopPlaybackInternal() had just armed and reset the ring, so
+                // the intended ~25 ms cosine fade-out was replaced by a single
+                // transfer's worth (~1 ms) of fade and then hard silence — an
+                // audible click right before the DAC renegotiates its clock.
+                // The native side already handles both cases itself: unmute()
+                // resets the ring buffer on a same-format switch, and
+                // stop()/setup_transfers() rebuild it for a format change.
 
                 if (!usbManager.hasPermission(usbDevice)) {
                     logDebug("No USB permission, requesting for: ${usbDevice.deviceName}")
@@ -642,43 +635,13 @@ object GlobalUtils {
                 }
             }
 
-            // Force-resample targets from settings (0 / missing = use file native)
-            var targetRate = metadata.sampleRate
-            var targetBits = metadata.bitsPerSample
-            try {
-                val rs = database.resampleSettingsDao().getSettings()
-                if (rs != null) {
-                    val stdRates = listOf(44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000)
-                    val nearest = stdRates.minByOrNull { kotlin.math.abs(it - metadata.sampleRate) }
-                        ?: metadata.sampleRate
-                    rs.sampleRateMap.entries.firstOrNull { (label, v) ->
-                        v != 0 && (
-                                label.contains((nearest / 1000).toString()) ||
-                                        label.contains("%.1f".format(nearest / 1000.0).replace(',', '.')) ||
-                                        (nearest == 44100 && label.contains("44")) ||
-                                        (nearest == 88200 && label.contains("88")) ||
-                                        (nearest == 176400 && label.contains("176")) ||
-                                        (nearest == 352800 && label.contains("352"))
-                                )
-                    }?.value?.takeIf { it > 0 }?.let { targetRate = it }
-
-                    rs.bitDepthMap.entries.firstOrNull { (_, v) -> v != 0 }?.value
-                        ?.takeIf { it > 0 }?.let { targetBits = it }
-                }
-            } catch (e: Exception) {
-                logError("Resample settings lookup failed", e)
-            }
-            if (targetRate != metadata.sampleRate || targetBits != metadata.bitsPerSample) {
-                logDebug("Force resample: file ${metadata.sampleRate}/${metadata.bitsPerSample} → target $targetRate/$targetBits")
-            }
-
             val initialized = nativePlayer?.initialize(
                 context = context,
                 audioFile = audioFile,
                 deviceId = deviceId,
-                targetSampleRate = targetRate,
+                targetSampleRate = metadata.sampleRate,
                 targetChannels = metadata.channels,
-                targetBitDepth = targetBits,
+                targetBitDepth = metadata.bitsPerSample,
                 startPositionMs = actualStartPosition
             ) ?: false
 
@@ -686,19 +649,6 @@ object GlobalUtils {
                 logError("Failed to initialize native player for device: $deviceId")
                 return@withLock false
             }
-
-            // FIX: previously seeked here via a separate nativePlayer?.seekTo(...) call
-            // AFTER initialize() had already unmuted the (possibly still-live) pipe. That
-            // seekTo() drives nativeSeek() -> flush_ring_buffer(), a mechanism designed for
-            // interrupting a track that's actively playing — called here, before the decode
-            // loop had even started, it raced with the decode thread's first writes:
-            // whichever happened first, flush_ring_buffer()'s ring_buf_->reset() would
-            // non-deterministically discard freshly-buffered real audio and force a rushed
-            // ~3ms fade over whatever fragment it grabbed, instead of the clean ~25ms
-            // fade-in initialize()/unmute() had already set up — audible as a click,
-            // followed by a delay while the buffer refilled from scratch. The decoder now
-            // seeks to actualStartPosition directly inside nativeInit(), before the pipe is
-            // ever unmuted, so there's nothing to race with.
 
             NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
 
@@ -716,17 +666,14 @@ object GlobalUtils {
                         when (result) {
                             0 -> { /* continue */ }
                             -2 -> {
-                                logDebug("End of file")
+                                logDebug("End of file (buffer drained cleanly)")
                                 val duration = getCurrentTrackDurationMs()
                                 if (duration > 0) {
                                     playbackStartPositionMs = duration
                                     playbackStartElapsedMs  = 0L
                                 }
-                                // Mute rather than stop — consistent with pause/track-switch.
-                                // If the user starts another track shortly after this one ends
-                                // naturally, they get the same glitch-free reused-pipe path
-                                // instead of forcing a real USB teardown here for no reason.
-                                nativePlayer?.mute()
+                                // Поток уже плавно заглушен через drain_and_mute() в C++,
+                                // ISO-конвейер остаётся живым для бесшовного старта следующего трека!
                                 break
                             }
                             -4 -> { logDebug("Playback stopped"); break }
@@ -857,6 +804,48 @@ object GlobalUtils {
         try { activeUsbConnection?.close() } catch (_: Exception) {}
         activeUsbConnection = null
         activeUsbDeviceId = null
+    }
+
+    // NEW: proper teardown for physical USB disconnect. Previously,
+    // MainActivity's detach handler called NativeAudioPlayer.nativeStop()/
+    // nativeCleanup() directly, bypassing GlobalUtils entirely — playbackJob
+    // and nativePlayer were left stale (still referencing the torn-down
+    // session), and isPlaying stayed stuck true until the orphaned decode
+    // coroutine's own next loop iteration got -1 back from
+    // nativeDecodeAndPlay() and its finally block self-corrected. That's
+    // self-healing, not broken, but it means the UI/notification/MediaSession
+    // can show "playing" for a device that's already physically gone. This
+    // makes the teardown synchronous and immediate instead.
+    //
+    // The join has a timeout: this whole function runs under playbackMutex,
+    // so an unbounded join() on a coroutine potentially blocked inside a
+    // libusb call to an already-disconnected device would deadlock the mutex
+    // — freezing every future playback command, not just this disconnect.
+    // State (isPlaying, playbackJob, nativePlayer) is already corrected
+    // before the join even starts, so a timeout firing still leaves
+    // GlobalUtils in a correct state; it only means the orphaned coroutine
+    // (now harmless either way) took a little longer to actually exit.
+    suspend fun handleDeviceDisconnected() = playbackMutex.withLock {
+        try {
+            logDebug("=== USB DEVICE DISCONNECTED — tearing down ===")
+            val jobToJoin = playbackJob
+            playbackJob  = null
+            nativePlayer = null
+
+            setPlayingState(false)
+            currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
+
+            jobToJoin?.cancel()
+            withTimeoutOrNull(2000L) { jobToJoin?.join() }
+
+            NativeAudioPlayer.nativeStop()
+            NativeAudioPlayer.nativeCleanup()
+            closeActiveUsbConnection()
+
+            logDebug("Device disconnect teardown done")
+        } catch (e: Exception) {
+            logError("Error in handleDeviceDisconnected", e)
+        }
     }
 
     fun savePlaybackState(filePath: String, position: Long, isPlaying: Boolean) {

@@ -1,6 +1,9 @@
 package com.dxrkfuture.usbhuskplayer
 
 import android.annotation.SuppressLint
+import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -23,8 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AudioMetadataEntity
 import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
@@ -46,6 +48,7 @@ fun MiniPlayer(
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val scope = rememberCoroutineScope()
+    val onExpandState by rememberUpdatedState(onExpand)
 
     if (currentTrack == null) return
 
@@ -63,7 +66,24 @@ fun MiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clickable(onClick = onExpand),
+            .clickable(onClick = onExpand)
+            // Свайп вверх по мини-плееру → развернуть
+            .pointerInput(Unit) {
+                val threshold = 40.dp.toPx()
+                var total = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (total < -threshold) onExpandState()
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                    onVerticalDrag = { change, amount ->
+                        change.consume()
+                        total += amount
+                    }
+                )
+            },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
         tonalElevation = 0.dp,
@@ -180,6 +200,8 @@ fun ExpandedPlayer(
     var metadata by remember { mutableStateOf<AudioMetadataEntity?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showMetadata by remember { mutableStateOf(false) }
+    var showPath by remember { mutableStateOf(false) }
+    val dragOffset = remember { Animatable(0f) }
 
     val track = currentTrack ?: run {
         onDismiss()
@@ -193,127 +215,93 @@ fun ExpandedPlayer(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationY = dragOffset.value }
+            .background(MaterialTheme.colorScheme.surface)
+            // Свайп вниз: экран едет за пальцем, отпустили далеко — сворачиваем
+            .pointerInput(Unit) {
+                val dismissThreshold = 120.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragOffset.value > dismissThreshold) {
+                            // уезжающую вниз анимацию доигрывает AnimatedVisibility снаружи
+                            onDismiss()
+                        } else {
+                            scope.launch { dragOffset.animateTo(0f, tween(150)) }
+                        }
+                    },
+                    onDragCancel = { scope.launch { dragOffset.animateTo(0f, tween(150)) } },
+                    onVerticalDrag = { change, amount ->
+                        change.consume()
+                        scope.launch {
+                            dragOffset.snapTo((dragOffset.value + amount).coerceAtLeast(0f))
+                        }
+                    }
+                )
+            }
     ) {
+        // Top bar: "свернуть" по центру, меню справа
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount > 80f) onDismiss()
-                    }
-                }
-                .statusBarsPadding()
-                .navigationBarsPadding()
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            // Top bar
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.KeyboardArrowDown, "Свернуть")
+                Icon(Icons.Default.KeyboardArrowDown, "Свернуть", Modifier.size(32.dp))
+            }
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                IconButton(onClick = { showMenu = !showMenu }) {
+                    Icon(Icons.Default.MoreVert, "Меню")
                 }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    IconButton(onClick = { showMenu = !showMenu }) {
-                        Icon(Icons.Default.MoreVert, "Меню")
-                    }
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Подробнее") },
-                            onClick = {
-                                showMenu = false
-                                showMetadata = true
-                            },
-                            leadingIcon = { Icon(Icons.Default.Info, null) }
-                        )
-                    }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Подробнее") },
+                        onClick = {
+                            showMenu = false
+                            showMetadata = true
+                        },
+                        leadingIcon = { Icon(Icons.Default.Info, null) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            showMenu = false
+                            // TODO: реальное удаление (файл + запись в БД + очередь)
+                            Toast.makeText(context, "Удаление пока не реализовано", Toast.LENGTH_SHORT).show()
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                        }
+                    )
                 }
             }
+        }
 
-            if (isLandscape) {
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CoverBlock(cover, Modifier
-                        .fillMaxHeight(0.85f)
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp)))
-                    Spacer(Modifier.width(32.dp))
-                    Column(
-                        Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
-                        Spacer(Modifier.height(20.dp))
-                        PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(16.dp))
-                        TransportRow(
-                            isPlaying = isPlaying,
-                            onPrev = {
-                                scope.launch {
-                                    try { PlayerController.playPrevious(deviceId, context) }
-                                    catch (e: Exception) { logError("prev", e) }
-                                }
-                            },
-                            onToggle = {
-                                scope.launch {
-                                    try { PlayerController.togglePlayPause(deviceId, context) }
-                                    catch (e: Exception) { logError("toggle", e) }
-                                }
-                            },
-                            onNext = {
-                                scope.launch {
-                                    try { PlayerController.playNext(deviceId, context) }
-                                    catch (e: Exception) { logError("next", e) }
-                                }
-                            }
-                        )
-                    }
-                }
-            } else {
+        if (isLandscape) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = 24.dp, end = 24.dp, top = 44.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CoverBlock(cover, Modifier
+                    .fillMaxHeight(0.95f)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(16.dp)))
+                Spacer(Modifier.width(32.dp))
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Spacer(Modifier.height(48.dp))
-
-                    CoverBlock(
-                        cover,
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .widthIn(max = 360.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                    )
-
-                    Spacer(Modifier.height(28.dp))
-
                     TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
-
-                    Spacer(Modifier.height(24.dp))
-
-                    PlaybackSeekBar(
-                        showTimeLabels = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
                     Spacer(Modifier.height(20.dp))
-
+                    PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(16.dp))
                     TransportRow(
                         isPlaying = isPlaying,
                         onPrev = {
@@ -335,13 +323,95 @@ fun ExpandedPlayer(
                             }
                         }
                     )
+                    Spacer(Modifier.height(12.dp))
+                    AudioSpecLine(
+                        track = track,
+                        metadata = metadata,
+                        isPlaying = isPlaying,
+                        onOpenPath = { showPath = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
                 }
+            }
+        } else {
+            // Обложка подстраивается под высоту области, чтобы всё влезало без скролла
+            val coverSide = minOf(maxWidth - 56.dp, 360.dp, maxHeight - 390.dp)
+                .coerceAtLeast(140.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Spacer(Modifier.height(48.dp))
+
+                CoverBlock(
+                    cover,
+                    Modifier
+                        .size(coverSide)
+                        .clip(RoundedCornerShape(20.dp))
+                )
+
+                Spacer(Modifier.height(28.dp))
+
+                TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
+
+                Spacer(Modifier.height(24.dp))
+
+                PlaybackSeekBar(
+                    showTimeLabels = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(20.dp))
+
+                TransportRow(
+                    isPlaying = isPlaying,
+                    onPrev = {
+                        scope.launch {
+                            try { PlayerController.playPrevious(deviceId, context) }
+                            catch (e: Exception) { logError("prev", e) }
+                        }
+                    },
+                    onToggle = {
+                        scope.launch {
+                            try { PlayerController.togglePlayPause(deviceId, context) }
+                            catch (e: Exception) { logError("toggle", e) }
+                        }
+                    },
+                    onNext = {
+                        scope.launch {
+                            try { PlayerController.playNext(deviceId, context) }
+                            catch (e: Exception) { logError("next", e) }
+                        }
+                    }
+                )
+
+                Spacer(Modifier.height(20.dp))
+
+                AudioSpecLine(
+                    track = track,
+                    metadata = metadata,
+                    isPlaying = isPlaying,
+                    onOpenPath = { showPath = true }
+                )
             }
         }
     }
 
     if (showMetadata && metadata != null) {
         MetadataDialog(meta = metadata!!, onDismiss = { showMetadata = false })
+    }
+
+    if (showPath) {
+        SignalPathDialog(
+            track = track,
+            metadata = metadata,
+            deviceId = deviceId,
+            isPlaying = isPlaying,
+            onDismiss = { showPath = false }
+        )
     }
 }
 
@@ -460,13 +530,7 @@ private fun MetadataDialog(meta: AudioMetadataEntity, onDismiss: () -> Unit) {
         title = { Text("Метаданные") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetaRow(
-                    "Частота",
-                    when {
-                        meta.sampleRate >= 1000 -> "${meta.sampleRate / 1000} кГц"
-                        else -> "${meta.sampleRate} Гц"
-                    }
-                )
+                MetaRow("Частота", formatSampleRate(meta.sampleRate))
                 MetaRow("Битность", "${meta.bitsPerSample} бит")
                 MetaRow("Каналы", "${meta.channels}")
                 MetaRow("Кодек", meta.codec ?: "—")

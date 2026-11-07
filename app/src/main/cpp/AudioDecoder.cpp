@@ -286,10 +286,6 @@ bool AudioDecoder::seekTo(int64_t positionMs) {
         return false;
     }
 
-    // FIX #9: используем av_rescale_q вместо ручного расчёта.
-    // Старый код: av_rescale(ms, tb.den, tb.num) / 1000
-    // Некорректен при time_base.num > 1 (некоторые форматы — APE, WavPack).
-    // av_rescale_q корректно учитывает оба компонента time_base.
     AVRational ms_tb = {1, 1000};
     int64_t target_ts = av_rescale_q(positionMs, ms_tb,
                                      formatCtx_->streams[audioStreamIndex_]->time_base);
@@ -299,6 +295,10 @@ bool AudioDecoder::seekTo(int64_t positionMs) {
     }
 
     avcodec_flush_buffers(codecCtx_);
+    if (swrCtx_) {
+        // Очищаем внутренний буфер задержки ресемплера
+        initSwrContext();
+    }
     eofSent_ = false;
     return true;
 }

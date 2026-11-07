@@ -305,16 +305,28 @@ abstract class AppDatabase : RoomDatabase() {
         private var INSTANCE: AppDatabase? = null
 
         fun getDatabase(context: Context): AppDatabase {
+            // FIX: the previous version checked INSTANCE before the lock but never
+            // re-checked it INSIDE the synchronized block. If two threads both see
+            // INSTANCE == null and race for the lock, the loser (running second,
+            // once the lock is free) would unconditionally build a SECOND, separate
+            // RoomDatabase pointed at the same underlying SQLite file and overwrite
+            // INSTANCE with it — a classic broken double-checked-locking bug. Two
+            // independent Room instances managing the same file is a recognized
+            // source of "database is locked" exceptions and uncoordinated-write
+            // corruption, not just a wasted allocation. Plausible here specifically
+            // since multiple parts of the app (PlayerController.restoreFromDb(),
+            // settings screens, library scan) each independently call
+            // getDatabase() around app startup. The inner null-check below is what
+            // makes double-checked locking actually correct.
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "alsa_player_db"
                 )
                     .fallbackToDestructiveMigration()
                     .build()
-                INSTANCE = instance
-                instance
+                    .also { INSTANCE = it }
             }
         }
     }

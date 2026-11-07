@@ -168,7 +168,9 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
     fun loadDevices() {
         scope.launch {
             isLoadingDevices = true
-            val devices = GlobalUtils.getAudioDevices()
+            // FIX: getAudioDevices() внутри делает runBlocking — вызванный из этого
+            // scope (Main) он блокировал UI-поток на время опроса USB.
+            val devices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
             audioDevices = devices
             isLoadingDevices = false
             val current = selectedDevice
@@ -212,18 +214,21 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
                             scope.launch {
                                 isSaving = true
                                 try {
-                                    val dev = selectedDevice ?: run {
-                                        isSaving = false
-                                        return@launch
-                                    }
-                                    val buf = bufferSize.toIntOrNull() ?: 1024
+                                    // FIX: раньше без выбранного устройства «Сохранить» молча
+                                    // выходил и терял и буфер, и настройки ресемплинга.
+                                    // Теперь устройство необязательно — остаётся прежнее.
+                                    // Буфер: нативный слой принимает 50..2000 мс (не сэмплы),
+                                    // значение приводим к диапазону и показываем в поле.
+                                    val buf = (bufferSize.toIntOrNull() ?: 1024).coerceIn(50, 2000)
+                                    bufferSize = buf.toString()
                                     val current = withContext(Dispatchers.IO) {
                                         db.appSettingsDao().getSettings()
                                     }
+                                    val devId = selectedDevice?.id ?: current?.deviceId ?: ""
                                     withContext(Dispatchers.IO) {
                                         db.appSettingsDao().saveSettings(
-                                            (current ?: AppSettings(0, dev.id, "", "", false)).copy(
-                                                deviceId = dev.id,
+                                            (current ?: AppSettings(0, devId, "", "", false)).copy(
+                                                deviceId = devId,
                                                 bufferSize = buf
                                             )
                                         )
@@ -236,7 +241,15 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
                                             )
                                         )
                                     }
-                                    Toast.makeText(context, "Сохранено", Toast.LENGTH_SHORT).show()
+                                    // Раньше размер буфера применялся только после перезапуска
+                                    // приложения. setBufferMs() клампит, отдаёт в нативный слой
+                                    // и сохраняет в БД.
+                                    GlobalUtils.setBufferMs(buf)
+                                    Toast.makeText(
+                                        context,
+                                        if (selectedDevice == null) "Сохранено (устройство не выбрано)" else "Сохранено",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 } finally {
                                     isSaving = false
                                 }
@@ -325,7 +338,7 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
             OutlinedTextField(
                 value = bufferSize,
                 onValueChange = { bufferSize = it },
-                label = { Text("Размер буфера (сэмплы)") },
+                label = { Text("Размер буфера (мс, 50–2000)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)

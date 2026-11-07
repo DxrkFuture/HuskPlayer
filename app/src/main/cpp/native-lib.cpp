@@ -500,7 +500,15 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
     // ── Decode ───────────────────────────────────────────────────────────────
     std::vector<uint8_t> decodedBuffer;
     if (!decoder->decodePacket(decodedBuffer)) {
-        LOGD("End of file or decoding error");
+        LOGD("End of file reached — draining ring buffer before finishing");
+        // Доигрываем оставшуюся в ring_buf_ секунду музыки до конца,
+        // если нас не прервали кнопкой Stop/Pause/Next!
+        if (!g_stop_requested.load(std::memory_order_relaxed) &&
+            !g_seek_requested.load(std::memory_order_relaxed)) {
+            if (auto* usbDrv = output->getUsbDriver()) {
+                usbDrv->drain_and_mute();
+            }
+        }
         return -2;
     }
 
