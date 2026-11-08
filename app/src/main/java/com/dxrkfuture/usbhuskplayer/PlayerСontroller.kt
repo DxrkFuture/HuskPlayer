@@ -64,6 +64,9 @@ object PlayerController {
             _currentTrack.value  = track
             _currentIndex.value  = _trackList.value.indexOfFirst { it.path == track.path }
             val result = withContext(Dispatchers.IO) {
+                if (isPlaying.value) {
+                    GlobalUtils.pausePlayback()
+                }
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {

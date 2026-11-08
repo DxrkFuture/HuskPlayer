@@ -302,13 +302,15 @@ bool AudioOutput::openLibUsb() {
                  "— skipping USB format renegotiation",
                  fmt->name.c_str(), fmt->alt_setting, fmt->sample_rate);
         } else {
-            // Case 4 (fresh start, or a genuine format/rate change): mute the
-            // Feature Unit first, if the device has one, so the alt-setting and
-            // clock control transfers land on an analog-muted output. Not fatal
-            // when unsupported — some Feature Units have no MUTE_CONTROL.
-            if (!usbDriver_->set_hw_mute(true)) {
-                LOGW("openLibUsb: Feature Unit mute unavailable — "
-                     "format switch may click on this DAC");
+            // Case 4 (fresh start, or a genuine format/rate change):
+            // ВАЖНО: СНАЧАЛА останавливаем ISO-поток и event_thread_, чтобы
+            // последующие синхронные Control-трансферы (set_hw_mute, set_audio_format)
+            // не конкурировали с event_thread_ за события libusb!
+            if (pipe_is_running) {
+                LOGI("openLibUsb: format changed while running — stopping ISO pipe before re-negotiating");
+                usbDriver_->stop();
+            } else {
+                usbDriver_->set_hw_mute(true);
             }
 
             if (pipe_is_running) {

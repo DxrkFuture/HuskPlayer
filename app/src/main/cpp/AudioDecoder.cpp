@@ -327,11 +327,14 @@ bool AudioDecoder::initSwrContext() {
         return true;
     }
 
-    AVChannelLayout out_layout;
-    if (outputChannels_ == 1)
+    AVChannelLayout out_layout = {};
+    if (outputChannels_ == 1) {
         out_layout = AV_CHANNEL_LAYOUT_MONO;
-    else
+    } else if (outputChannels_ == 2) {
         out_layout = AV_CHANNEL_LAYOUT_STEREO;
+    } else {
+        av_channel_layout_default(&out_layout, outputChannels_);
+    }
 
     int ret = swr_alloc_set_opts2(&swrCtx_,
                                   &out_layout,           outputFormat_,     outputSampleRate_,

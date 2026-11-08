@@ -384,7 +384,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
             }
 
             int dacRate = actualFmt->sample_rate;
-            int dacCh   = info.channels;
+            int dacCh   = (actualFmt->channels > 0) ? actualFmt->channels : info.channels;
             AVSampleFormat dacFmt = AV_SAMPLE_FMT_NONE;
 
             switch (actualFmt->format_type) {
@@ -393,7 +393,6 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     g_need_s24_3le_pack = false;
                     break;
                 case UsbAudioFormatType::PCM_S24_3LE:
-// SWR не умеет S24_3LE — используем S32, конвертируем после фильтра
                     dacFmt = AV_SAMPLE_FMT_S32;
                     g_need_s24_3le_pack = true;
                     LOGI("nativeInit: S24_3LE DAC — SWR→S32, post-filter S32→S24_3LE conversion enabled");
@@ -404,12 +403,15 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     g_need_s24_3le_pack = false;
                     break;
                 default:
-                    dacFmt = info.format;
+                    dacFmt = av_get_packed_sample_fmt(info.format);
                     g_need_s24_3le_pack = false;
                     break;
             }
 
-            bool needsResample = (dacRate != info.sampleRate) || (dacFmt != info.format);
+            bool needsResample = (dacRate != info.sampleRate) ||
+                                 (dacFmt  != info.format)     ||
+                                 (dacCh   != info.channels)   ||
+                                 av_sample_fmt_is_planar(info.format);
             g_pipe_dac_rate = dacRate;
             g_pipe_dac_bits = actualFmt->bit_depth;
             {
@@ -916,7 +918,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetBufferMs(
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
         JNIEnv* env, jobject /*thiz*/) {
-    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    std::unique_lock<std::mutex> _lock(g_native_mutex, std::try_to_lock);
 
     int dacRate = g_pipe_dac_rate;
     int dacBits = g_pipe_dac_bits;
@@ -924,7 +926,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
     strncpy(dacName, g_pipe_dac_name, sizeof(dacName) - 1);
     dacName[sizeof(dacName) - 1] = '\0';
 
-    if (g_output) {
+    if (_lock.owns_lock() && g_output) {
         const UsbAudioFormat* live = g_output->getActualFormat();
         if (live && live->sample_rate > 0) {
             dacRate = live->sample_rate;
@@ -951,26 +953,28 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
 
     // Rates the DAC actually advertised (unique, sorted) — explains unexpected SWR
     if (g_output) {
-        const std::vector<UsbAudioFormat>* fmts = g_output->getAvailableFormats();
-        if (fmts && !fmts->empty()) {
-            std::vector<int> rates;
-            for (const auto& f : *fmts) {
-                if (f.is_dsd) continue;
-                if (std::find(rates.begin(), rates.end(), f.sample_rate) == rates.end())
-                    rates.push_back(f.sample_rate);
+        if (_lock.owns_lock() && g_output) {
+            const std::vector<UsbAudioFormat> *fmts = g_output->getAvailableFormats();
+            if (fmts && !fmts->empty()) {
+                std::vector<int> rates;
+                for (const auto &f: *fmts) {
+                    if (f.is_dsd) continue;
+                    if (std::find(rates.begin(), rates.end(), f.sample_rate) == rates.end())
+                        rates.push_back(f.sample_rate);
+                }
+                std::sort(rates.begin(), rates.end());
+                std::string list;
+                for (size_t i = 0; i < rates.size(); ++i) {
+                    if (i) list += ", ";
+                    char buf[24];
+                    if (rates[i] % 1000 == 0)
+                        snprintf(buf, sizeof(buf), "%dk", rates[i] / 1000);
+                    else
+                        snprintf(buf, sizeof(buf), "%.1fk", rates[i] / 1000.0);
+                    list += buf;
+                }
+                jni_put_string(env, map, "availableFormats", list);
             }
-            std::sort(rates.begin(), rates.end());
-            std::string list;
-            for (size_t i = 0; i < rates.size(); ++i) {
-                if (i) list += ", ";
-                char buf[24];
-                if (rates[i] % 1000 == 0)
-                    snprintf(buf, sizeof(buf), "%dk", rates[i] / 1000);
-                else
-                    snprintf(buf, sizeof(buf), "%.1fk", rates[i] / 1000.0);
-                list += buf;
-            }
-            jni_put_string(env, map, "availableFormats", list);
         }
     }
 
