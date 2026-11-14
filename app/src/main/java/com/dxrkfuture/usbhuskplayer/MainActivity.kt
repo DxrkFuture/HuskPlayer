@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -279,6 +280,7 @@ private data class NavItem(val tab: NavTab, val icon: ImageVector, val label: St
 private val navItems = listOf(
     NavItem(NavTab.LIBRARY, Icons.Default.LibraryMusic, "Библиотека"),
     NavItem(NavTab.SEARCH, Icons.Default.Search, "Поиск"),
+    NavItem(NavTab.PROCESSING, Icons.Default.GraphicEq, "Обработка"),
     NavItem(NavTab.SETTINGS, Icons.Default.Settings, "Настройки")
 )
 

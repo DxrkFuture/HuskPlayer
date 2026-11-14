@@ -121,6 +121,28 @@ std::atomic<int64_t> g_seek_position_ms{0};
 std::atomic<int> g_pending_volume{100};
 std::atomic<int> g_buffer_ms{0};
 
+static std::mutex g_dsp_mutex;
+static DspConfig  g_dsp_config; // хранит всё, кроме volumePercent (оно в g_pending_volume)
+
+// Вспомогательная функция: применяет g_dsp_config + g_pending_volume к текущему g_filter без deadlock
+static void apply_dsp_to_active_filter() {
+    DspConfig cfgCopy;
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        cfgCopy = g_dsp_config;
+    }
+    cfgCopy.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
+
+    std::shared_ptr<AudioFilter> filter;
+    {
+        std::lock_guard<std::mutex> nl(g_native_mutex);
+        filter = g_filter;
+    }
+    if (filter) {
+        filter->setDspConfig(cfgCopy);
+    }
+}
+
 // FIX #2: флаг конвертации S32→S24_3LE.
 // SWR не поддерживает AV_SAMPLE_FMT_S24_3LE нативно.
 // Когда DAC хочет S24_3LE, SWR выдаёт S32, фильтр обрабатывает как S32,
@@ -324,56 +346,17 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         return JNI_FALSE;
     }
 
+    // Создаём g_filter до блока actualFmt, а init() вызываем после определения dacRate / dacCh / dacFmt
     g_filter = std::make_shared<AudioFilter>();
-    if (!g_filter->init(info.sampleRate, info.channels, info.format)) {
-        LOGD("Filter initialization failed, continuing without filter");
-        g_filter.reset();
-    }
 
-    if (g_filter) {
-        g_filter->setVolume(g_pending_volume.load(std::memory_order_relaxed));
-    }
+    int filterRate = info.sampleRate;
+    int filterCh   = info.channels;
+    AVSampleFormat filterAvFmt = av_get_packed_sample_fmt(info.format);
 
-// ── Настройка SWR и rawFormat ─────────────────────────────────────────────
+    // ── Настройка SWR и rawFormat ─────────────────────────────────────────────
     {
         const UsbAudioFormat* actualFmt = g_output->getActualFormat();
         if (actualFmt) {
-// FIX #2: Маппинг format_type → rawFormat для AudioFilter.
-//
-// ПРОБЛЕМА: SWR не имеет AV_SAMPLE_FMT_S24_3LE. Для S24_3LE DAC
-// SWR выдаёт AV_SAMPLE_FMT_S32 (4 байта/сэмпл). Если установить
-// rawFormat_=S24_3LE, фильтр будет читать данные как 3 байта/сэмпл
-// вместо 4 — неправильный шаг, искажённый звук при volume ≠ 100%.
-//
-// РЕШЕНИЕ: SWR→S32, фильтр работает с S32_LE (корректно),
-// после фильтра конвертируем S32→S24_3LE через g_need_s24_3le_pack.
-//
-// S24_LE (4-байтный контейнер) — аналогично, SWR выдаёт S32.
-// S16_LE и S32_LE — без изменений, прямое соответствие.
-
-            if (g_filter) {
-                RawSampleFormat rawFmt = RawSampleFormat::UNKNOWN;
-                switch (actualFmt->format_type) {
-                    case UsbAudioFormatType::PCM_S16_LE:
-                        rawFmt = RawSampleFormat::S16_LE;
-                        break;
-                    case UsbAudioFormatType::PCM_S24_3LE:
-                    case UsbAudioFormatType::PCM_S24_LE:
-// SWR выдаёт S32 → фильтр работает с S32_LE
-                        rawFmt = RawSampleFormat::S32_LE;
-                        break;
-                    case UsbAudioFormatType::PCM_S32_LE:
-                        rawFmt = RawSampleFormat::S32_LE;
-                        break;
-                    default:
-                        break;
-                }
-                if (rawFmt != RawSampleFormat::UNKNOWN) {
-                    g_filter->setRawFormat(rawFmt);
-                    LOGI("Filter raw format set to %d", (int)rawFmt);
-                }
-            }
-
             int dacRate = actualFmt->sample_rate;
             int dacCh   = (actualFmt->channels > 0) ? actualFmt->channels : info.channels;
             AVSampleFormat dacFmt = AV_SAMPLE_FMT_NONE;
@@ -399,6 +382,25 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     break;
             }
 
+            if (g_filter) {
+                RawSampleFormat rawFmt = RawSampleFormat::UNKNOWN;
+                switch (actualFmt->format_type) {
+                    case UsbAudioFormatType::PCM_S16_LE:
+                        rawFmt = RawSampleFormat::S16_LE;
+                        break;
+                    case UsbAudioFormatType::PCM_S24_3LE:
+                    case UsbAudioFormatType::PCM_S24_LE:
+                    case UsbAudioFormatType::PCM_S32_LE:
+                        rawFmt = RawSampleFormat::S32_LE;
+                        break;
+                    default:
+                        break;
+                }
+                if (rawFmt != RawSampleFormat::UNKNOWN) {
+                    g_filter->setRawFormat(rawFmt);
+                }
+            }
+
             bool needsResample = (dacRate != info.sampleRate) ||
                                  (dacFmt  != info.format)     ||
                                  (dacCh   != info.channels)   ||
@@ -417,12 +419,16 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                 strncpy(g_pipe_dac_name, actualFmt->name.c_str(), sizeof(g_pipe_dac_name) - 1);
                 g_pipe_dac_name[sizeof(g_pipe_dac_name) - 1] = '\0';
             }
+
             if (needsResample && dacFmt != AV_SAMPLE_FMT_NONE) {
                 if (!g_decoder->setOutputFormat(dacRate, dacCh, dacFmt)) {
                     LOGE("setOutputFormat failed — audio will play at wrong speed!");
                     g_pipe_swr_active = false;
                 } else {
                     g_pipe_swr_active = true;
+                    filterRate  = dacRate;
+                    filterCh    = dacCh;
+                    filterAvFmt = dacFmt;
                     LOGI("SWR configured: file %d Hz %s → DAC %d Hz %s%s",
                          info.sampleRate, av_get_sample_fmt_name(info.format),
                          dacRate,         av_get_sample_fmt_name(dacFmt),
@@ -430,13 +436,24 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                 }
             } else {
                 g_pipe_swr_active = false;
+                filterRate  = dacRate;
+                filterCh    = dacCh;
+                filterAvFmt = dacFmt;
                 LOGI("Bit-perfect path: file matches DAC (%d Hz)", dacRate);
             }
         }
     }
 
-    env->ReleaseStringUTFChars(jFilePath, filepath);
-    env->ReleaseStringUTFChars(jDevice, device);
+    if (g_filter) {
+        g_filter->init(filterRate, filterCh, filterAvFmt);
+        DspConfig cfgCopy;
+        {
+            std::lock_guard<std::mutex> dl(g_dsp_mutex);
+            cfgCopy = g_dsp_config;
+        }
+        cfgCopy.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
+        g_filter->setDspConfig(cfgCopy);
+    }
 
     LOGD("Native audio player initialized successfully");
     return JNI_TRUE;
@@ -885,10 +902,118 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFileInfo(
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetFilterVolume(
         JNIEnv* /*env*/, jobject /*thiz*/, jint volumePercent) {
-    g_pending_volume.store((int)volumePercent, std::memory_order_relaxed);
-    if (!g_filter) return JNI_FALSE;
-    g_filter->setVolume((int)volumePercent);
+    int clamped = (volumePercent < 0) ? 0 : (volumePercent > 200 ? 200 : (int)volumePercent);
+    g_pending_volume.store(clamped, std::memory_order_relaxed);
+    std::shared_ptr<AudioFilter> filter;
+    {
+        std::lock_guard<std::mutex> _lock(g_native_mutex);
+        filter = g_filter;
+    }
+    if (!filter) return JNI_FALSE;
+    filter->setVolume(clamped);
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetPreampDb(
+        JNIEnv* /*env*/, jclass /*clazz*/, jfloat preampDb) {
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        g_dsp_config.preampDb = (float)preampDb;
+    }
+    apply_dsp_to_active_filter();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetEqualizer(
+        JNIEnv* env, jclass /*clazz*/,
+        jboolean enabled, jstring jProfileName,
+        jfloatArray jFreqs, jfloatArray jGainsDb, jfloatArray jQs, jintArray jTypes) {
+
+    std::string profileName;
+    if (jProfileName) {
+        const char* s = env->GetStringUTFChars(jProfileName, nullptr);
+        if (s) {
+            profileName = s;
+            env->ReleaseStringUTFChars(jProfileName, s);
+        }
+    }
+
+    std::vector<EqBandConfig> bands;
+    if (jFreqs && jGainsDb && jQs && jTypes) {
+        jsize n = env->GetArrayLength(jFreqs);
+        if (n > 0 &&
+            env->GetArrayLength(jGainsDb) == n &&
+            env->GetArrayLength(jQs)      == n &&
+            env->GetArrayLength(jTypes)   == n)
+        {
+            jfloat* freqs = env->GetFloatArrayElements(jFreqs,   nullptr);
+            jfloat* gains = env->GetFloatArrayElements(jGainsDb, nullptr);
+            jfloat* qs    = env->GetFloatArrayElements(jQs,      nullptr);
+            jint*   types = env->GetIntArrayElements(jTypes,     nullptr);
+
+            bands.reserve((size_t)n);
+            for (jsize i = 0; i < n; ++i) {
+                EqBandConfig b;
+                b.enabled   = true;
+                b.frequency = freqs[i];
+                b.gainDb    = gains[i];
+                b.q         = qs[i];
+                int t = types[i];
+                b.type = (t == 1) ? BiquadType::LOW_SHELF
+                                  : (t == 2) ? BiquadType::HIGH_SHELF
+                                             : BiquadType::PEAKING;
+                bands.push_back(b);
+            }
+
+            env->ReleaseFloatArrayElements(jFreqs,   freqs, JNI_ABORT);
+            env->ReleaseFloatArrayElements(jGainsDb, gains, JNI_ABORT);
+            env->ReleaseFloatArrayElements(jQs,      qs,    JNI_ABORT);
+            env->ReleaseIntArrayElements(jTypes,     types, JNI_ABORT);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        g_dsp_config.eqEnabled     = (enabled == JNI_TRUE);
+        g_dsp_config.eqProfileName = profileName;
+        g_dsp_config.eqBands       = std::move(bands);
+    }
+    apply_dsp_to_active_filter();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetAudioEffects(
+        JNIEnv* /*env*/, jclass /*clazz*/,
+        jboolean monoMode, jfloat balance, jfloat stereoWidth,
+        jboolean crossfeedEnabled, jfloat crossfeedLevel,
+        jboolean reverbEnabled, jfloat roomSize, jfloat damping, jfloat wet) {
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        g_dsp_config.monoMode         = (monoMode == JNI_TRUE);
+        g_dsp_config.balance          = (float)balance;
+        g_dsp_config.stereoWidth      = (float)stereoWidth;
+        g_dsp_config.crossfeedEnabled = (crossfeedEnabled == JNI_TRUE);
+        g_dsp_config.crossfeedLevel   = (float)crossfeedLevel;
+        g_dsp_config.reverbEnabled    = (reverbEnabled == JNI_TRUE);
+        g_dsp_config.reverbRoomSize   = (float)roomSize;
+        g_dsp_config.reverbDamping    = (float)damping;
+        g_dsp_config.reverbWet        = (float)wet;
+    }
+    apply_dsp_to_active_filter();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetLimiter(
+        JNIEnv* /*env*/, jclass /*clazz*/,
+        jboolean enabled, jfloat thresholdDb, jfloat releaseMs) {
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        g_dsp_config.limiterEnabled     = (enabled == JNI_TRUE);
+        g_dsp_config.limiterThresholdDb = (float)thresholdDb;
+        g_dsp_config.limiterReleaseMs   = (float)releaseMs;
+    }
+    apply_dsp_to_active_filter();
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -972,6 +1097,33 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
                 jni_put_string(env, map, "availableFormats", list);
             }
         }
+    }
+    {
+        DspConfig snap;
+        {
+            std::lock_guard<std::mutex> dl(g_dsp_mutex);
+            snap = g_dsp_config;
+        }
+        snap.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
+
+        jni_put_int(env, map, "dspBypass", snap.isBypass() ? 1 : 0);
+        jni_put_int(env, map, "volumePercent", snap.volumePercent);
+        jni_put_int(env, map, "preampDbX10", (int)std::lround(snap.preampDb * 10.0f));
+
+        jni_put_int(env, map, "eqEnabled", snap.eqEnabled ? 1 : 0);
+        jni_put_string(env, map, "eqProfileName", snap.eqProfileName);
+        jni_put_int(env, map, "eqBandCount", (int)snap.eqBands.size());
+
+        jni_put_int(env, map, "monoEnabled", snap.monoMode ? 1 : 0);
+        jni_put_int(env, map, "balancePct", (int)std::lround(snap.balance * 100.0f));
+        jni_put_int(env, map, "stereoWidthPct", (int)std::lround(snap.stereoWidth * 100.0f));
+        jni_put_int(env, map, "crossfeedEnabled", snap.crossfeedEnabled ? 1 : 0);
+        jni_put_int(env, map, "crossfeedPct", (int)std::lround(snap.crossfeedLevel * 100.0f));
+        jni_put_int(env, map, "reverbEnabled", snap.reverbEnabled ? 1 : 0);
+        jni_put_int(env, map, "reverbWetPct", (int)std::lround(snap.reverbWet * 100.0f));
+
+        jni_put_int(env, map, "limiterEnabled", snap.limiterEnabled ? 1 : 0);
+        jni_put_int(env, map, "limiterThresholdDbX10", (int)std::lround(snap.limiterThresholdDb * 10.0f));
     }
 
     return map;

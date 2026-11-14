@@ -30,6 +30,34 @@ class NativeAudioPlayer {
         @JvmStatic external fun nativeSetVolume(device: String, volumePercent: Int): Boolean
 
         @JvmStatic external fun nativeSetFilterVolume(volumePercent: Int): Boolean
+        @JvmStatic external fun nativeSetPreampDb(preampDb: Float)
+
+        @JvmStatic external fun nativeSetEqualizer(
+            enabled: Boolean,
+            profileName: String,
+            freqs: FloatArray,
+            gainsDb: FloatArray,
+            qFactors: FloatArray,
+            types: IntArray
+        )
+
+        @JvmStatic external fun nativeSetAudioEffects(
+            monoMode: Boolean,
+            balance: Float,
+            stereoWidth: Float,
+            crossfeedEnabled: Boolean,
+            crossfeedLevel: Float,
+            reverbEnabled: Boolean,
+            roomSize: Float,
+            damping: Float,
+            wet: Float
+        )
+
+        @JvmStatic external fun nativeSetLimiter(
+            enabled: Boolean,
+            thresholdDb: Float,
+            releaseMs: Float
+        )
         @JvmStatic external fun nativeGetFilterVolume(): Int
 
         @JvmStatic external fun nativeSetBufferMs(bufferMs: Int)

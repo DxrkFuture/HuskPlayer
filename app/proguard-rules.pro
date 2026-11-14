@@ -65,7 +65,12 @@
 -keep class com.dxrkfuture.usbhuskplayer.Utils.FavoriteTrackEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.PlaylistEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.PlaylistTrackEntity { *; }
-
+-keep class com.dxrkfuture.usbhuskplayer.Utils.EqProfileEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.DspSettingsEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.AutoEqEntryEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.AutoEqCacheEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.EqBandDto { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.FreqPointDto { *; }
 # Сохраняем DAO интерфейсы (Room нужны их оригинальные имена для генерации кода)
 -keep interface com.dxrkfuture.usbhuskplayer.Utils.*Dao {
     *;

@@ -33,6 +33,9 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.USB_PERMISSION" />
 
+    <!-- Для AutoEQ загрузки пресетов эквалайзера-->
+    <uses-permission android:name="android.permission.INTERNET" />
+
 
     <application
         android:allowBackup="true"

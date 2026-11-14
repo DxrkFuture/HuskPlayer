@@ -3,6 +3,8 @@ package com.dxrkfuture.usbhuskplayer.Utils
 import android.content.Context
 import android.util.Log
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +118,57 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+// ─── DSP / AutoEQ Entities ───────────────────────────────────────────────────
+
+@Entity(tableName = "eq_profiles")
+data class EqProfileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val preampDb: Float = 0f,
+    val bandsJson: String = "[]",          // JSON List<EqBandDto>
+    val sourceHeadphone: String? = null,   // "Мои наушники"
+    val targetHeadphone: String? = null,   // "Целевые наушники" или "AutoEQ Target"
+    val originalCurveJson: String? = null, // JSON List<FreqPointDto>
+    val targetCurveJson: String? = null,   // JSON List<FreqPointDto>
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "dsp_settings")
+data class DspSettingsEntity(
+    @PrimaryKey val id: Int = 0,
+    val preampDb: Float = 0f,
+    val eqEnabled: Boolean = false,
+    val activeProfileId: Long = -1L,
+    val monoMode: Boolean = false,
+    val balance: Float = 0f,
+    val stereoWidth: Float = 1f,
+    val crossfeedEnabled: Boolean = false,
+    val crossfeedLevel: Float = 0.35f,
+    val reverbEnabled: Boolean = false,
+    val reverbRoomSize: Float = 0.5f,
+    val reverbDamping: Float = 0.5f,
+    val reverbWet: Float = 0.25f,
+    val limiterEnabled: Boolean = false,
+    val limiterThresholdDb: Float = -0.5f,
+    val limiterReleaseMs: Float = 80f
+)
+
+@Entity(tableName = "autoeq_index")
+data class AutoEqEntryEntity(
+    @PrimaryKey val path: String, // напр. "oratory1990/over-ear/Sennheiser%20HD%20600"
+    val name: String,
+    val source: String,
+    val formFactor: String
+)
+
+@Entity(tableName = "autoeq_cache")
+data class AutoEqCacheEntity(
+    @PrimaryKey val path: String,
+    val csvData: String?,
+    val parametricEqText: String?,
+    val cachedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -312,6 +365,59 @@ interface PlaylistDao {
 }
 
 @Dao
+interface EqProfileDao {
+    @Query("SELECT * FROM eq_profiles ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<EqProfileEntity>
+
+    @Query("SELECT * FROM eq_profiles WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): EqProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(profile: EqProfileEntity): Long
+
+    @Query("DELETE FROM eq_profiles WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface DspSettingsDao {
+    @Query("SELECT * FROM dsp_settings WHERE id = 0 LIMIT 1")
+    suspend fun get(): DspSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(entity: DspSettingsEntity)
+}
+
+@Dao
+interface AutoEqDao {
+    @Query("SELECT COUNT(*) FROM autoeq_index")
+    suspend fun countIndex(): Int
+
+    @Query("""
+        SELECT * FROM autoeq_index
+        WHERE name LIKE '%' || :query || '%' OR source LIKE '%' || :query || '%'
+        ORDER BY name ASC
+        LIMIT :limit
+    """)
+    suspend fun searchIndex(query: String, limit: Int = 80): List<AutoEqEntryEntity>
+
+    @Query("SELECT * FROM autoeq_index ORDER BY name ASC LIMIT :limit")
+    suspend fun getTopIndex(limit: Int = 80): List<AutoEqEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertIndexAll(entries: List<AutoEqEntryEntity>)
+
+    @Query("DELETE FROM autoeq_index")
+    suspend fun clearIndex()
+
+    @Query("SELECT * FROM autoeq_cache WHERE path = :path LIMIT 1")
+    suspend fun getCached(path: String): AutoEqCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveCache(cache: AutoEqCacheEntity)
+}
+
+@Dao
 interface SettingsDao {
     companion object {
         const val KEY_VOLUME = "volume"
@@ -360,9 +466,13 @@ interface SettingsDao {
         SearchHistoryEntity::class,
         FavoriteTrackEntity::class,
         PlaylistEntity::class,
-        PlaylistTrackEntity::class
+        PlaylistTrackEntity::class,
+        EqProfileEntity::class,
+        DspSettingsEntity::class,
+        AutoEqEntryEntity::class,
+        AutoEqCacheEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -377,10 +487,81 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun favoriteTrackDao(): FavoriteTrackDao
     abstract fun playlistDao(): PlaylistDao
+    abstract fun eqProfileDao(): EqProfileDao
+    abstract fun dspSettingsDao(): DspSettingsDao
+    abstract fun autoEqDao(): AutoEqDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `eq_profiles` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `preampDb` REAL NOT NULL,
+                        `bandsJson` TEXT NOT NULL,
+                        `sourceHeadphone` TEXT,
+                        `targetHeadphone` TEXT,
+                        `originalCurveJson` TEXT,
+                        `targetCurveJson` TEXT,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `dsp_settings` (
+                        `id` INTEGER NOT NULL,
+                        `preampDb` REAL NOT NULL,
+                        `eqEnabled` INTEGER NOT NULL,
+                        `activeProfileId` INTEGER NOT NULL,
+                        `monoMode` INTEGER NOT NULL,
+                        `balance` REAL NOT NULL,
+                        `stereoWidth` REAL NOT NULL,
+                        `crossfeedEnabled` INTEGER NOT NULL,
+                        `crossfeedLevel` REAL NOT NULL,
+                        `reverbEnabled` INTEGER NOT NULL,
+                        `reverbRoomSize` REAL NOT NULL,
+                        `reverbDamping` REAL NOT NULL,
+                        `reverbWet` REAL NOT NULL,
+                        `limiterEnabled` INTEGER NOT NULL,
+                        `limiterThresholdDb` REAL NOT NULL,
+                        `limiterReleaseMs` REAL NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `autoeq_index` (
+                        `path` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `formFactor` TEXT NOT NULL,
+                        PRIMARY KEY(`path`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `autoeq_cache` (
+                        `path` TEXT NOT NULL,
+                        `csvData` TEXT,
+                        `parametricEqText` TEXT,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`path`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -389,6 +570,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "alsa_player_db"
                 )
+                    .addMigrations(MIGRATION_14_15)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
