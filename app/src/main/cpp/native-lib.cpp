@@ -130,8 +130,10 @@ static bool g_need_s24_3le_pack = false;
 // Live pipeline snapshot — updated in nativeInit, read by nativeGetPipelineInfo
 static int  g_pipe_file_rate     = 0;
 static int  g_pipe_file_bits     = 0;
+static int  g_pipe_file_channels = 0;
 static int  g_pipe_dac_rate      = 0;
 static int  g_pipe_dac_bits      = 0;
+static int  g_pipe_dac_channels  = 0;
 static bool g_pipe_swr_active    = false;
 static char g_pipe_file_fmt[32]  = {};
 static char g_pipe_dac_fmt[64]   = {};
@@ -245,18 +247,6 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         return JNI_FALSE;
     }
 
-// FIX (click + delay on resume/track-switch): seek the decoder to the
-// resume position HERE, before g_output->open() below ever runs (i.e.
-// before unmute()/start() touch the pipe at all) — NOT via a separate
-// nativeSeek() call after init, like before. nativeSeek() drives
-// flush_ring_buffer(), which is designed for interrupting a track that's
-// actively playing; called here it raced with the decode thread's first
-// writes, non-deterministically discarding freshly-buffered real audio via
-// ring_buf_->reset() and forcing a rushed ~3ms fade over whatever fragment
-// it happened to grab, instead of the clean ~25ms fade-in unmute() already
-// set up — audible as a click, then a delay while the buffer refills from
-// scratch. Seeking before anything has been buffered removes the race
-// entirely: there's nothing to flush yet.
     if (startPositionMs > 0) {
         if (!g_decoder->seekTo(startPositionMs)) {
             LOGW("nativeInit: seek to %lld ms failed, starting from 0", (long long)startPositionMs);
@@ -269,6 +259,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
 
     g_pipe_file_rate = info.sampleRate;
     g_pipe_file_bits = info.bitDepth;
+    g_pipe_file_channels = info.channels;
     {
         const char* fn = av_get_sample_fmt_name(info.format);
         if (fn) {
@@ -414,6 +405,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                                  av_sample_fmt_is_planar(info.format);
             g_pipe_dac_rate = dacRate;
             g_pipe_dac_bits = actualFmt->bit_depth;
+            g_pipe_dac_channels = dacCh;
             {
                 const char* dn = av_get_sample_fmt_name(dacFmt);
                 if (dn) {
@@ -922,6 +914,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
 
     int dacRate = g_pipe_dac_rate;
     int dacBits = g_pipe_dac_bits;
+    int dacCh   = g_pipe_dac_channels;
     char dacName[96];
     strncpy(dacName, g_pipe_dac_name, sizeof(dacName) - 1);
     dacName[sizeof(dacName) - 1] = '\0';
@@ -931,6 +924,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
         if (live && live->sample_rate > 0) {
             dacRate = live->sample_rate;
             dacBits = live->bit_depth;
+            dacCh   = live->channels;
             strncpy(dacName, live->name.c_str(), sizeof(dacName) - 1);
             dacName[sizeof(dacName) - 1] = '\0';
         }
@@ -941,10 +935,12 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
 
     jni_put_int(env, map, "fileSampleRate", g_pipe_file_rate);
     jni_put_int(env, map, "fileBitDepth",   g_pipe_file_bits);
+    jni_put_int(env, map, "fileChannels",   g_pipe_file_channels);
     jni_put_string(env, map, "fileFormat",  g_pipe_file_fmt);
 
     jni_put_int(env, map, "dacSampleRate", dacRate);
     jni_put_int(env, map, "dacBitDepth",   dacBits);
+    jni_put_int(env, map, "dacChannels",   dacCh);
     jni_put_string(env, map, "dacFormat",  g_pipe_dac_fmt);
     jni_put_string(env, map, "dacName",    dacName);
 

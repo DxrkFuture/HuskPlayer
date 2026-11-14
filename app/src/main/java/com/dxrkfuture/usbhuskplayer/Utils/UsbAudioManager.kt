@@ -1,5 +1,3 @@
-package com.dxrkfuture.usbhuskplayer.Utils
-
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.*
@@ -7,23 +5,11 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 class UsbAudioManager {
     companion object {
-        private const val ACTION_USB_PERMISSION = "com.dxrkfuture.usbhuskplayer.USB_PERMISSION"
+        const val ACTION_USB_PERMISSION = "com.dxrkfuture.usbhuskplayer.USB_PERMISSION"
 
-        private val usbHandles = mutableMapOf<String, Long>()
-        private val mutex = Mutex()
-
-
-        /**
-         * Открывает устройство, сохраняет connection (предотвращает GC) и возвращает fd.
-         * Возвращает -1 если нет разрешения или openDevice провалился.
-         */
-
-        /** Устаревший метод — оставлен для совместимости с NativeAudioPlayer.openUsbDevice(). */
         fun openDevice(usbDevice: UsbDevice): UsbDeviceConnection? {
             val context = AppContext.context ?: return null
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -32,18 +18,36 @@ class UsbAudioManager {
 
         fun requestPermission(usbDevice: UsbDevice, context: Context) {
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val permissionIntent = PendingIntent.getBroadcast(
-                context, 0,
-                Intent(ACTION_USB_PERMISSION),
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    PendingIntent.FLAG_IMMUTABLE
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-            )
-            usbManager.requestPermission(usbDevice, permissionIntent)
-        }
 
+            // Если доступ уже предоставлен системой — повторно запрашивать диалог не нужно
+            if (usbManager.hasPermission(usbDevice)) {
+                val intent = Intent(ACTION_USB_PERMISSION).apply {
+                    setPackage(context.packageName)
+                    putExtra(UsbManager.EXTRA_DEVICE, usbDevice)
+                    putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true)
+                }
+                context.sendBroadcast(intent)
+                return
+            }
+
+            val permissionIntent = Intent(ACTION_USB_PERMISSION).apply {
+                setPackage(context.packageName)
+            }
+
+            // На Android 12+ (API 31+) PendingIntent ОБЯЗАН быть FLAG_MUTABLE,
+            // иначе система не сможет добавить экстра-поля EXTRA_PERMISSION_GRANTED и EXTRA_DEVICE
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+
+            val pendingIntent = PendingIntent.getBroadcast(
+                context, 0, permissionIntent, flags
+            )
+
+            usbManager.requestPermission(usbDevice, pendingIntent)
+        }
     }
 }
 

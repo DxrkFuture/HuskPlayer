@@ -145,47 +145,31 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
     int ret;
 
     while (true) {
-        // FIX: always try to drain a pending frame from the decoder FIRST, before
-        // ever sending a new packet. This is the actual FFmpeg send_packet/
-        // receive_frame contract — send_packet can legitimately return EAGAIN to
-        // mean "drain me first", and the previous version of this fix (and the
-        // original code) treated any negative send_packet return as fatal, which
-        // would abort decoding on a condition the API considers normal.
         ret = avcodec_receive_frame(codecCtx_, frame_);
+
+        if (ret == 0) {
+            // Успешно декодировали кадр
+            break;
+        }
 
         if (ret == AVERROR_EOF) {
             LOGD("Codec EOF: fully drained");
             return false;
         }
 
-        if (ret != 0 && ret != AVERROR(EAGAIN)) {
+        if (ret != AVERROR(EAGAIN)) {
             LOGE("Error during decoding: %s", av_err2str(ret));
             return false;
         }
 
-        if (ret == AVERROR(EAGAIN)) {
-            // Decoder needs more input.
-            if (eofSent_) {
-                // Already flushed and receive_frame said EAGAIN instead of EOF —
-                // shouldn't normally happen post-flush, but nothing left to feed
-                // it either way. Treat as drained.
-                return false;
-            }
+        // ret == AVERROR(EAGAIN) — кодеку нужны новые пакеты из файла
+        if (eofSent_) {
+            return false;
+        }
 
-            ret = av_read_frame(formatCtx_, packet_);
-            if (ret < 0) {
-                if (ret != AVERROR_EOF) {
-                    LOGE("Error reading frame: %s", av_err2str(ret));
-                    return false;
-                }
-
-                // FIX: previously, hitting container EOF here caused an immediate
-                // `return false`, discarding whatever frames the codec still had
-                // buffered internally (reordering/lookahead/priming delay — real
-                // for audio codecs too, not just video; amount varies by codec/
-                // encoder). That silently truncated the real tail of every track.
-                // Send an explicit flush (nullptr packet) instead, then loop back
-                // to receive_frame to drain what's left.
+        ret = av_read_frame(formatCtx_, packet_);
+        if (ret < 0) {
+            if (ret == AVERROR_EOF) {
                 LOGI("Container EOF — flushing decoder for any buffered frames");
                 int flushRet = avcodec_send_packet(codecCtx_, nullptr);
                 eofSent_ = true;
@@ -194,91 +178,82 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                     return false;
                 }
                 continue;
-            }
-
-            if (packet_->stream_index != audioStreamIndex_) {
-                av_packet_unref(packet_);
-                continue;
-            }
-
-            // FIX #5: убран LOGD("Read packet: ...") — syscall на каждый пакет
-
-            int sendRet = avcodec_send_packet(codecCtx_, packet_);
-            av_packet_unref(packet_);
-
-            if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
-                LOGE("Error sending packet to decoder: %s", av_err2str(sendRet));
+            } else {
+                LOGE("Error reading frame: %s", av_err2str(ret));
                 return false;
             }
-            // sendRet == EAGAIN here would mean the decoder already has pending
-            // output despite just telling us EAGAIN on receive — shouldn't happen,
-            // but either way looping back to receive_frame is the correct move.
+        }
+
+        if (packet_->stream_index != audioStreamIndex_) {
+            av_packet_unref(packet_);
             continue;
         }
 
-        // ret == 0: got a frame.
-        // FIX #5: убраны LOGD внутри цикла (frame info, first sample, etc.)
+        int sendRet = avcodec_send_packet(codecCtx_, packet_);
+        av_packet_unref(packet_);
 
-        bool isDsd = codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF ||
-                     codecCtx_->codec_id == AV_CODEC_ID_DSD_MSBF ||
-                     codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF_PLANAR ||
-                     codecCtx_->codec_id == AV_CODEC_ID_DSD_MSBF_PLANAR;
+        if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
+            LOGE("Error sending packet to decoder: %s", av_err2str(sendRet));
+            return false;
+        }
+        continue;
+    }
 
-        if (isDsd) {
-            LOGE("DSD format not supported");
+    bool isDsd = codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF ||
+                 codecCtx_->codec_id == AV_CODEC_ID_DSD_MSBF ||
+                 codecCtx_->codec_id == AV_CODEC_ID_DSD_LSBF_PLANAR ||
+                 codecCtx_->codec_id == AV_CODEC_ID_DSD_MSBF_PLANAR;
+
+    if (isDsd) {
+        LOGE("DSD format not supported");
+        av_frame_unref(frame_);
+        return false;
+    }
+
+    int    channels         = frame_->ch_layout.nb_channels;
+    int    bytes_per_sample = av_get_bytes_per_sample(codecCtx_->sample_fmt);
+    size_t frameSize        = (size_t)bytes_per_sample * channels * frame_->nb_samples;
+
+    if (swrCtx_) {
+        int outCh  = (outputChannels_ > 0) ? outputChannels_ : channels;
+        int outBps = av_get_bytes_per_sample(outputFormat_);
+        int64_t maxOut = av_rescale_rnd(
+                swr_get_delay(swrCtx_, codecCtx_->sample_rate) + frame_->nb_samples,
+                outputSampleRate_, codecCtx_->sample_rate, AV_ROUND_UP);
+
+        outputBuffer.resize((size_t)(maxOut * outCh * outBps));
+        uint8_t* outPtr = outputBuffer.data();
+
+        int converted = swr_convert(swrCtx_,
+                                    &outPtr, (int)maxOut,
+                                    (const uint8_t**)frame_->data, frame_->nb_samples);
+        if (converted < 0) {
+            LOGE("swr_convert failed: %s", av_err2str(converted));
             av_frame_unref(frame_);
             return false;
         }
+        outputBuffer.resize((size_t)(converted * outCh * outBps));
+    } else {
+        outputBuffer.resize(frameSize);
+        const int bps = av_get_bytes_per_sample(codecCtx_->sample_fmt);
+        uint8_t* dst  = outputBuffer.data();
 
-        int    channels       = frame_->ch_layout.nb_channels;
-        int    bytes_per_sample = av_get_bytes_per_sample(codecCtx_->sample_fmt);
-        size_t frameSize      = (size_t)bytes_per_sample * channels * frame_->nb_samples;
-
-        // ── SWR resampling path ──────────────────────────────────────────
-        if (swrCtx_) {
-            int outCh  = (outputChannels_ > 0) ? outputChannels_ : channels;
-            int outBps = av_get_bytes_per_sample(outputFormat_);
-            int64_t maxOut = av_rescale_rnd(
-                    swr_get_delay(swrCtx_, codecCtx_->sample_rate) + frame_->nb_samples,
-                    outputSampleRate_, codecCtx_->sample_rate, AV_ROUND_UP);
-
-            outputBuffer.resize((size_t)(maxOut * outCh * outBps));
-            uint8_t* outPtr = outputBuffer.data();
-
-            int converted = swr_convert(swrCtx_,
-                                        &outPtr, (int)maxOut,
-                                        (const uint8_t**)frame_->data, frame_->nb_samples);
-            if (converted < 0) {
-                LOGE("swr_convert failed: %s", av_err2str(converted));
-                av_frame_unref(frame_);
-                return false;
-            }
-            outputBuffer.resize((size_t)(converted * outCh * outBps));
-
-        } else {
-            // ── Direct copy path ─────────────────────────────────────────
-            outputBuffer.resize(frameSize);
-
-            const int bps = av_get_bytes_per_sample(codecCtx_->sample_fmt);
-            uint8_t* dst  = outputBuffer.data();
-
-            if (av_sample_fmt_is_planar(codecCtx_->sample_fmt)) {
-                for (int i = 0; i < frame_->nb_samples; ++i) {
-                    for (int ch = 0; ch < channels; ++ch) {
-                        const uint8_t* src = frame_->data[ch] + i * bps;
-                        std::memcpy(dst, src, bps);
-                        dst += bps;
-                    }
+        if (av_sample_fmt_is_planar(codecCtx_->sample_fmt)) {
+            for (int i = 0; i < frame_->nb_samples; ++i) {
+                for (int ch = 0; ch < channels; ++ch) {
+                    const uint8_t* src = frame_->data[ch] + i * bps;
+                    std::memcpy(dst, src, bps);
+                    dst += bps;
                 }
-            } else {
-                std::memcpy(dst, frame_->data[0], frameSize);
             }
+        } else {
+            std::memcpy(dst, frame_->data[0], frameSize);
         }
-
-        currentPts_ = frame_->pts;
-        av_frame_unref(frame_);
-        return true;
     }
+
+    currentPts_ = frame_->pts;
+    av_frame_unref(frame_);
+    return true;
 }
 
 bool AudioDecoder::seekTo(int64_t positionMs) {

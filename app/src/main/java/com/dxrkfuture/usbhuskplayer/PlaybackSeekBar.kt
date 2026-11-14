@@ -13,7 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.dxrkfuture.usbhuskplayer.Utils.AppContext.context
+import androidx.compose.ui.platform.LocalContext
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
@@ -29,6 +29,8 @@ fun PlaybackSeekBar(
 ) {
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val currentTrack by PlayerController.currentTrack.collectAsState()
+
+    val context = LocalContext.current
 
     var durationMs by remember { mutableLongStateOf(0L) }
     var playbackPositionMs by remember { mutableLongStateOf(0L) }
@@ -50,10 +52,9 @@ fun PlaybackSeekBar(
         if (d == 0L) {
             val path = currentTrack?.path
             if (path != null) {
-                val appContext = context?.applicationContext
                 d = withContext(Dispatchers.IO) {
-                    val db = appContext?.let { AppDatabase.getDatabase(it) }
-                    db?.audioMetadataDao()?.getMetadata(path)?.duration ?: 0L
+                    val db = AppDatabase.getDatabase(context.applicationContext)
+                    db.audioMetadataDao().getMetadata(path)?.duration ?: 0L
                 }
             }
         }
@@ -153,12 +154,16 @@ fun PlaybackSeekBar(
             ) {
                 Text(
                     text = formatMs(playbackPositionMs),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = formatMs(durationMs),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

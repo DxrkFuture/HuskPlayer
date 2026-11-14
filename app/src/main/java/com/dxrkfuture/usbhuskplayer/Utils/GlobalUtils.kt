@@ -71,8 +71,18 @@ object GlobalUtils {
     @Volatile private var activeUsbConnection: android.hardware.usb.UsbDeviceConnection? = null
     @Volatile private var activeUsbDeviceId: String? = null
 
+    fun updateActiveDeviceId(deviceId: String) {
+        _selectedDeviceId.value = deviceId
+        activeUsbDeviceId = deviceId
+    }
+
+    private val _selectedDeviceId = MutableStateFlow<String>("")
+    val selectedDeviceId: StateFlow<String> = _selectedDeviceId.asStateFlow()
+
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    @Volatile var onPlaybackCompleted: (() -> Unit)? = null
 
     private val playbackThread = java.util.concurrent.Executors
         .newSingleThreadExecutor { r ->
@@ -85,7 +95,7 @@ object GlobalUtils {
 
     private const val SCAN_BATCH_SIZE = 100
 
-    private var currentVolumePercent: Int = 100
+    private var currentVolumePercent: Int = 80
 
     @Volatile private var playbackStartPositionMs: Long = 0L
     @Volatile private var playbackStartElapsedMs: Long  = 0L
@@ -109,8 +119,21 @@ object GlobalUtils {
     }
 
     suspend fun loadSavedSettings() = withContext(Dispatchers.IO) {
-        val repo = SettingsRepository(database.SettingsDao())
-        currentVolumePercent = repo.loadVolume()
+        val savedVol = database.SettingsDao().get(SettingsDao.KEY_VOLUME)?.value?.toIntOrNull()
+        if (savedVol != null) {
+            val clamped = savedVol.coerceIn(0, 200)
+            currentVolumePercent = clamped
+            NativeAudioPlayer.nativeSetFilterVolume(clamped)
+            logDebug("Restored saved volume from DB: $clamped%")
+        } else {
+            syncVolumeFromSystem(appContext)
+        }
+
+        val settings = database.appSettingsDao().getSettings()
+        if (!settings?.deviceId.isNullOrBlank()) {
+            _selectedDeviceId.value = settings!!.deviceId
+            activeUsbDeviceId = settings.deviceId
+        }
         val savedBufferMs = database.appSettingsDao().getBufferSize()
         if (savedBufferMs != null && savedBufferMs > 0) {
             NativeAudioPlayer.nativeSetBufferMs(savedBufferMs)
@@ -486,6 +509,24 @@ object GlobalUtils {
         }
     }
 
+    fun syncVolumeFromSystem(context: Context = appContext) {
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            val current = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            val max = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            var pct = ((current * 100f) / max).toInt().coerceIn(0, 100)
+            if (pct <= 0) {
+                // Защита от нулевого старта: если системная громкость на нуле, ставим безопасные 50%
+                pct = 50
+            }
+            setFilterVolume(pct)
+            logDebug("Synced initial volume from system: $pct%")
+        } catch (e: Exception) {
+            logError("Failed to read system volume", e)
+            setFilterVolume(70)
+        }
+    }
+
     private suspend fun savePlaybackStateToDatabase(
         filePath: String?,
         position: Long,
@@ -548,10 +589,22 @@ object GlobalUtils {
             val metadata = getOrCreateMetadata(audioFile)
             metadataCache[audioFile.path] = metadata
 
-            if (deviceId.startsWith("usb_")) {
-                val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+            val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+            val targetDeviceId = if (deviceId.startsWith("usb_")) {
+                deviceId
+            } else {
+                // Если deviceId не был выбран или равен "default", находим первый подключенный USB ЦАП
+                val firstUsb = usbManager.deviceList.values.find { isUsbAudioDevice(it) }
+                if (firstUsb != null) {
+                    "usb_${firstUsb.vendorId.toString(16)}_${firstUsb.productId.toString(16)}"
+                } else {
+                    deviceId
+                }
+            }
+
+            if (targetDeviceId.startsWith("usb_")) {
                 val usbDevice = usbManager.deviceList.values.find {
-                    "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" == deviceId
+                    "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" == targetDeviceId
                 }
                 if (usbDevice == null) {
                     withContext(Dispatchers.Main) {
@@ -560,16 +613,6 @@ object GlobalUtils {
                     return@withLock false
                 }
                 nativePlayer = NativeAudioPlayer()
-                // NOTE: do NOT flush the ring buffer / reset fades here. The old
-                // code called flushRingBuffer() + resetFade() before every
-                // nativeInit(), which zeroed the fade-out that pausePlayback()/
-                // stopPlaybackInternal() had just armed and reset the ring, so
-                // the intended ~25 ms cosine fade-out was replaced by a single
-                // transfer's worth (~1 ms) of fade and then hard silence — an
-                // audible click right before the DAC renegotiates its clock.
-                // The native side already handles both cases itself: unmute()
-                // resets the ring buffer on a same-format switch, and
-                // stop()/setup_transfers() rebuild it for a format change.
 
                 if (!usbManager.hasPermission(usbDevice)) {
                     logDebug("No USB permission, requesting for: ${usbDevice.deviceName}")
@@ -577,20 +620,12 @@ object GlobalUtils {
                     return@withLock false
                 }
 
-                val connection = if (activeUsbConnection != null && activeUsbDeviceId == deviceId) {
-                    logDebug("Reusing existing USB connection for device: $deviceId")
+                val connection = if (activeUsbConnection != null && activeUsbDeviceId == targetDeviceId) {
+                    logDebug("Reusing existing USB connection for device: $targetDeviceId")
                     activeUsbConnection!!
                 } else {
-                    if (activeUsbDeviceId != null && activeUsbDeviceId != deviceId) {
-                        logDebug("Device changed ($activeUsbDeviceId → $deviceId), running nativeCleanup")
-                        // FIX: previously called `NativeAudioPlayer().cleanup()` on a freshly
-                        // constructed instance. cleanup() only calls nativeCleanup() when
-                        // isInitialized == true, and a brand-new instance always has
-                        // isInitialized == false — so this was a silent no-op. g_output /
-                        // usbContext_ from the OLD device were never released, and
-                        // openLibUsb()'s reusingContext fast path would then keep talking to
-                        // the old device's handle instead of the new device's fd. nativeCleanup()
-                        // is a @JvmStatic external fun — call it directly, no instance needed.
+                    if (activeUsbDeviceId != null && activeUsbDeviceId != targetDeviceId) {
+                        logDebug("Device changed ($activeUsbDeviceId → $targetDeviceId), running nativeCleanup")
                         try { NativeAudioPlayer.nativeCleanup() } catch (_: Exception) {}
                     }
                     try { activeUsbConnection?.close() } catch (_: Exception) {}
@@ -599,11 +634,11 @@ object GlobalUtils {
 
                     val conn = usbManager.openDevice(usbDevice)
                     if (conn == null) {
-                        logError("Failed to open UsbDeviceConnection for: $deviceId")
+                        logError("Failed to open UsbDeviceConnection for: $targetDeviceId")
                         return@withLock false
                     }
                     activeUsbConnection = conn
-                    activeUsbDeviceId = deviceId
+                    activeUsbDeviceId = targetDeviceId
                     conn
                 }
 
@@ -611,24 +646,8 @@ object GlobalUtils {
                 logDebug("USB device fd=$fd")
 
                 if (fd <= 0) {
-                    logError("Invalid USB file descriptor: fd=$fd — closing stale connection")
-                    try { connection.close() } catch (_: Exception) {}
-                    activeUsbConnection = null
-                    activeUsbDeviceId = null
-                    val conn = usbManager.openDevice(usbDevice) ?: run {
-                        logError("Retry openDevice failed for: $deviceId")
-                        return@withLock false
-                    }
-                    activeUsbConnection = conn
-                    activeUsbDeviceId = deviceId
-                    val newFd = conn.fileDescriptor
-                    if (newFd <= 0) {
-                        logError("Retry fd also invalid: $newFd")
-                        return@withLock false
-                    }
-                    logDebug("Retry USB fd=$newFd")
-                    nativePlayer!!.setUsbConnection(conn)
-                    NativeAudioPlayer.nativeSetPendingUsbFd(newFd)
+                    logError("Invalid USB file descriptor: fd=$fd")
+                    return@withLock false
                 } else {
                     nativePlayer!!.setUsbConnection(connection)
                     NativeAudioPlayer.nativeSetPendingUsbFd(fd)
@@ -653,6 +672,7 @@ object GlobalUtils {
             NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
 
             playbackJob = playbackScope.launch {
+                var completedNaturally = false
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
                     playbackStartPositionMs = actualStartPosition
@@ -670,10 +690,9 @@ object GlobalUtils {
                                 val duration = getCurrentTrackDurationMs()
                                 if (duration > 0) {
                                     playbackStartPositionMs = duration
-                                    playbackStartElapsedMs  = 0L
+                                    playbackStartElapsedMs = 0L
                                 }
-                                // Поток уже плавно заглушен через drain_and_mute() в C++,
-                                // ISO-конвейер остаётся живым для бесшовного старта следующего трека!
+                                completedNaturally = true
                                 break
                             }
                             -4 -> { logDebug("Playback stopped"); break }
@@ -685,6 +704,12 @@ object GlobalUtils {
                     if (e !is CancellationException) logError("Playback error", e)
                 } finally {
                     withContext(NonCancellable) { setPlayingState(false) }
+                    if (completedNaturally) {
+                        playbackJob = null
+                        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                            onPlaybackCompleted?.invoke()
+                        }
+                    }
                 }
             }
 
@@ -868,7 +893,13 @@ object GlobalUtils {
         return AudioFile(name = name, path = path, extension = ext)
     }
 
-    fun getCurrentDeviceId(): String? = activeUsbDeviceId
+    fun getCurrentDeviceId(): String? {
+        if (!activeUsbDeviceId.isNullOrBlank()) return activeUsbDeviceId
+        if (_selectedDeviceId.value.isNotBlank()) return _selectedDeviceId.value
+        val usbManager = appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
+        val firstUsb = usbManager?.deviceList?.values?.find { isUsbAudioDevice(it) }
+        return firstUsb?.let { "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" }
+    }
 
     fun getCurrentTrackDurationMs(): Long {
         val path = currentPlaybackState?.currentFilePath ?: return 0L
@@ -885,6 +916,15 @@ object GlobalUtils {
     fun setFilterVolume(volumePercent: Int): Boolean {
         val clamped = volumePercent.coerceIn(0, 200)
         currentVolumePercent = clamped
+        if (::database.isInitialized) {
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    database.SettingsDao().setInt(SettingsDao.KEY_VOLUME, clamped)
+                } catch (e: Exception) {
+                    logError("Failed to save volume to DB", e)
+                }
+            }
+        }
         return try {
             NativeAudioPlayer.nativeSetFilterVolume(clamped)
         } catch (e: Exception) {

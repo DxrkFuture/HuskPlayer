@@ -8,13 +8,9 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Сущности базы данных
-// ─────────────────────────────────────────────────────────────────────────────
-
 @Entity(tableName = "audio_metadata")
 data class AudioMetadataEntity(
-    @androidx.room.PrimaryKey val path: String,
+    @PrimaryKey val path: String,
     val title: String = "",
     val artist: String = "",
     val album: String = "",
@@ -44,20 +40,19 @@ data class AudioMetadataEntity(
     val coverHeight: Int = 0
 )
 
-
 @Entity(tableName = "library_state")
 data class LibraryStateEntity(
     @PrimaryKey val id: Int = 0,
-    val viewType: String = "All", // All, Albums, Authors, AlbumDetail, AuthorDetail, Search
+    val viewType: String = "All",
     val selectedAlbum: String? = null,
     val selectedArtist: String? = null,
     val searchText: String? = null,
     val sortOption: String? = null,
     val lastUpdated: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "current_track_index")
-    val currentTrackIndex: Int = 0, // Индекс текущего трека в списке
+    val currentTrackIndex: Int = 0,
     @ColumnInfo(name = "current_track_path")
-    val currentTrackPath: String? = null // Путь текущего трека
+    val currentTrackPath: String? = null
 )
 
 @Entity(tableName = "music_folders")
@@ -78,7 +73,7 @@ data class AppSettings(
 
 @Entity(tableName = "playback_state")
 data class PlaybackStateEntity(
-    @androidx.room.PrimaryKey val id: Int = 0,
+    @PrimaryKey val id: Int = 0,
     val currentFilePath: String? = null,
     val playbackPosition: Long = 0,
     val isPlaying: Boolean = false,
@@ -97,20 +92,55 @@ data class SettingsEntity(
 data class ResampleSettingsEntity(
     @PrimaryKey val id: Int = 0,
     @ColumnInfo(name = "sample_rate_map")
-    val sampleRateMap: Map<String, Int>, // Изменено с String на Int
-
+    val sampleRateMap: Map<String, Int>,
     @ColumnInfo(name = "bit_depth_map")
-    val bitDepthMap: Map<String, Int>, // Изменено с String на Int
-
+    val bitDepthMap: Map<String, Int>,
     @ColumnInfo(name = "format_map")
     val formatMap: Map<String, String>
 )
 
-// Добавляем конвертеры для Map<String, Int>
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val query: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "favorite_tracks")
+data class FavoriteTrackEntity(
+    @PrimaryKey val path: String,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "playlist_tracks",
+    primaryKeys = ["playlistId", "trackPath"],
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("playlistId"), Index("trackPath")]
+)
+data class PlaylistTrackEntity(
+    val playlistId: Long,
+    val trackPath: String,
+    val position: Int = 0,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 class Converters {
     @TypeConverter
-    fun fromStringMap(map: Map<String, String>): String =
-        Gson().toJson(map)
+    fun fromStringMap(map: Map<String, String>): String = Gson().toJson(map)
 
     @TypeConverter
     fun toStringMap(json: String): Map<String, String> {
@@ -121,8 +151,7 @@ class Converters {
     }
 
     @TypeConverter
-    fun fromIntMap(map: Map<String, Int>): String =
-        Gson().toJson(map)
+    fun fromIntMap(map: Map<String, Int>): String = Gson().toJson(map)
 
     @TypeConverter
     fun toIntMap(json: String): Map<String, Int> {
@@ -194,19 +223,15 @@ interface AppSettingsDao {
     @Query("SELECT * FROM app_settings WHERE id = 0")
     suspend fun getSettings(): AppSettings?
 
-    // Метод для получения только флага отладки
     @Query("SELECT debug FROM app_settings WHERE id = 0")
     suspend fun getDebugFlag(): Boolean?
 
-    // Метод для обновления только флага отладки
     @Query("UPDATE app_settings SET debug = :debug WHERE id = 0")
     suspend fun updateDebugFlag(debug: Boolean)
 
-    // Метод для получения размера буфера
     @Query("SELECT buffer_size FROM app_settings WHERE id = 0")
     suspend fun getBufferSize(): Int?
 
-    // Метод для обновления размера буфера
     @Query("UPDATE app_settings SET buffer_size = :bufferSize WHERE id = 0")
     suspend fun updateBufferSize(bufferSize: Int)
 }
@@ -230,38 +255,85 @@ interface ResampleSettingsDao {
 }
 
 @Dao
+interface SearchHistoryDao {
+    @Query("SELECT * FROM search_history ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 15): List<SearchHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE `query` = :query")
+    suspend fun delete(query: String)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface FavoriteTrackDao {
+    @Query("SELECT path FROM favorite_tracks ORDER BY addedAt DESC")
+    suspend fun getAllPaths(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: FavoriteTrackEntity)
+
+    @Query("DELETE FROM favorite_tracks WHERE path = :path")
+    suspend fun delete(path: String)
+}
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    suspend fun getAllPlaylists(): List<PlaylistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query("UPDATE playlists SET name = :name WHERE id = :id")
+    suspend fun renamePlaylist(id: Long, name: String)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deletePlaylist(id: Long)
+
+    @Query("SELECT trackPath FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC, addedAt ASC")
+    suspend fun getTrackPaths(playlistId: Long): List<String>
+
+    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getTrackCount(playlistId: Long): Int
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getMaxPosition(playlistId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTrack(entry: PlaylistTrackEntity)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackPath = :trackPath")
+    suspend fun removeTrack(playlistId: Long, trackPath: String)
+}
+
+@Dao
 interface SettingsDao {
-
     companion object {
-        // ── Ключи настроек ────────────────────────────────────────────────────
-        const val KEY_VOLUME          = "volume"
-        const val KEY_DAC_DEVICE_ID   = "dac_device_id"
+        const val KEY_VOLUME = "volume"
+        const val KEY_DAC_DEVICE_ID = "dac_device_id"
         const val KEY_DAC_SAMPLE_RATE = "dac_sample_rate"
-        const val KEY_DAC_BIT_DEPTH   = "dac_bit_depth"
-        const val KEY_DAC_CHANNELS    = "dac_channels"
-        const val KEY_DAC_FORMAT      = "dac_format"
-
-        // ── Значения по умолчанию ─────────────────────────────────────────────
-        const val DEFAULT_VOLUME      = 100
+        const val KEY_DAC_BIT_DEPTH = "dac_bit_depth"
+        const val KEY_DAC_CHANNELS = "dac_channels"
+        const val KEY_DAC_FORMAT = "dac_format"
+        const val DEFAULT_VOLUME = 100
     }
 
-    // Получить значение по ключу (null если нет)
     @Query("SELECT * FROM settings WHERE `key` = :key LIMIT 1")
     suspend fun get(key: String): SettingsEntity?
 
-    // Сохранить / обновить (REPLACE по ключу)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun set(entity: SettingsEntity)
 
-    // Получить все настройки (для дебага)
     @Query("SELECT * FROM settings ORDER BY `key`")
     suspend fun getAll(): List<SettingsEntity>
 
-    // Удалить ключ
     @Query("DELETE FROM settings WHERE `key` = :key")
     suspend fun delete(key: String)
-
-    // ── Удобные extension-функции ─────────────────────────────────────────────
 
     suspend fun getString(key: String, default: String = ""): String =
         get(key)?.value ?: default
@@ -284,12 +356,15 @@ interface SettingsDao {
         AppSettings::class,
         PlaybackStateEntity::class,
         ResampleSettingsEntity::class,
-        SettingsEntity::class
+        SettingsEntity::class,
+        SearchHistoryEntity::class,
+        FavoriteTrackEntity::class,
+        PlaylistEntity::class,
+        PlaylistTrackEntity::class
     ],
-    version = 13, // Увеличиваем версию базы
+    version = 14,
     exportSchema = false
 )
-
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun audioMetadataDao(): AudioMetadataDao
@@ -299,25 +374,15 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playbackStateDao(): PlaybackStateDao
     abstract fun resampleSettingsDao(): ResampleSettingsDao
     abstract fun SettingsDao(): SettingsDao
+    abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun favoriteTrackDao(): FavoriteTrackDao
+    abstract fun playlistDao(): PlaylistDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
         fun getDatabase(context: Context): AppDatabase {
-            // FIX: the previous version checked INSTANCE before the lock but never
-            // re-checked it INSIDE the synchronized block. If two threads both see
-            // INSTANCE == null and race for the lock, the loser (running second,
-            // once the lock is free) would unconditionally build a SECOND, separate
-            // RoomDatabase pointed at the same underlying SQLite file and overwrite
-            // INSTANCE with it — a classic broken double-checked-locking bug. Two
-            // independent Room instances managing the same file is a recognized
-            // source of "database is locked" exceptions and uncoordinated-write
-            // corruption, not just a wasted allocation. Plausible here specifically
-            // since multiple parts of the app (PlayerController.restoreFromDb(),
-            // settings screens, library scan) each independently call
-            // getDatabase() around app startup. The inner null-check below is what
-            // makes double-checked locking actually correct.
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
@@ -332,51 +397,26 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
-/**
- * Репозиторий настроек.
- * Оборачивает SettingsDao и предоставляет типизированный API для всех
- * пользовательских настроек приложения.
- *
- * Использование (из ViewModel / GlobalUtils):
- *   val repo = SettingsRepository(db.settingsDao())
- *   repo.saveVolume(80)
- *   val vol = repo.loadVolume()        // 80
- *   repo.saveDacConfig(dacConfig)
- *   val dac = repo.loadDacConfig()     // DacConfig(...)
- */
 class SettingsRepository(private val dao: SettingsDao) {
-
     companion object {
         private const val TAG = "SettingsRepository"
     }
 
-    // ── Громкость ─────────────────────────────────────────────────────────────
-
-    /**
-     * Сохранить уровень громкости (0..200).
-     */
     suspend fun saveVolume(volumePercent: Int) = withContext(Dispatchers.IO) {
         try {
             dao.setInt(SettingsDao.KEY_VOLUME, volumePercent.coerceIn(0, 200))
-            Log.d(TAG, "Volume saved: $volumePercent")
         } catch (e: Exception) {
             Log.e(TAG, "Error saving volume", e)
         }
     }
 
-    /**
-     * Загрузить уровень громкости. Возвращает 100 если не сохранено.
-     */
     suspend fun loadVolume(): Int = withContext(Dispatchers.IO) {
         try {
             dao.getInt(SettingsDao.KEY_VOLUME, SettingsDao.DEFAULT_VOLUME)
         } catch (e: Exception) {
-            Log.e(TAG, "Error loading volume", e)
             SettingsDao.DEFAULT_VOLUME
         }
     }
-
-    // ── Настройки DAC ─────────────────────────────────────────────────────────
 
     data class DacConfig(
         val deviceId: String = "",
@@ -388,47 +428,32 @@ class SettingsRepository(private val dao: SettingsDao) {
         val isEmpty get() = deviceId.isEmpty()
     }
 
-    /**
-     * Сохранить конфигурацию DAC.
-     * Все поля сохраняются атомарно за одну транзакцию.
-     */
     suspend fun saveDacConfig(config: DacConfig) = withContext(Dispatchers.IO) {
         try {
-            dao.setString(SettingsDao.KEY_DAC_DEVICE_ID,   config.deviceId)
-            dao.setInt(SettingsDao.KEY_DAC_SAMPLE_RATE,    config.sampleRate)
-            dao.setInt(SettingsDao.KEY_DAC_BIT_DEPTH,      config.bitDepth)
-            dao.setInt(SettingsDao.KEY_DAC_CHANNELS,       config.channels)
-            dao.setString(SettingsDao.KEY_DAC_FORMAT,      config.format)
-            Log.d(TAG, "DAC config saved: $config")
+            dao.setString(SettingsDao.KEY_DAC_DEVICE_ID, config.deviceId)
+            dao.setInt(SettingsDao.KEY_DAC_SAMPLE_RATE, config.sampleRate)
+            dao.setInt(SettingsDao.KEY_DAC_BIT_DEPTH, config.bitDepth)
+            dao.setInt(SettingsDao.KEY_DAC_CHANNELS, config.channels)
+            dao.setString(SettingsDao.KEY_DAC_FORMAT, config.format)
         } catch (e: Exception) {
             Log.e(TAG, "Error saving DAC config", e)
         }
     }
 
-    /**
-     * Загрузить конфигурацию DAC.
-     * Возвращает DacConfig с пустым deviceId если настройки не сохранены.
-     */
     suspend fun loadDacConfig(): DacConfig = withContext(Dispatchers.IO) {
         try {
             DacConfig(
-                deviceId   = dao.getString(SettingsDao.KEY_DAC_DEVICE_ID),
+                deviceId = dao.getString(SettingsDao.KEY_DAC_DEVICE_ID),
                 sampleRate = dao.getInt(SettingsDao.KEY_DAC_SAMPLE_RATE),
-                bitDepth   = dao.getInt(SettingsDao.KEY_DAC_BIT_DEPTH),
-                channels   = dao.getInt(SettingsDao.KEY_DAC_CHANNELS),
-                format     = dao.getString(SettingsDao.KEY_DAC_FORMAT)
-            ).also {
-                Log.d(TAG, "DAC config loaded: $it")
-            }
+                bitDepth = dao.getInt(SettingsDao.KEY_DAC_BIT_DEPTH),
+                channels = dao.getInt(SettingsDao.KEY_DAC_CHANNELS),
+                format = dao.getString(SettingsDao.KEY_DAC_FORMAT)
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "Error loading DAC config", e)
             DacConfig()
         }
     }
 
-    /**
-     * Очистить сохранённую конфигурацию DAC.
-     */
     suspend fun clearDacConfig() = withContext(Dispatchers.IO) {
         try {
             dao.delete(SettingsDao.KEY_DAC_DEVICE_ID)
@@ -436,7 +461,6 @@ class SettingsRepository(private val dao: SettingsDao) {
             dao.delete(SettingsDao.KEY_DAC_BIT_DEPTH)
             dao.delete(SettingsDao.KEY_DAC_CHANNELS)
             dao.delete(SettingsDao.KEY_DAC_FORMAT)
-            Log.d(TAG, "DAC config cleared")
         } catch (e: Exception) {
             Log.e(TAG, "Error clearing DAC config", e)
         }

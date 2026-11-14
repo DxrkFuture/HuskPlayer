@@ -1079,6 +1079,8 @@ void UsbAudioEnhancedDriver::start() {
     stop_requested_ = false;
     underrun_count_ = 0;
     muted_.store(false, std::memory_order_relaxed);
+    seek_interrupt_.store(false, std::memory_order_release); // Гарантируем прием данных
+    flush_pending_.store(false, std::memory_order_release);
 
     {
         int fade_samples = current_format_.sample_rate / 20;
@@ -1086,6 +1088,8 @@ void UsbAudioEnhancedDriver::start() {
         fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
         fade_in_total_.store(fade_samples, std::memory_order_relaxed);
     }
+    fade_out_remaining_.store(0, std::memory_order_relaxed);
+    fade_out_total_.store(0, std::memory_order_relaxed);
 
     arm_prebuffer(40);
     underrun_episode_ = false;
@@ -1201,7 +1205,8 @@ void UsbAudioEnhancedDriver::mute() {
 
 void UsbAudioEnhancedDriver::unmute() {
     if (!running_.load(std::memory_order_relaxed)) {
-        LOGW("unmute: not running — caller should start() instead");
+        LOGW("unmute: not running — starting driver");
+        start();
         return;
     }
 
@@ -1219,7 +1224,8 @@ void UsbAudioEnhancedDriver::unmute() {
     fade_out_remaining_.store(0, std::memory_order_relaxed);
     fade_out_total_.store(0, std::memory_order_relaxed);
 
-    seek_interrupt_.store(false, std::memory_order_release);
+    seek_interrupt_.store(false, std::memory_order_release); // <-- Важно!
+    flush_pending_.store(false, std::memory_order_release);
     audible_.store(false, std::memory_order_relaxed);
     muted_.store(false, std::memory_order_release);
 
@@ -1228,9 +1234,9 @@ void UsbAudioEnhancedDriver::unmute() {
     fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
     fade_in_total_.store(fade_samples, std::memory_order_relaxed);
 
-    arm_prebuffer(40);
+    arm_prebuffer(20);
 
-    LOGI("unmute: ready for new audio, ISO pipeline was never interrupted");
+    LOGI("unmute: ready for new audio, ISO pipeline active");
 }
 
 void UsbAudioEnhancedDriver::drain_and_mute() {
@@ -1547,13 +1553,21 @@ void UsbAudioEnhancedDriver::transfer_callback(libusb_transfer* transfer) {
         pkt = (pkt / frame) * frame;
         if (pkt == 0) pkt = frame;
 
+        // ЗАЩИТА: не даём выйти за границу буфера transfer->length!
+        if (total_bytes + (size_t)pkt > (size_t)transfer->length) {
+            pkt = (int)((size_t)transfer->length - total_bytes);
+            pkt = (pkt / frame) * frame;
+        }
+
         transfer->iso_packet_desc[p].length = (unsigned)pkt;
         total_bytes += (size_t)pkt;
     }
 
     drv->fill_transfer_buffer(transfer->buffer, total_bytes);
 
-    if (libusb_submit_transfer(transfer) < 0) {
+    int ret = libusb_submit_transfer(transfer);
+    if (ret < 0) {
+        LOGE("transfer_callback: resubmit failed: %s (status=%d)", libusb_error_name(ret), transfer->status);
         drv->active_transfers_.fetch_sub(1, std::memory_order_acq_rel);
     }
 }

@@ -10,6 +10,9 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioFormat
+import android.media.AudioTrack
+import androidx.media.VolumeProviderCompat
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -143,6 +146,36 @@ class AudioPlaybackService : Service() {
 
     // ── MediaSession ──────────────────────────────────────────────────────────
     private lateinit var mediaSession: MediaSessionCompat
+    // VolumeProviderCompat переводит MediaSession в режим внешней трансляции (Remote/Cast).
+    // Система показывает родной системный ползунок громкости Android и маршрутизирует
+    // кнопки громкости в эти колбэки из любого экрана и с экрана блокировки.
+    private val volumeProvider = object : VolumeProviderCompat(
+        VOLUME_CONTROL_ABSOLUTE,
+        10, // 10 шагов (по 10% на одно нажатие кнопки громкости)
+        10
+    ) {
+        override fun onSetVolumeTo(volume: Int) {
+            val pct = (volume * 10).coerceIn(0, 100)
+            GlobalUtils.setFilterVolume(pct)
+            currentVolume = volume.coerceIn(0, 10)
+            updateNotification(isPlaying = GlobalUtils.isPlaying.value)
+        }
+
+        override fun onAdjustVolume(direction: Int) {
+            if (direction == 0) return
+            val curPct = GlobalUtils.getFilterVolume()
+            val newPct = (curPct + direction * 10).coerceIn(0, 100)
+            GlobalUtils.setFilterVolume(newPct)
+            currentVolume = (newPct + 5) / 10
+            updateNotification(isPlaying = GlobalUtils.isPlaying.value)
+        }
+    }
+
+    // Беззвучный AudioTrack-маячок: нужен только для того, чтобы MediaSessionService
+    // в Android 8+ гарантированно перехватывал аппаратные кнопки громкости при выключенном экране,
+    // так как реальный звук идёт через libusb в обход системного микшера.
+    private var silentAudioTrack: AudioTrack? = null
+
 
     // ── AudioFocus ────────────────────────────────────────────────────────────
     private lateinit var audioManager: AudioManager
@@ -197,15 +230,15 @@ class AudioPlaybackService : Service() {
         createNotificationChannel()
         initMediaSession()
 
-        // Синхронизируем уведомление с состоянием GlobalUtils — работает для
-        // ОБОИХ режимов (ACTION_PLAY и ACTION_START_FOREGROUND).
         serviceScope.launch {
             GlobalUtils.isPlaying.collectLatest { playing ->
+                if (playing) {
+                    requestAudioFocus()
+                    val vol = GlobalUtils.getFilterVolume().coerceAtLeast(10)
+                    volumeProvider.currentVolume = (vol + 5) / 10
+                }
                 updateNotification(isPlaying = playing)
                 updateMediaSessionState(playing)
-                // При окончании трека (playing → false и уже не будет resume) —
-                // снимаем foreground чтобы уведомление стало смахиваемым.
-                // Сам сервис не останавливаем — PlayerController вызовет stopService().
             }
         }
     }
@@ -422,38 +455,22 @@ class AudioPlaybackService : Service() {
         val currentVolume = GlobalUtils.getFilterVolume()
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                Log.d(TAG, "AudioFocus LOSS — stopping")
-                pausedForTransientLoss = false
-                handleStop()
+                Log.d(TAG, "AudioFocus LOSS received — ignoring auto-stop for direct USB routing")
+                // НЕ вызываем handlePause()! Звук идёт напрямую в USB DAC через libusb,
+                // системный аудиомикшер Android не должен прерывать наш поток.
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Мягкая пауза: ring buffer сбрасывается через nativeStop() → stopTransfers().
-                // Без этого декодер продолжает пушить данные в ring_buf пока звук отсутствует,
-                // и при возврате фокуса пользователь слышит "повтор" накопленного буфера.
-                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — soft pause")
-                if (GlobalUtils.isPlaying.value) {
-                    pausedForTransientLoss = true
-                    handlePause()
-                }
+                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — ignoring")
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                Log.d(TAG, "AudioFocus DUCK — 25%")
+                Log.d(TAG, "AudioFocus DUCK — temporarily lowering volume")
                 volumeBeforeDuck = currentVolume
-                NativeAudioPlayer.nativeSetFilterVolume(25)
+                NativeAudioPlayer.nativeSetFilterVolume((currentVolume * 0.4).toInt())
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                Log.d(TAG, "AudioFocus GAIN — restoring $volumeBeforeDuck%")
-                NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
-                // Возобновляем только если пауза была вынужденной (LOSS_TRANSIENT),
-                // а не ручной от пользователя.
-                if (pausedForTransientLoss) {
-                    pausedForTransientLoss = false
-                    val deviceId = GlobalUtils.getCurrentDeviceId()
-                    if (deviceId != null) {
-                        serviceScope.launch {
-                            PlayerController.togglePlayPause(deviceId, applicationContext)
-                        }
-                    }
+                Log.d(TAG, "AudioFocus GAIN — restoring volume")
+                if (volumeBeforeDuck > 0) {
+                    NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
                 }
             }
         }
@@ -589,6 +606,8 @@ class AudioPlaybackService : Service() {
                 }
             })
             isActive = true
+            volumeProvider.currentVolume = (GlobalUtils.getFilterVolume() + 5) / 10
+            setPlaybackToRemote(volumeProvider)
         }
     }
 

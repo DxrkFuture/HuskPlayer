@@ -16,7 +16,7 @@
 // a second; audio sent during that window is simply lost (track used to start
 // ~1 s in, with the DAC's unmute pop landing on top of the music). Too short =
 // track still starts late; too long = a longer silent gap before it starts.
-static constexpr int kFormatChangeSettleMs = 250;
+static constexpr int kFormatChangeSettleMs = 120;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Construction / destruction
@@ -294,13 +294,11 @@ bool AudioOutput::openLibUsb() {
         }
 
         if (same_format) {
-            // Case 3: pipe stopped (stopPlaybackInternal() / natural EOF) but the
-            // device is still programmed for exactly this format. Skip the whole
-            // alt-setting/clock renegotiation — setup_transfers() below rebuilds
-            // a clean ring buffer and start() arms its own prebuffer + fade-in.
+            // Case 3: pipe stopped, but format unchanged — skipping renegotiation
             LOGI("openLibUsb: device already configured for %s (alt=%d, %d Hz) "
                  "— skipping USB format renegotiation",
                  fmt->name.c_str(), fmt->alt_setting, fmt->sample_rate);
+            // Никакого arm_settle здесь быть не должно!
         } else {
             // Case 4 (fresh start, or a genuine format/rate change):
             // ВАЖНО: СНАЧАЛА останавливаем ISO-поток и event_thread_, чтобы

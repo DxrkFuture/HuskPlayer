@@ -10,15 +10,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+enum class RepeatMode { OFF, ALL, ONE }
+
+data class PlaylistSummary(
+    val id: Long,
+    val name: String,
+    val trackCount: Int,
+    val createdAt: Long
+)
+
 /**
  * Centralized player controller.
  * All playback operations go through here — this guarantees
  * exactly one operation runs at a time (mutex) and prevents
- * the crash caused by concurrent prev/next/pause calls.
+ * crashes caused by concurrent prev/next/pause calls.
  */
 object PlayerController {
 
-    // ── State ──────────────────────────────────────────────────────────────────
+    private val _libraryTracks = MutableStateFlow<List<AudioFile>>(emptyList())
+    val libraryTracks: StateFlow<List<AudioFile>> = _libraryTracks.asStateFlow()
+
     private val _currentTrack = MutableStateFlow<AudioFile?>(null)
     val currentTrack: StateFlow<AudioFile?> = _currentTrack.asStateFlow()
 
@@ -28,85 +39,160 @@ object PlayerController {
     private val _currentIndex = MutableStateFlow(-1)
     val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
 
-    // Delegated from GlobalUtils so all consumers observe the same source
+    private val _isShuffleEnabled = MutableStateFlow(false)
+    val isShuffleEnabled: StateFlow<Boolean> = _isShuffleEnabled.asStateFlow()
+
+    private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
+    val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+
+    private val _favoritePaths = MutableStateFlow<Set<String>>(emptySet())
+    val favoritePaths: StateFlow<Set<String>> = _favoritePaths.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
+    val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
+
+    private var originalQueueOrder: List<AudioFile> = emptyList()
+
     val isPlaying: StateFlow<Boolean> get() = GlobalUtils.isPlaying
 
-    // ── Saved pause position ───────────────────────────────────────────────────
-    // Сохраняется при паузе, сбрасывается при смене трека или нажатии play с 0.
-    // Используем volatile + отдельное поле (не currentPlaybackState из GlobalUtils,
-    // т.к. тот обнуляется в finally-блоке воспроизводящей корутины).
     @Volatile
     private var pausedTrackPath: String? = null
     @Volatile
     private var pausedPositionMs: Long = 0L
 
-    // ── Internal guard ─────────────────────────────────────────────────────────
     private val mutex = Mutex()
 
-    // ── Track list ─────────────────────────────────────────────────────────────
     fun setTrackList(tracks: List<AudioFile>) {
-        _trackList.value = tracks
+        originalQueueOrder = tracks
+        _trackList.value = if (_isShuffleEnabled.value) {
+            shuffleKeepingCurrent(tracks, _currentTrack.value)
+        } else {
+            tracks
+        }
         val current = _currentTrack.value
         if (current != null) {
-            _currentIndex.value = tracks.indexOfFirst { it.path == current.path }
+            _currentIndex.value = _trackList.value.indexOfFirst { it.path == current.path }
         }
     }
 
-    // ── Core operations ────────────────────────────────────────────────────────
+    private fun shuffleKeepingCurrent(list: List<AudioFile>, current: AudioFile?): List<AudioFile> {
+        if (list.size <= 1) return list
+        if (current == null) return list.shuffled()
+        val rest = list.filterNot { it.path == current.path }.shuffled()
+        return listOf(current) + rest
+    }
 
-    /** Start playing a specific track from the beginning. */
+    fun toggleShuffle() {
+        val nextShuffle = !_isShuffleEnabled.value
+        _isShuffleEnabled.value = nextShuffle
+        val current = _currentTrack.value
+        if (nextShuffle) {
+            if (originalQueueOrder.isEmpty()) originalQueueOrder = _trackList.value
+            _trackList.value = shuffleKeepingCurrent(originalQueueOrder, current)
+        } else {
+            if (originalQueueOrder.isNotEmpty()) {
+                _trackList.value = originalQueueOrder
+            }
+        }
+        if (current != null) {
+            _currentIndex.value = _trackList.value.indexOfFirst { it.path == current.path }
+        }
+    }
+
+    fun cycleRepeatMode() {
+        _repeatMode.value = when (_repeatMode.value) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+    }
+
+    suspend fun playFromList(
+        track: AudioFile,
+        queueSource: List<AudioFile>,
+        deviceId: String,
+        context: Context
+    ): Boolean = mutex.withLock {
+        pausedTrackPath = null
+        pausedPositionMs = 0L
+
+        originalQueueOrder = queueSource
+        _trackList.value = if (_isShuffleEnabled.value) {
+            shuffleKeepingCurrent(queueSource, track)
+        } else {
+            queueSource
+        }
+        _currentTrack.value = track
+        _currentIndex.value = _trackList.value.indexOfFirst { it.path == track.path }
+
+        val result = withContext(Dispatchers.IO) {
+            GlobalUtils.playAudioFile(track, deviceId, 0L, context)
+        }
+        if (result) {
+            com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+        }
+        result
+    }
+
     suspend fun play(track: AudioFile, deviceId: String, context: Context): Boolean =
         mutex.withLock {
-            // Сменили трек — сбрасываем сохранённую позицию
-            pausedTrackPath  = null
+            pausedTrackPath = null
             pausedPositionMs = 0L
 
-            _currentTrack.value  = track
-            _currentIndex.value  = _trackList.value.indexOfFirst { it.path == track.path }
+            if (_trackList.value.none { it.path == track.path }) {
+                val base = _libraryTracks.value.ifEmpty { listOf(track) }
+                originalQueueOrder = base
+                _trackList.value = if (_isShuffleEnabled.value) {
+                    shuffleKeepingCurrent(base, track)
+                } else base
+            }
+
+            _currentTrack.value = track
+            _currentIndex.value = _trackList.value.indexOfFirst { it.path == track.path }
+
             val result = withContext(Dispatchers.IO) {
-                if (isPlaying.value) {
-                    GlobalUtils.pausePlayback()
-                }
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {
-                // Запускаем foreground service → уведомление + CPU-приоритет при выключенном экране
                 com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
             }
             result
         }
 
-    /**
-     * Toggle play / pause for the current track.
-     *
-     * PAUSE → сохраняем текущую позицию и полностью останавливаем нативный слой.
-     * RESUME → восстанавливаем позицию и запускаем заново.
-     *
-     * Важно: isPlaying.value проверяется ВНУТРИ mutex, поэтому гонок нет:
-     * следующий togglePlayPause дождётся этого вызова полностью.
-     */
+    suspend fun playAtIndex(index: Int, deviceId: String, context: Context): Boolean =
+        mutex.withLock {
+            val list = _trackList.value
+            if (index !in list.indices) return@withLock false
+            val track = list[index]
+
+            pausedTrackPath = null
+            pausedPositionMs = 0L
+            _currentTrack.value = track
+            _currentIndex.value = index
+
+            val result = withContext(Dispatchers.IO) {
+                GlobalUtils.playAudioFile(track, deviceId, 0L, context)
+            }
+            if (result) {
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+            }
+            result
+        }
+
     suspend fun togglePlayPause(deviceId: String, context: Context): Boolean =
         mutex.withLock {
             if (isPlaying.value) {
-                // ── ПАУЗА ─────────────────────────────────────────────────────
-                // Сохраняем РЕАЛЬНУЮ позицию через GlobalUtils.getCurrentPositionMs()
                 val currentPos = GlobalUtils.getCurrentPositionMs()
                 pausedTrackPath = _currentTrack.value?.path
                 pausedPositionMs = currentPos
 
-                // NEW: pausePlayback() mutes (fades to silence) instead of a real
-                // stop — the USB isochronous pipe stays alive, so resume doesn't
-                // pay the hardware transient of cancelling/resubmitting transfers.
                 withContext(Dispatchers.IO) { GlobalUtils.pausePlayback() }
                 true
-
             } else {
-                // ── ВОЗОБНОВЛЕНИЕ ─────────────────────────────────────────────
                 val track = _currentTrack.value ?: return@withLock false
-
                 val resumePos = if (pausedTrackPath == track.path) pausedPositionMs else 0L
 
-                pausedTrackPath  = null
+                pausedTrackPath = null
                 pausedPositionMs = 0L
 
                 val result = withContext(Dispatchers.IO) {
@@ -119,25 +205,25 @@ object PlayerController {
             }
         }
 
-    /** Skip to the next track. No-op if at the end of list. */
     suspend fun playNext(deviceId: String, context: Context): Boolean =
         mutex.withLock {
             val list = _trackList.value
-            val next = _currentIndex.value + 1
-            if (next >= list.size) return@withLock false
+            if (list.isEmpty()) return@withLock false
+            val next = if (_currentIndex.value + 1 < list.size) {
+                _currentIndex.value + 1
+            } else if (_repeatMode.value == RepeatMode.ALL) {
+                0
+            } else {
+                return@withLock false
+            }
             val track = list[next]
 
-            pausedTrackPath  = null
+            pausedTrackPath = null
             pausedPositionMs = 0L
-
             _currentTrack.value = track
             _currentIndex.value = next
+
             val result = withContext(Dispatchers.IO) {
-                // NEW: pausePlayback() mutes instead of a real stop, so
-                // playAudioFile()'s nativeInit() can reuse the still-running
-                // pipe when the new track's format matches (see
-                // AudioOutput::openLibUsb()'s "same_format" case).
-                GlobalUtils.pausePlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {
@@ -146,22 +232,25 @@ object PlayerController {
             result
         }
 
-    /** Skip to the previous track. No-op if at the start. */
     suspend fun playPrevious(deviceId: String, context: Context): Boolean =
         mutex.withLock {
             val list = _trackList.value
-            val prev = _currentIndex.value - 1
-            if (prev < 0) return@withLock false
+            if (list.isEmpty()) return@withLock false
+            val prev = if (_currentIndex.value - 1 >= 0) {
+                _currentIndex.value - 1
+            } else if (_repeatMode.value == RepeatMode.ALL) {
+                list.lastIndex
+            } else {
+                return@withLock false
+            }
             val track = list[prev]
 
-            pausedTrackPath  = null
+            pausedTrackPath = null
             pausedPositionMs = 0L
-
             _currentTrack.value = track
             _currentIndex.value = prev
+
             val result = withContext(Dispatchers.IO) {
-                // NEW: see playNext() above — mute instead of a real stop.
-                GlobalUtils.pausePlayback()
                 GlobalUtils.playAudioFile(track, deviceId, 0L, context)
             }
             if (result) {
@@ -170,9 +259,214 @@ object PlayerController {
             result
         }
 
-    /** Stop playback. */
+    suspend fun handleTrackCompleted(deviceId: String, context: Context) {
+        if (deviceId.isBlank()) return
+        when (_repeatMode.value) {
+            RepeatMode.ONE -> {
+                val track = _currentTrack.value ?: return
+                play(track, deviceId, context)
+            }
+            RepeatMode.ALL, RepeatMode.OFF -> {
+                playNext(deviceId, context)
+            }
+        }
+    }
+
+    fun playNextInQueue(track: AudioFile) {
+        val list = _trackList.value.toMutableList()
+        val cur = _currentTrack.value
+        val existingIdx = list.indexOfFirst { it.path == track.path }
+        if (cur == null) {
+            if (existingIdx == -1) list.add(0, track)
+            _trackList.value = list
+            return
+        }
+        if (existingIdx == _currentIndex.value) return
+        if (existingIdx != -1) list.removeAt(existingIdx)
+
+        val curIdx = list.indexOfFirst { it.path == cur.path }.coerceAtLeast(0)
+        val insertIdx = (curIdx + 1).coerceAtMost(list.size)
+        list.add(insertIdx, track)
+        _trackList.value = list
+        _currentIndex.value = curIdx
+    }
+
+    fun addToQueue(track: AudioFile) {
+        val list = _trackList.value.toMutableList()
+        val existingIdx = list.indexOfFirst { it.path == track.path }
+        if (existingIdx == _currentIndex.value) return
+        if (existingIdx != -1) list.removeAt(existingIdx)
+        list.add(track)
+        _trackList.value = list
+        val cur = _currentTrack.value
+        if (cur != null) {
+            _currentIndex.value = list.indexOfFirst { it.path == cur.path }
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        val list = _trackList.value.toMutableList()
+        if (index !in list.indices || index == _currentIndex.value) return
+        list.removeAt(index)
+        _trackList.value = list
+        val cur = _currentTrack.value
+        if (cur != null) {
+            _currentIndex.value = list.indexOfFirst { it.path == cur.path }
+        }
+    }
+
+    suspend fun refreshFavoritesAndPlaylists(context: Context) = withContext(Dispatchers.IO) {
+        val db = AppDatabase.getDatabase(context)
+        _favoritePaths.value = db.favoriteTrackDao().getAllPaths().toSet()
+        _playlists.value = db.playlistDao().getAllPlaylists().map { pl ->
+            PlaylistSummary(
+                id = pl.id,
+                name = pl.name,
+                trackCount = db.playlistDao().getTrackCount(pl.id),
+                createdAt = pl.createdAt
+            )
+        }
+    }
+
+    suspend fun toggleFavorite(trackPath: String, context: Context): Boolean {
+        val db = AppDatabase.getDatabase(context)
+        val currentlyFav = _favoritePaths.value.contains(trackPath)
+        withContext(Dispatchers.IO) {
+            if (currentlyFav) {
+                db.favoriteTrackDao().delete(trackPath)
+            } else {
+                db.favoriteTrackDao().insert(FavoriteTrackEntity(trackPath))
+            }
+        }
+        _favoritePaths.value = if (currentlyFav) {
+            _favoritePaths.value - trackPath
+        } else {
+            _favoritePaths.value + trackPath
+        }
+        return !currentlyFav
+    }
+
+    suspend fun createPlaylist(name: String, context: Context): Long {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return -1L
+        val id = withContext(Dispatchers.IO) {
+            AppDatabase.getDatabase(context).playlistDao()
+                .insertPlaylist(PlaylistEntity(name = trimmed))
+        }
+        refreshFavoritesAndPlaylists(context)
+        return id
+    }
+
+    suspend fun renamePlaylist(playlistId: Long, newName: String, context: Context) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            AppDatabase.getDatabase(context).playlistDao().renamePlaylist(playlistId, trimmed)
+        }
+        refreshFavoritesAndPlaylists(context)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long, context: Context) {
+        withContext(Dispatchers.IO) {
+            AppDatabase.getDatabase(context).playlistDao().deletePlaylist(playlistId)
+        }
+        refreshFavoritesAndPlaylists(context)
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: Long, trackPath: String, context: Context) {
+        withContext(Dispatchers.IO) {
+            val dao = AppDatabase.getDatabase(context).playlistDao()
+            val nextPos = dao.getMaxPosition(playlistId) + 1
+            dao.insertTrack(
+                PlaylistTrackEntity(
+                    playlistId = playlistId,
+                    trackPath = trackPath,
+                    position = nextPos
+                )
+            )
+        }
+        refreshFavoritesAndPlaylists(context)
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackPath: String, context: Context) {
+        withContext(Dispatchers.IO) {
+            AppDatabase.getDatabase(context).playlistDao().removeTrack(playlistId, trackPath)
+        }
+        refreshFavoritesAndPlaylists(context)
+    }
+
+    suspend fun getPlaylistTracks(playlistId: Long, context: Context): List<AudioFile> {
+        val paths = withContext(Dispatchers.IO) {
+            AppDatabase.getDatabase(context).playlistDao().getTrackPaths(playlistId)
+        }
+        val byPath = _libraryTracks.value.associateBy { it.path }
+        return paths.mapNotNull { byPath[it] }
+    }
+
+    suspend fun removeTrack(
+        track: AudioFile,
+        deleteFile: Boolean,
+        deviceId: String,
+        context: Context
+    ): Boolean = mutex.withLock {
+        val wasCurrent = _currentTrack.value?.path == track.path
+        val oldIndex = _currentIndex.value
+
+        withContext(Dispatchers.IO) {
+            val db = AppDatabase.getDatabase(context)
+            db.audioMetadataDao().delete(track.path)
+            db.favoriteTrackDao().delete(track.path)
+            CoverFileManager.deleteCover(context, track.path)
+            if (deleteFile) {
+                try {
+                    File(track.path).delete()
+                } catch (e: Exception) {
+                    logError("Failed to delete file: ${track.path}", e)
+                }
+            }
+        }
+
+        _favoritePaths.value = _favoritePaths.value - track.path
+        _libraryTracks.value = _libraryTracks.value.filterNot { it.path == track.path }
+        originalQueueOrder = originalQueueOrder.filterNot { it.path == track.path }
+        val newList = _trackList.value.filterNot { it.path == track.path }
+        _trackList.value = newList
+
+        if (wasCurrent) {
+            pausedTrackPath = null
+            pausedPositionMs = 0L
+            if (newList.isEmpty()) {
+                _currentTrack.value = null
+                _currentIndex.value = -1
+                withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.stopService(context)
+            } else {
+                val nextIdx = oldIndex.coerceIn(0, newList.size - 1)
+                val nextTrack = newList[nextIdx]
+                _currentTrack.value = nextTrack
+                _currentIndex.value = nextIdx
+                if (isPlaying.value) {
+                    val started = withContext(Dispatchers.IO) {
+                        GlobalUtils.playAudioFile(nextTrack, deviceId, 0L, context)
+                    }
+                    if (started) {
+                        com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, nextTrack)
+                    }
+                } else {
+                    withContext(Dispatchers.IO) { GlobalUtils.pausePlayback() }
+                }
+            }
+        } else {
+            val cur = _currentTrack.value
+            if (cur != null) {
+                _currentIndex.value = newList.indexOfFirst { it.path == cur.path }
+            }
+        }
+        true
+    }
+
     suspend fun stop(context: Context? = null) = mutex.withLock {
-        pausedTrackPath  = null
+        pausedTrackPath = null
         pausedPositionMs = 0L
         withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
         context?.let {
@@ -180,28 +474,33 @@ object PlayerController {
         }
     }
 
-    /** Restore state from DB on app start. */
     suspend fun restoreFromDb(context: Context) {
         val db = AppDatabase.getDatabase(context)
         val allTracks = withContext(Dispatchers.IO) {
             db.audioMetadataDao().getAllAudioFilesByName().map { entity ->
                 AudioFile(
-                    name = entity.title ?: File(entity.path).nameWithoutExtension,
+                    name = entity.title.ifBlank { File(entity.path).nameWithoutExtension },
                     path = entity.path,
                     extension = File(entity.path).extension,
                     lastModified = entity.lastModified,
                     metadata = buildMap {
-                        entity.artist?.let { put("artist", it) }
-                        entity.album?.let { put("album", it) }
+                        entity.artist.takeIf { it.isNotBlank() }?.let { put("artist", it) }
+                        entity.album.takeIf { it.isNotBlank() }?.let { put("album", it) }
                         entity.coverPath?.let { put("coverPath", it) }
-                        entity.sampleRate.let { put("sampleRate", it.toString()) }
-                        entity.bitsPerSample.let { put("bitsPerSample", it.toString()) }
-                        entity.duration.let { put("duration", it.toString()) }
+                        put("sampleRate", entity.sampleRate.toString())
+                        put("bitsPerSample", entity.bitsPerSample.toString())
+                        put("duration", entity.duration.toString())
                     }
                 )
             }
         }
-        _trackList.value = allTracks
+        _libraryTracks.value = allTracks
+        originalQueueOrder = allTracks
+        _trackList.value = if (_isShuffleEnabled.value) {
+            shuffleKeepingCurrent(allTracks, _currentTrack.value)
+        } else {
+            allTracks
+        }
 
         val savedPath = withContext(Dispatchers.IO) {
             db.playbackStateDao().getState()?.currentFilePath
@@ -209,21 +508,26 @@ object PlayerController {
         if (savedPath != null) {
             val track = allTracks.find { it.path == savedPath }
             _currentTrack.value = track
-            _currentIndex.value = allTracks.indexOfFirst { it.path == savedPath }
+            _currentIndex.value = _trackList.value.indexOfFirst { it.path == savedPath }
         }
+
+        refreshFavoritesAndPlaylists(context)
     }
 
-    fun hasNext(): Boolean = _currentIndex.value < _trackList.value.size - 1
-    fun hasPrev(): Boolean = _currentIndex.value > 0
+    fun hasNext(): Boolean {
+        val list = _trackList.value
+        if (list.isEmpty()) return false
+        return _repeatMode.value == RepeatMode.ALL || _currentIndex.value < list.size - 1
+    }
 
-    /**
-     * Перемотка текущего трека к позиции positionMs.
-     * Не требует mutex — атомарная операция в нативном слое.
-     * Также обновляет pausedPositionMs чтобы при следующей паузе сохранилась
-     * правильная позиция.
-     */
+    fun hasPrev(): Boolean {
+        val list = _trackList.value
+        if (list.isEmpty()) return false
+        return _repeatMode.value == RepeatMode.ALL || _currentIndex.value > 0
+    }
+
     fun seekTo(positionMs: Long): Boolean {
-        pausedPositionMs = positionMs  // обновляем на случай паузы сразу после seek
+        pausedPositionMs = positionMs
         return GlobalUtils.seekTo(positionMs)
     }
 }
