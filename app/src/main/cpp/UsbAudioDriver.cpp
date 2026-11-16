@@ -86,23 +86,46 @@ bool UsbAudioDescriptorParser::parse() {
 
     LOGI("Parsing descriptors: %d interface(s)", (int)config->bNumInterfaces);
 
+    // Проход 1: AudioControl. Парсим СНАЧАЛА, чтобы uac_version_, clock_sources_,
+    // feature_units_ и топология терминалов (включая микрофон) были известны
+    // до разбора AudioStreaming. Иначе выбор Clock Source / Feature Unit
+    // зависит от порядка интерфейсов в дескрипторе.
     for (int i = 0; i < (int)config->bNumInterfaces; i++) {
         const libusb_interface* iface = &config->interface[i];
         for (int j = 0; j < iface->num_altsetting; j++) {
             const libusb_interface_descriptor* alt = &iface->altsetting[j];
-            if (alt->bInterfaceClass != USB_CLASS_AUDIO) continue;
-
-            if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOCONTROL) {
-                LOGI("  AudioControl iface=%d alt=%d", (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
-                ac_interface_num_ = alt->bInterfaceNumber;
-                parse_audio_control(alt);
-            } else if (alt->bInterfaceSubClass == USB_SUBCLASS_AUDIOSTREAMING) {
-                if (alt->bAlternateSetting > 0) {
-                    LOGI("  AudioStreaming iface=%d alt=%d",
-                         (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
-                    parse_audio_streaming(alt);
-                }
+            if (alt->bInterfaceClass != USB_CLASS_AUDIO ||
+                alt->bInterfaceSubClass != USB_SUBCLASS_AUDIOCONTROL) {
+                continue;
             }
+            LOGI("  AudioControl iface=%d alt=%d",
+                 (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
+            ac_interface_num_ = alt->bInterfaceNumber;
+            // bInterfaceProtocol 0x20 = UAC2 (IP version 2.0). Нужен, чтобы
+            // разбирать FeatureUnit/ClockSource даже если AC Header идёт позже.
+            if (alt->bInterfaceProtocol == 0x20 && uac_version_ == 0) {
+                uac_version_ = 2;
+            }
+            parse_audio_control(alt);
+        }
+    }
+
+    // Проход 2: AudioStreaming (только рабочие alt settings).
+    for (int i = 0; i < (int)config->bNumInterfaces; i++) {
+        const libusb_interface* iface = &config->interface[i];
+        for (int j = 0; j < iface->num_altsetting; j++) {
+            const libusb_interface_descriptor* alt = &iface->altsetting[j];
+            if (alt->bInterfaceClass != USB_CLASS_AUDIO ||
+                alt->bInterfaceSubClass != USB_SUBCLASS_AUDIOSTREAMING ||
+                alt->bAlternateSetting == 0) {
+                continue;
+            }
+            if (uac_version_ == 0 && alt->bInterfaceProtocol == 0x20) {
+                uac_version_ = 2;
+            }
+            LOGI("  AudioStreaming iface=%d alt=%d",
+                 (int)alt->bInterfaceNumber, (int)alt->bAlternateSetting);
+            parse_audio_streaming(alt);
         }
     }
 
@@ -132,15 +155,45 @@ void UsbAudioDescriptorParser::parse_audio_control(
         uint8_t bType = extra[pos + 1];
         if (bLen < 2 || pos + bLen > extra_len) break;
 
-        if (bType == 0x24) {
+        if (bType == 0x24 && pos + 3 <= extra_len) {
             uint8_t subtype = extra[pos + 2];
 
             if (subtype == UAC1_AC_HEADER && pos + 5 <= extra_len) {
                 uint16_t bcdADC = (uint16_t)(extra[pos + 3] | (extra[pos + 4] << 8));
                 uac_version_ = (bcdADC >= 0x0200) ? 2 : 1;
                 LOGI("  UAC%d (bcd=0x%04X)", uac_version_, (int)bcdADC);
-            } else if (subtype == UAC2_AC_CLOCK_SOURCE && uac_version_ == 2) {
+            } else if (subtype == UAC1_AC_INPUT_TERMINAL && bLen >= 6) {
+                UsbInputTerminal it;
+                it.id   = extra[pos + 3];
+                it.type = (uint16_t)(extra[pos + 4] | (extra[pos + 5] << 8));
+                if (uac_version_ == 2 && bLen >= 8) {
+                    it.clock_source_id = extra[pos + 7];
+                }
+                input_terminals_.push_back(it);
+                LOGI("    InputTerminal id=%d type=0x%04X clk=%d",
+                     (int)it.id, (int)it.type, (int)it.clock_source_id);
+            } else if (subtype == UAC1_AC_OUTPUT_TERMINAL && bLen >= 8) {
+                UsbOutputTerminal ot;
+                ot.id        = extra[pos + 3];
+                ot.type      = (uint16_t)(extra[pos + 4] | (extra[pos + 5] << 8));
+                ot.source_id = extra[pos + 7];
+                if (uac_version_ == 2 && bLen >= 9) {
+                    ot.clock_source_id = extra[pos + 8];
+                }
+                output_terminals_.push_back(ot);
+                LOGI("    OutputTerminal id=%d type=0x%04X src=%d clk=%d",
+                     (int)ot.id, (int)ot.type, (int)ot.source_id, (int)ot.clock_source_id);
+            } else if (subtype == UAC2_AC_CLOCK_SOURCE) {
                 parse_clock_source(extra + pos, (int)bLen);
+            } else if (subtype == 0x0B /* CLOCK_SELECTOR */ && uac_version_ == 2 && bLen >= 6) {
+                UsbClockSelector sel;
+                sel.id = extra[pos + 3];
+                uint8_t pins = extra[pos + 4];
+                for (uint8_t p = 0; p < pins && (5 + p) < bLen; ++p) {
+                    sel.source_ids.push_back(extra[pos + 5 + p]);
+                }
+                clock_selectors_.push_back(sel);
+                LOGI("    ClockSelector id=%d sources=%zu", (int)sel.id, sel.source_ids.size());
             } else if (subtype == UAC1_AC_FEATURE_UNIT || subtype == UAC2_AC_FEATURE_UNIT) {
                 parse_feature_unit(extra + pos, (int)bLen);
             }
@@ -164,8 +217,99 @@ void UsbAudioDescriptorParser::parse_feature_unit(const uint8_t* data, int len) 
     UsbFeatureUnit fu;
     fu.id        = data[3];
     fu.source_id = data[4];
+
+    if (uac_version_ == 2 && len >= 10) {
+        // bmaControls[0] = master (ch0), далее по 4 байта на канал.
+        const int chs = (len - 6) / 4;
+        for (int c = 0; c < chs && c < 3; ++c) {
+            const int off = 5 + c * 4;
+            const uint32_t bm = (uint32_t)data[off] |
+                                ((uint32_t)data[off + 1] << 8) |
+                                ((uint32_t)data[off + 2] << 16) |
+                                ((uint32_t)data[off + 3] << 24);
+            if ((bm & 0x03u) == 0x03u)        fu.mute_mask |= (uint8_t)(1u << c);
+            if (((bm >> 2) & 0x03u) == 0x03u) fu.vol_mask  |= (uint8_t)(1u << c);
+        }
+    } else if (uac_version_ == 1 && len >= 7) {
+        const int csize = data[5];
+        if (csize >= 1) {
+            const int chs = (len - 7) / csize;
+            for (int c = 0; c < chs && c < 3; ++c) {
+                const uint8_t bm = data[6 + c * csize];
+                if (bm & 0x01u) fu.mute_mask |= (uint8_t)(1u << c);
+                if (bm & 0x02u) fu.vol_mask  |= (uint8_t)(1u << c);
+            }
+        }
+    }
+
     feature_units_.push_back(fu);
-    LOGI("    FeatureUnit id=%d src=%d", (int)fu.id, (int)fu.source_id);
+    LOGI("    FeatureUnit id=%d src=%d mute_mask=0x%02X vol_mask=0x%02X",
+         (int)fu.id, (int)fu.source_id, (int)fu.mute_mask, (int)fu.vol_mask);
+}
+
+const UsbFeatureUnit* UsbAudioDescriptorParser::get_feature_unit(uint8_t id) const {
+    for (const auto& fu : feature_units_) {
+        if (fu.id == id) return &fu;
+    }
+    return nullptr;
+}
+
+uint8_t UsbAudioDescriptorParser::find_playback_feature_unit() const {
+    // 1. Output Terminal, который ведёт НА наушники/динамики (не USB Streaming
+    //    0x0101 — это вход микрофона в телефон/ПК), и его источник — FeatureUnit.
+    for (const auto& ot : output_terminals_) {
+        if (ot.type == 0x0101) continue;
+        if (const auto* fu = get_feature_unit(ot.source_id)) {
+            return fu->id;
+        }
+    }
+    // 2. Fallback: FeatureUnit, чей source — USB Streaming InputTerminal (0x0101),
+    //    то есть поток, идущий из телефона в ЦАП.
+    for (const auto& fu : feature_units_) {
+        for (const auto& it : input_terminals_) {
+            if (it.id == fu.source_id && it.type == 0x0101) {
+                return fu.id;
+            }
+        }
+    }
+    return feature_units_.empty() ? 0 : feature_units_[0].id;
+}
+
+uint8_t UsbAudioDescriptorParser::find_playback_clock_source(uint8_t terminal_link) const {
+    auto resolve_clock = [&](uint8_t cid) -> uint8_t {
+        for (const auto& cs : clock_sources_) {
+            if (cs.id == cid) return cid;
+        }
+        for (const auto& sel : clock_selectors_) {
+            if (sel.id == cid && !sel.source_ids.empty()) {
+                return sel.source_ids[0];
+            }
+        }
+        return 0;
+    };
+
+    // bTerminalLink у AudioStreaming указывает на Input Terminal, который
+    // питает поток. Для playback это USB Streaming (0x0101), и именно его
+    // bCSourceID — частота DAC-клока, а не клок микрофона.
+    if (terminal_link != 0) {
+        for (const auto& it : input_terminals_) {
+            if (it.id == terminal_link && it.clock_source_id != 0) {
+                const uint8_t c = resolve_clock(it.clock_source_id);
+                if (c != 0) return c;
+            }
+        }
+    }
+
+    // bTerminalLink неизвестен/не найден: берём клок USB Streaming Input
+    // Terminal (0x0101), то есть playback-потока, а не микрофона.
+    for (const auto& it : input_terminals_) {
+        if (it.type == 0x0101 && it.clock_source_id != 0) {
+            const uint8_t c = resolve_clock(it.clock_source_id);
+            if (c != 0) return c;
+        }
+    }
+
+    return clock_sources_.empty() ? 0 : clock_sources_[0].id;
 }
 
 std::vector<int> UsbAudioDescriptorParser::query_uac2_sample_rates(uint8_t clock_id) {
@@ -243,6 +387,7 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
     int      subslot_size   = 0;
     int      nr_channels    = 2;
     uint8_t  clock_id       = 0;
+    uint8_t  terminal_link  = 0;
     std::vector<int> sample_rates;
 
     UsbAudioFormat fmt;
@@ -259,6 +404,7 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
             uint8_t subtype = extra[pos + 2];
 
             if (subtype == UAC1_AS_GENERAL) {
+                if (bLen >= 4) terminal_link = extra[pos + 3];
                 if (uac_version_ == 2 && bLen >= 10) {
                     uint8_t fmt_type = extra[pos + 5];
                     uint32_t bmFormats = (uint32_t)(
@@ -269,7 +415,8 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
                     }
                     format_tag = (fmt_type == 0x01 && (bmFormats & 0x1)) ? 0x01 : 0x00;
                 } else if (bLen >= 7) {
-                    format_tag = extra[pos + 4] | (extra[pos + 5] << 8);
+                    // UAC1: bTerminalLink(3), bDelay(4), wFormatTag(5..6)
+                    format_tag = extra[pos + 5] | (extra[pos + 6] << 8);
                 }
             } else if (subtype == UAC1_AS_FORMAT_TYPE) {
                 if (uac_version_ == 2 && bLen >= 6) {
@@ -339,6 +486,13 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
         return;
     }
 
+    if (uac_version_ == 2) {
+        // bTerminalLink → Input Terminal конкретного потока: именно его Clock
+        // Source является DAC-клоком (а не клок микрофона).
+        const uint8_t resolved = find_playback_clock_source(terminal_link);
+        if (resolved != 0) clock_id = resolved;
+    }
+
     if (uac_version_ == 2 && sample_rates.empty()) {
         std::vector<uint8_t> clocks;
         if (clock_id != 0) clocks.push_back(clock_id);
@@ -401,7 +555,7 @@ void UsbAudioDescriptorParser::parse_audio_streaming(
     }
 
     if (!feature_units_.empty())
-        fmt.feature_unit_id = feature_units_[0].id;
+        fmt.feature_unit_id = find_playback_feature_unit();
 
     if (subslot_size == 0) {
         subslot_size = (bit_resolution + 7) / 8;
@@ -513,25 +667,52 @@ bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
     }
 
     device_ = libusb_get_device(handle_);
-    libusb_set_auto_detach_kernel_driver(handle_, 1);
+    // Управляем detach/attach вручную — при close() явно возвращаем snd-usb-audio
+    libusb_set_auto_detach_kernel_driver(handle_, 0);
 
-    // ИСПРАВЛЕНО для многоинтерфейсных карт (Focusrite Scarlett 4th Gen и др.):
-    // Читаем реальное число интерфейсов из дескриптора конфигурации, а не только 0..2
     int num_ifaces = 3;
+    claimed_interfaces_.clear();
+    detached_interfaces_.clear();
+
     libusb_config_descriptor* cfg = nullptr;
     if (libusb_get_active_config_descriptor(device_, &cfg) == 0 && cfg) {
         num_ifaces = std::min<int>((int)cfg->bNumInterfaces, 8);
+        for (int i = 0; i < (int)cfg->bNumInterfaces; i++) {
+            const libusb_interface& iface = cfg->interface[i];
+            bool is_audio_iface = false;
+            uint8_t iface_num = 0;
+            for (int j = 0; j < iface.num_altsetting; j++) {
+                if (iface.altsetting[j].bInterfaceClass == USB_CLASS_AUDIO) {
+                    is_audio_iface = true;
+                    iface_num = iface.altsetting[j].bInterfaceNumber;
+                    break;
+                }
+            }
+            if (!is_audio_iface) {
+                LOGI("Skipping non-audio interface index %d (keeping HID/DFU intact)", i);
+                continue;
+            }
+            if (libusb_kernel_driver_active(handle_, iface_num) == 1) {
+                int dr = libusb_detach_kernel_driver(handle_, iface_num);
+                if (dr == 0) {
+                    detached_interfaces_.push_back((int)iface_num);
+                    LOGI("Detached kernel driver from Audio interface %d", (int)iface_num);
+                } else {
+                    LOGW("Failed to detach kernel driver from Audio interface %d: %s",
+                         (int)iface_num, libusb_error_name(dr));
+                }
+                sleep_ms(20);
+            }
+            int cr = libusb_claim_interface(handle_, iface_num);
+            if (cr == 0) {
+                claimed_interfaces_.push_back((int)iface_num);
+                LOGI("Claimed Audio interface %d", (int)iface_num);
+            } else {
+                LOGW("Failed to claim Audio interface %d: %s",
+                     (int)iface_num, libusb_error_name(cr));
+            }
+        }
         libusb_free_config_descriptor(cfg);
-    }
-
-    for (int i = 0; i < num_ifaces; i++) {
-        if (libusb_kernel_driver_active(handle_, i) == 1) {
-            libusb_detach_kernel_driver(handle_, i);
-            sleep_ms(20);
-        }
-        if (libusb_claim_interface(handle_, i) == 0) {
-            LOGI("Claimed interface %d", i);
-        }
     }
 
     parser_.reset(new UsbAudioDescriptorParser(device_, handle_));
@@ -636,9 +817,11 @@ bool UsbAudioEnhancedDriver::open(libusb_context* ctx,
         available_formats_.push_back(make(352800, 4, 24, UsbAudioFormatType::DSD_DoP24, 3, true, "DSD256 (DoP)"));
     }
 
-    const auto& fus = parser_->get_feature_units();
-    if (!fus.empty()) feature_unit_id_ = fus[0].id;
-    ac_interface_ = parser_->get_ac_interface();
+    feature_unit_id_ = parser_->find_playback_feature_unit();
+    ac_interface_    = parser_->get_ac_interface();
+    if (feature_unit_id_ == 0 && !parser_->get_feature_units().empty()) {
+        feature_unit_id_ = parser_->get_feature_units()[0].id;
+    }
 
     current_format_ = available_formats_[0];
     uframes_per_sec_ = calc_uframes_per_sec(current_format_);
@@ -657,11 +840,25 @@ void UsbAudioEnhancedDriver::close() {
     free_feedback();
 
     if (handle_) {
-        libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
-        sleep_ms(30);
+        if (format_configured_ && !claimed_interfaces_.empty()) {
+            libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
+            sleep_ms(30);
+        }
         if (hw_muted_.load()) set_hw_mute(false);
-        for (int i = 0; i < 8; i++)
-            libusb_release_interface(handle_, i);
+        for (int iface_num : claimed_interfaces_) {
+            libusb_release_interface(handle_, iface_num);
+        }
+        claimed_interfaces_.clear();
+
+        // Возвращаем интерфейсы ядру Linux (snd-usb-audio), чтобы другие
+        // приложения (YouTube Music и т.д.) сразу получили звук без переподключения
+        for (int iface_num : detached_interfaces_) {
+            int ar = libusb_attach_kernel_driver(handle_, iface_num);
+            LOGI("Re-attached kernel driver on Audio interface %d: %s",
+                 iface_num, libusb_error_name(ar));
+        }
+        detached_interfaces_.clear();
+
         libusb_close(handle_);
         handle_ = nullptr;
     }
@@ -806,12 +1003,40 @@ bool UsbAudioEnhancedDriver::set_audio_format(const UsbAudioFormat& fmt) {
     }
 
     // ── ШАГ 2: Установка частоты дискретизации ────────────────────────────────
-    if (!alt_already_active || previous_rate != fmt.sample_rate) {
-        bool ok;
+    auto apply_rate = [&]() -> bool {
         if (uac_version_ == 2 && fmt.has_clock_source)
-            ok = set_sample_rate_uac2(fmt.sample_rate, fmt.clock_source_id);
-        else
-            ok = set_sample_rate_uac1(fmt.sample_rate);
+            return set_sample_rate_uac2(fmt.sample_rate, fmt.clock_source_id);
+        return set_sample_rate_uac1(fmt.sample_rate);
+    };
+
+    if (!alt_already_active || previous_rate != fmt.sample_rate) {
+        bool ok = apply_rate();
+
+        // Некоторые UAC2-цапы (в т.ч. двойной CS43198) игнорируют SET_CUR
+        // Clock Source, пока рабочий alt setting активен. Fallback:
+        // alt 0 → SET_CUR → alt N.
+        if (!ok && alt_already_active && fmt.alt_setting > 0) {
+            LOGW("  SET_CUR rejected while alt %d active — retrying via alt 0",
+                 fmt.alt_setting);
+            int r = libusb_set_interface_alt_setting(handle_, audio_interface_, 0);
+            if (r < 0) LOGW("  fallback alt 0 reset warning: %s", libusb_error_name(r));
+            sleep_ms(25);
+
+            if (fmt.endpoint.address != 0) {
+                libusb_clear_halt(handle_, fmt.endpoint.address);
+            }
+
+            ok = apply_rate();
+
+            r = libusb_set_interface_alt_setting(handle_, audio_interface_, fmt.alt_setting);
+            if (r < 0) {
+                LOGE("  fallback re-activate alt %d failed: %s",
+                     fmt.alt_setting, libusb_error_name(r));
+                return false;
+            }
+            LOGI("  fallback alt %d re-activated OK", fmt.alt_setting);
+            sleep_ms(35);
+        }
 
         if (!ok) {
             LOGW("  Sample rate SET_CUR failed — device may use internal/locked clock");
@@ -939,8 +1164,12 @@ bool UsbAudioEnhancedDriver::setup_transfers() {
         const int sr  = (current_format_.sample_rate > 0) ? current_format_.sample_rate : 44100;
         const int bps = (current_format_.bytes_per_sample > 0) ? current_format_.bytes_per_sample : 2;
         const int ch  = (current_format_.channels > 0) ? current_format_.channels : 2;
-        const size_t raw = (size_t)sr * ch * bps * buffer_ms_ / 1000;
-        const size_t ring_sz = (raw + 4095) & ~(size_t)4095;
+        const size_t dev_frame = (size_t)bps * (size_t)ch;
+        const size_t raw = (size_t)sr * dev_frame * (size_t)buffer_ms_ / 1000;
+        // Кратность размеру фрейма: иначе S24_3LE (2ch = 6 байт) сдвигается
+        // на границе кольца → перепутанные L/R или белый шум.
+        const size_t block = dev_frame * 512;
+        const size_t ring_sz = ((raw + block - 1) / block) * block;
         ring_buf_ = std::make_unique<AudioRingBuffer>(ring_sz);
         LOGI("setup_transfers: ring buffer = %zu bytes (%d ms @ %d Hz/%d-bit/%dch)",
              ring_sz, buffer_ms_, sr, bps * 8, ch);
@@ -1295,9 +1524,14 @@ void UsbAudioEnhancedDriver::stop() {
         sleep_ms(in_flight_ms());
     }
 
-    // ВАЖНО: Сначала полностью останавливаем event_thread_ и отменяем ISO-трансферы,
-    // и ТОЛЬКО ПОТОМ делаем синхронный libusb_control_transfer в set_hw_mute(true),
-    // чтобы не устраивать гонку за события libusb между потоками!
+    // Аппаратный UAC MUTE здесь НЕ ставим: stop() вызывается при смене трека,
+    // а на следующем старте openLibUsb()/ensure_hw_unmuted_and_unity() может не
+    // успеть снять его (особенно на UAC2-донглах с двойным CS43198) — ЦАП
+    // остаётся замьюченным на весь трек. Цифровой fade-out уже гарантирует
+    // тишину без щелчка.
+
+    // Сначала останавливаем event_thread_ и отменяем ISO-трансферы, чтобы
+    // никакие Control-трансферы не конкурировали с ним за события libusb.
     stop_requested_.store(true, std::memory_order_release);
 
     for (auto* t : transfers_) {
@@ -1319,8 +1553,6 @@ void UsbAudioEnhancedDriver::stop() {
         }
         active_transfers_.store(0, std::memory_order_relaxed);
     }
-
-    set_hw_mute(true);
 
     settle_until_ns_.store(0, std::memory_order_relaxed);
     seek_interrupt_.store(false, std::memory_order_relaxed);
@@ -1659,4 +1891,90 @@ bool UsbAudioEnhancedDriver::set_hw_mute(bool mute) {
     LOGW("set_hw_mute(%s) failed: %s — device may not support MUTE_CONTROL",
          mute ? "true" : "false", libusb_error_name(r));
     return false;
+}
+
+// Снимает аппаратный MUTE и остаточную аттенюацию Android (UAC FeatureUnit
+// Volume, часто -25..-35 dB) на ВСЕХ найденных каналах. Вызывать только когда
+// event_thread_ не запущен, чтобы не конкурировать за события libusb.
+bool UsbAudioEnhancedDriver::ensure_hw_unmuted_and_unity() {
+    if (!handle_ || feature_unit_id_ == 0) return false;
+
+    const UsbFeatureUnit* fu = parser_ ? parser_->get_feature_unit(feature_unit_id_)
+                                       : nullptr;
+    const uint16_t wIndex = (uint16_t)((feature_unit_id_ << 8) | (uint8_t)ac_interface_);
+    const uint8_t set_req = (uac_version_ == 2) ? UAC2_CS_CUR : UAC1_SET_CUR;
+    const uint8_t get_req = (uac_version_ == 2) ? UAC2_CS_CUR : UAC1_GET_CUR;
+
+    // 1. Размьючиваем ВСЕ поддерживаемые каналы (ch=0 Master, ch=1 L, ch=2 R).
+    //    Без раннего break: на донглах с двойным CS43198 master может не
+    //    поддерживаться, а каналы L/R мьютятся независимо.
+    const uint8_t mute_mask = (fu && fu->mute_mask != 0) ? fu->mute_mask : 0x07;
+    uint8_t unmute_val = 0;
+    bool unmuted_any = false;
+    for (int ch = 0; ch <= 2; ++ch) {
+        if ((mute_mask & (1u << ch)) == 0) continue;
+        const uint16_t wValue = (uint16_t)((0x01 << 8) | ch);
+        int r = libusb_control_transfer(handle_, 0x21, set_req, wValue, wIndex,
+                                        &unmute_val, 1, 300);
+        if (r == 1) {
+            unmuted_any = true;
+            LOGI("ensure_hw_unmuted: FU %d ch=%d unmuted OK", (int)feature_unit_id_, ch);
+        }
+    }
+    hw_muted_.store(false);
+
+    // 2. Снимаем остаточную программную аттенюацию Android на UAC Feature Unit
+    //    (0 dB unity, никогда не бустим выше 0 dB).
+    const uint8_t vol_mask = (fu && fu->vol_mask != 0) ? fu->vol_mask : 0x07;
+    for (int ch = 0; ch <= 2; ++ch) {
+        if ((vol_mask & (1u << ch)) == 0) continue;
+        const uint16_t wValue = (uint16_t)((0x02 << 8) | ch);
+
+        uint8_t cur_buf[2] = {};
+        int rc = libusb_control_transfer(handle_, 0xA1, get_req, wValue, wIndex,
+                                         cur_buf, 2, 300);
+        if (rc != 2) continue;
+
+        const int16_t cur_db = (int16_t)(cur_buf[0] | (cur_buf[1] << 8));
+        int16_t min_db = -32767, max_db = 0;
+
+        if (uac_version_ == 2) {
+            uint8_t rng[2 + 6] = {};
+            int rr = libusb_control_transfer(handle_, 0xA1, UAC2_CS_RANGE, wValue,
+                                             wIndex, rng, sizeof(rng), 300);
+            if (rr >= 8) {
+                min_db = (int16_t)(rng[2] | (rng[3] << 8));
+                max_db = (int16_t)(rng[4] | (rng[5] << 8));
+            }
+        } else {
+            uint8_t b[2] = {};
+            if (libusb_control_transfer(handle_, 0xA1, 0x82 /*GET_MIN*/, wValue,
+                                        wIndex, b, 2, 300) == 2)
+                min_db = (int16_t)(b[0] | (b[1] << 8));
+            if (libusb_control_transfer(handle_, 0xA1, 0x83 /*GET_MAX*/, wValue,
+                                        wIndex, b, 2, 300) == 2)
+                max_db = (int16_t)(b[0] | (b[1] << 8));
+        }
+
+        int16_t target = 0;
+        if (target > max_db) target = max_db;
+        if (target < min_db) target = min_db;
+
+        LOGI("FU %d ch=%d vol cur=%.2f dB [min=%.2f, max=%.2f] -> target=%.2f dB",
+             (int)feature_unit_id_, ch, cur_db / 256.0, min_db / 256.0,
+             max_db / 256.0, target / 256.0);
+
+        if (cur_db != target) {
+            uint8_t vbuf[2] = { (uint8_t)(target & 0xFF),
+                                (uint8_t)((target >> 8) & 0xFF) };
+            int r = libusb_control_transfer(handle_, 0x21, set_req, wValue, wIndex,
+                                            vbuf, 2, 300);
+            if (r != 2) {
+                LOGW("ensure_hw_unmuted: FU %d ch=%d volume SET failed: %s",
+                     (int)feature_unit_id_, ch, libusb_error_name(r));
+            }
+        }
+    }
+
+    return unmuted_any;
 }

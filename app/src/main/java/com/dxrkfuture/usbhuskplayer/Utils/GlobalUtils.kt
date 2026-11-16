@@ -94,6 +94,7 @@ object GlobalUtils {
     @Volatile private var nativePlayer: NativeAudioPlayer? = null
 
     private const val SCAN_BATCH_SIZE = 100
+    const val SYSTEM_AUDIO_DEVICE_ID = "android_system"
 
     private var currentVolumePercent: Int = 80
 
@@ -126,7 +127,13 @@ object GlobalUtils {
             NativeAudioPlayer.nativeSetFilterVolume(clamped)
             logDebug("Restored saved volume from DB: $clamped%")
         } else {
-            syncVolumeFromSystem(appContext)
+            // Первый запуск: НЕ копируем STREAM_MUSIC из системы — Android часто
+            // выставляет его очень низко для USB-донгла (-25..-35 dB на UAC2),
+            // из-за чего плеер стартует тихо и не реагирует на «громкость +».
+            val initial = SettingsDao.DEFAULT_VOLUME
+            currentVolumePercent = initial
+            NativeAudioPlayer.nativeSetFilterVolume(initial)
+            logDebug("No saved volume — using default ${initial}% (bit-perfect unity)")
         }
 
         val settings = database.appSettingsDao().getSettings()
@@ -165,6 +172,14 @@ object GlobalUtils {
                         logDebug("Real USB device found: $deviceName")
                     }
                 }
+                devices.add(
+                    AudioDevice(
+                        name = "Динамики / Bluetooth",
+                        id = SYSTEM_AUDIO_DEVICE_ID,
+                        description = "Обычный режим · Через системный вывод Android",
+                        isAudioDevice = false
+                    )
+                )
             } catch (e: Exception) {
                 logError("Error getting USB devices", e)
             }
@@ -590,15 +605,16 @@ object GlobalUtils {
             metadataCache[audioFile.path] = metadata
 
             val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
-            val targetDeviceId = if (deviceId.startsWith("usb_")) {
-                deviceId
-            } else {
-                // Если deviceId не был выбран или равен "default", находим первый подключенный USB ЦАП
-                val firstUsb = usbManager.deviceList.values.find { isUsbAudioDevice(it) }
-                if (firstUsb != null) {
-                    "usb_${firstUsb.vendorId.toString(16)}_${firstUsb.productId.toString(16)}"
-                } else {
-                    deviceId
+            var targetDeviceId = when {
+                deviceId == SYSTEM_AUDIO_DEVICE_ID -> SYSTEM_AUDIO_DEVICE_ID
+                deviceId.startsWith("usb_") -> deviceId
+                else -> {
+                    val firstUsb = usbManager.deviceList.values.find { isUsbAudioDevice(it) }
+                    if (firstUsb != null) {
+                        "usb_${firstUsb.vendorId.toString(16)}_${firstUsb.productId.toString(16)}"
+                    } else {
+                        SYSTEM_AUDIO_DEVICE_ID
+                    }
                 }
             }
 
@@ -607,57 +623,69 @@ object GlobalUtils {
                     "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" == targetDeviceId
                 }
                 if (usbDevice == null) {
+                    // ЦАП не подключён — мягко падаем в обычный режим, чтобы не оставлять без звука
+                    targetDeviceId = SYSTEM_AUDIO_DEVICE_ID
+                    updateActiveDeviceId(SYSTEM_AUDIO_DEVICE_ID)
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, "Устройство вывода не доступно или не найдено", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            appContext,
+                            "USB ЦАП не подключён — включён обычный режим",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                    return@withLock false
-                }
-                nativePlayer = NativeAudioPlayer()
-
-                if (!usbManager.hasPermission(usbDevice)) {
-                    logDebug("No USB permission, requesting for: ${usbDevice.deviceName}")
-                    UsbAudioManager.requestPermission(usbDevice, appContext)
-                    return@withLock false
-                }
-
-                val connection = if (activeUsbConnection != null && activeUsbDeviceId == targetDeviceId) {
-                    logDebug("Reusing existing USB connection for device: $targetDeviceId")
-                    activeUsbConnection!!
                 } else {
-                    if (activeUsbDeviceId != null && activeUsbDeviceId != targetDeviceId) {
-                        logDebug("Device changed ($activeUsbDeviceId → $targetDeviceId), running nativeCleanup")
-                        try { NativeAudioPlayer.nativeCleanup() } catch (_: Exception) {}
-                    }
-                    try { activeUsbConnection?.close() } catch (_: Exception) {}
-                    activeUsbConnection = null
-                    activeUsbDeviceId = null
+                    if (nativePlayer == null) nativePlayer = NativeAudioPlayer()
 
-                    val conn = usbManager.openDevice(usbDevice)
-                    if (conn == null) {
-                        logError("Failed to open UsbDeviceConnection for: $targetDeviceId")
+                    if (!usbManager.hasPermission(usbDevice)) {
+                        logDebug("No USB permission, requesting for: ${usbDevice.deviceName}")
+                        UsbAudioManager.requestPermission(usbDevice, appContext)
                         return@withLock false
                     }
-                    activeUsbConnection = conn
-                    activeUsbDeviceId = targetDeviceId
-                    conn
-                }
 
-                val fd = connection.fileDescriptor
-                logDebug("USB device fd=$fd")
+                    val connection = if (activeUsbConnection != null && activeUsbDeviceId == targetDeviceId) {
+                        activeUsbConnection!!
+                    } else {
+                        if (activeUsbDeviceId != null && activeUsbDeviceId != targetDeviceId) {
+                            try { NativeAudioPlayer.nativeCleanup() } catch (_: Exception) {}
+                        }
+                        try { activeUsbConnection?.close() } catch (_: Exception) {}
+                        activeUsbConnection = null
+                        activeUsbDeviceId = null
 
-                if (fd <= 0) {
-                    logError("Invalid USB file descriptor: fd=$fd")
-                    return@withLock false
-                } else {
+                        val conn = usbManager.openDevice(usbDevice)
+                        if (conn == null) {
+                            logError("Failed to open UsbDeviceConnection for: $targetDeviceId")
+                            return@withLock false
+                        }
+                        activeUsbConnection = conn
+                        activeUsbDeviceId = targetDeviceId
+                        conn
+                    }
+
+                    val fd = connection.fileDescriptor
+                    if (fd <= 0) {
+                        logError("Invalid USB file descriptor: fd=$fd")
+                        return@withLock false
+                    }
                     nativePlayer!!.setUsbConnection(connection)
                     NativeAudioPlayer.nativeSetPendingUsbFd(fd)
                 }
             }
 
+            if (targetDeviceId == SYSTEM_AUDIO_DEVICE_ID) {
+                // Если ранее был открыт USB ЦАП — освобождаем его и возвращаем snd-usb-audio ядру!
+                if (activeUsbConnection != null || activeUsbDeviceId?.startsWith("usb_") == true) {
+                    try { NativeAudioPlayer.nativeCleanup() } catch (_: Exception) {}
+                    closeActiveUsbConnection()
+                }
+                updateActiveDeviceId(SYSTEM_AUDIO_DEVICE_ID)
+                if (nativePlayer == null) nativePlayer = NativeAudioPlayer()
+            }
+
             val initialized = nativePlayer?.initialize(
                 context = context,
                 audioFile = audioFile,
-                deviceId = deviceId,
+                deviceId = targetDeviceId,
                 targetSampleRate = metadata.sampleRate,
                 targetChannels = metadata.channels,
                 targetBitDepth = metadata.bitsPerSample,
@@ -665,11 +693,16 @@ object GlobalUtils {
             ) ?: false
 
             if (!initialized) {
-                logError("Failed to initialize native player for device: $deviceId")
+                logError("Failed to initialize native player for device: $targetDeviceId")
                 return@withLock false
             }
 
-            NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
+            // В обычном режиме системная громкость регулирует поток сама (unity 100% на фильтре)
+            if (targetDeviceId == SYSTEM_AUDIO_DEVICE_ID) {
+                NativeAudioPlayer.nativeSetFilterVolume(100)
+            } else {
+                NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
+            }
 
             playbackJob = playbackScope.launch {
                 var completedNaturally = false
@@ -724,8 +757,14 @@ object GlobalUtils {
     suspend fun stopPlayback(): Boolean = withContext(Dispatchers.IO) {
         playbackMutex.withLock {
             try {
-                logDebug("=== STOP PLAYBACK ===")
+                logDebug("=== STOP PLAYBACK (FULL RELEASE) ===")
                 val stopped = stopPlaybackInternal()
+                try {
+                    NativeAudioPlayer.nativeCleanup()
+                } catch (e: Exception) {
+                    logError("nativeCleanup error", e)
+                }
+                closeActiveUsbConnection()
                 currentPlaybackState?.let {
                     savePlaybackStateToDatabase(it.currentFilePath, it.playbackPosition, false)
                 } ?: run {
@@ -866,6 +905,7 @@ object GlobalUtils {
             NativeAudioPlayer.nativeStop()
             NativeAudioPlayer.nativeCleanup()
             closeActiveUsbConnection()
+            updateActiveDeviceId(SYSTEM_AUDIO_DEVICE_ID)
 
             logDebug("Device disconnect teardown done")
         } catch (e: Exception) {

@@ -48,7 +48,7 @@
 #define DEFAULT_RING_BUFFER_MS 1000
 
 enum class UsbAudioFormatType {
-    PCM_S16_LE, PCM_S24_3LE, PCM_S24_LE, PCM_S32_LE, DSD_DoP24, UNKNOWN
+    PCM_S16_LE, PCM_S24_3LE, PCM_S24_LE, PCM_S32_LE, PCM_F32, DSD_DoP24, UNKNOWN
 };
 
 struct UsbEndpointInfo {
@@ -76,8 +76,15 @@ struct UsbAudioFormat {
     bool    has_clock_source = false;
 };
 
-struct UsbClockSource { uint8_t id=0, attributes=0, controls=0; };
-struct UsbFeatureUnit { uint8_t id=0, source_id=0; };
+struct UsbClockSource   { uint8_t id = 0, attributes = 0, controls = 0; };
+struct UsbClockSelector { uint8_t id = 0; std::vector<uint8_t> source_ids; };
+struct UsbInputTerminal { uint8_t id = 0, clock_source_id = 0; uint16_t type = 0; };
+struct UsbOutputTerminal{ uint8_t id = 0, source_id = 0, clock_source_id = 0; uint16_t type = 0; };
+struct UsbFeatureUnit   {
+    uint8_t id = 0, source_id = 0;
+    uint8_t mute_mask = 0; // bit 0: ch0 (master), bit 1: ch1 (L), bit 2: ch2 (R)
+    uint8_t vol_mask  = 0;
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AudioRingBuffer — lock-free SPSC
@@ -156,12 +163,19 @@ public:
     const std::vector<UsbFeatureUnit>& get_feature_units()  const { return feature_units_; }
     int get_ac_interface() const { return ac_interface_num_; }
 
+    uint8_t find_playback_feature_unit() const;
+    uint8_t find_playback_clock_source(uint8_t terminal_link) const;
+    const UsbFeatureUnit* get_feature_unit(uint8_t id) const;
+
 private:
     libusb_device*        device_;
     libusb_device_handle* handle_;
     int                   uac_version_ = 0;
     int                   ac_interface_num_ = 0;
     std::vector<UsbClockSource>                    clock_sources_;
+    std::vector<UsbClockSelector>                  clock_selectors_;
+    std::vector<UsbInputTerminal>                  input_terminals_;
+    std::vector<UsbOutputTerminal>                 output_terminals_;
     std::vector<UsbFeatureUnit>                    feature_units_;
     std::map<uint8_t, std::vector<UsbAudioFormat>> formats_by_interface_;
 
@@ -225,6 +239,10 @@ public:
     int  get_volume();
     bool set_hw_mute(bool mute);
 
+    // Снимает аппаратный MUTE и выставляет 0 dB на playback Feature Unit.
+    // Вызывать ТОЛЬКО когда event_thread_ не запущен (до start())!
+    bool ensure_hw_unmuted_and_unity();
+
     libusb_device_handle*  get_handle()         const { return handle_; }
     const UsbAudioFormat&  get_current_format() const { return current_format_; }
     uint32_t               underrun_count()     const { return underrun_count_.load(); }
@@ -265,6 +283,8 @@ private:
     uint8_t        feature_unit_id_    = 0;
     int            ac_interface_       = 0;
     std::atomic<bool> hw_muted_{false};
+    std::vector<int> claimed_interfaces_;
+    std::vector<int> detached_interfaces_;
 
     int  active_alt_setting_ = -1;
     bool format_configured_  = false;

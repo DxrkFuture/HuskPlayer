@@ -13,8 +13,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.8"
+        versionCode = 20
+        versionName = "1.8.1"
 
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {

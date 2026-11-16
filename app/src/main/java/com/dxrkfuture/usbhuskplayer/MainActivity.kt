@@ -97,8 +97,17 @@ class MainActivity : ComponentActivity() {
                     logDebug("USB detached — cleaning up native layer")
                     announcedDeviceId = null
                     lifecycleScope.launch(Dispatchers.IO) {
+                        val wasPlaying = PlayerController.isPlaying.value
                         GlobalUtils.handleDeviceDisconnected()
-                        logDebug("USB detach cleanup done")
+                        if (wasPlaying) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    applicationContext,
+                                    "USB ЦАП отключён — пауза",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     }
                 }
 
@@ -156,6 +165,7 @@ class MainActivity : ComponentActivity() {
         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
         val deviceName = "${device.manufacturerName ?: "Unknown"} ${device.productName ?: "USB Device"}".trim()
 
+        val previousDeviceId = GlobalUtils.getCurrentDeviceId()
         val alreadyAnnounced = (announcedDeviceId == deviceId)
         if (alreadyAnnounced && GlobalUtils.selectedDeviceId.value == deviceId) {
             return
@@ -177,11 +187,16 @@ class MainActivity : ComponentActivity() {
                     logDebug("Auto-saved USB device: $deviceName → $deviceId")
                 }
 
+                // Если сейчас играет в обычном режиме — сразу переключаемся на USB Husk Audio Core
+                if (PlayerController.isPlaying.value && previousDeviceId == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID) {
+                    PlayerController.switchOutputDevice(deviceId, applicationContext)
+                }
+
                 if (showToast && !alreadyAnnounced) {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
                             applicationContext,
-                            "Подключено: $deviceName",
+                            "USB Husk Audio Core: $deviceName",
                             Toast.LENGTH_SHORT
                         ).show()
                     }

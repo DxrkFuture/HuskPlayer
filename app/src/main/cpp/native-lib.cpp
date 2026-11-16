@@ -325,7 +325,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
             LOGD("No pending USB fd — reusing existing AudioOutput");
         }
     } else {
-        outputConfig.mode = OutputMode::MODE_TINYALSA;
+        outputConfig.mode = OutputMode::MODE_AAUDIO;
     }
 
     outputConfig.deviceName   = device;
@@ -376,6 +376,10 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     dacFmt = AV_SAMPLE_FMT_S32;
                     g_need_s24_3le_pack = false;
                     break;
+                case UsbAudioFormatType::PCM_F32:
+                    dacFmt = AV_SAMPLE_FMT_FLT;
+                    g_need_s24_3le_pack = false;
+                    break;
                 default:
                     dacFmt = av_get_packed_sample_fmt(info.format);
                     g_need_s24_3le_pack = false;
@@ -392,6 +396,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     case UsbAudioFormatType::PCM_S24_LE:
                     case UsbAudioFormatType::PCM_S32_LE:
                         rawFmt = RawSampleFormat::S32_LE;
+                        break;
+                    case UsbAudioFormatType::PCM_F32:
+                        rawFmt = RawSampleFormat::F32;
                         break;
                     default:
                         break;
@@ -455,6 +462,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         g_filter->setDspConfig(cfgCopy);
     }
 
+    env->ReleaseStringUTFChars(jFilePath, filepath);
+    env->ReleaseStringUTFChars(jDevice, device);
     LOGD("Native audio player initialized successfully");
     return JNI_TRUE;
 }
@@ -499,8 +508,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
         g_seek_requested.store(false, std::memory_order_release);
 
         if (decoder->seekTo(seekMs)) {
-            auto* usbDrv = output->getUsbDriver();
-            if (usbDrv) usbDrv->flush_ring_buffer();
+            output->flushRingBuffer();
             LOGD("Seek to %ld ms complete, ring buffer flushed", seekMs);
         } else {
             LOGE("Seek to %ld ms failed", seekMs);
@@ -516,9 +524,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
         // если нас не прервали кнопкой Stop/Pause/Next!
         if (!g_stop_requested.load(std::memory_order_relaxed) &&
             !g_seek_requested.load(std::memory_order_relaxed)) {
-            if (auto* usbDrv = output->getUsbDriver()) {
-                usbDrv->drain_and_mute();
-            }
+            output->drainAndMute();
         }
         return -2;
     }
@@ -579,8 +585,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeFlushRingBuffer(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-    if (g_output && g_output->getUsbDriver()) {
-        g_output->getUsbDriver()->flush_ring_buffer();
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    if (g_output) {
+        g_output->flushRingBuffer();
         LOGD("nativeFlushRingBuffer: ring buffer flushed successfully");
     }
 }
@@ -588,13 +595,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeFlushRingBuffer(
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeResetFade(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-    if (g_output && g_output->getUsbDriver()) {
-        auto* driver = g_output->getUsbDriver();
-        driver->fade_in_remaining_.store(0, std::memory_order_relaxed);
-        driver->fade_in_total_.store(0, std::memory_order_relaxed);
-        driver->fade_out_remaining_.store(0, std::memory_order_relaxed);
-        driver->fade_out_total_.store(0, std::memory_order_relaxed);
-        driver->flush_ring_buffer();
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    if (g_output) {
+        g_output->resetFade();
         LOGD("nativeResetFade: fade and ring buffer reset");
     }
 }
@@ -602,15 +605,10 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeResetFade(
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeMute(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-// NEW: used for pause and track-switch instead of nativeStop(). Keeps the
-// ISO transfer queue alive (no cancel/resubmit) and just fades the output
-// to silence. unmute() happens automatically inside AudioOutput::open()
-// the next time nativeInit() runs with the same format, so there's no
-// separate nativeUnmute() call needed from Kotlin.
     std::lock_guard<std::mutex> _lock(g_native_mutex);
-    LOGD("nativeMute: fading to silence, ISO pipeline stays alive");
-    if (g_output && g_output->getUsbDriver()) {
-        g_output->getUsbDriver()->mute();
+    LOGD("nativeMute: fading to silence, output pipeline stays alive");
+    if (g_output) {
+        g_output->mute();
     }
 }
 

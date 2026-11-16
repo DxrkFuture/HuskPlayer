@@ -216,16 +216,19 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
 
     fun selectDevice(device: AudioDevice) {
         selectedDeviceId = device.id
-        GlobalUtils.updateActiveDeviceId(device.id)
-        scope.launch(Dispatchers.IO) {
-            val current = db.appSettingsDao().getSettings()
-            db.appSettingsDao().saveSettings(
-                (current ?: AppSettings(0, device.id, "", "", false)).copy(
-                    deviceId = device.id
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val current = db.appSettingsDao().getSettings()
+                db.appSettingsDao().saveSettings(
+                    (current ?: AppSettings(0, device.id, "", "", false)).copy(
+                        deviceId = device.id
+                    )
                 )
-            )
+            }
+            PlayerController.switchOutputDevice(device.id, context)
         }
-        Toast.makeText(context, "Выбран вывод: ${device.name}", Toast.LENGTH_SHORT).show()
+        val modeHint = if (device.id.startsWith("usb_")) "USB Husk Audio Core" else "Обычный режим"
+        Toast.makeText(context, "$modeHint: ${device.name}", Toast.LENGTH_SHORT).show()
     }
 
     fun applyBuffer(showToast: Boolean = true) {

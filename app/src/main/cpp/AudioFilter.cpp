@@ -12,6 +12,9 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+// C++14: ODR-used static constexpr member needs an out-of-class definition.
+constexpr int DspConfig::kMaxChannels;
+
 static inline float clampf(float v, float lo, float hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }

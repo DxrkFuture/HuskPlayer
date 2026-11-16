@@ -474,6 +474,34 @@ object PlayerController {
         }
     }
 
+    /**
+     * Переключает устройство вывода. Если трек сейчас играет —
+     * плавно перезапускает его с текущей позиции на новом устройстве.
+     * Если на паузе и уходим с USB — освобождает USB ЦАП для других приложений.
+     */
+    suspend fun switchOutputDevice(newDeviceId: String, context: Context) = mutex.withLock {
+        val wasPlaying = isPlaying.value
+        val track = _currentTrack.value
+        val pos = if (wasPlaying) GlobalUtils.getCurrentPositionMs() else pausedPositionMs
+
+        withContext(Dispatchers.IO) { GlobalUtils.stopPlayback() }
+        GlobalUtils.updateActiveDeviceId(newDeviceId)
+
+        if (wasPlaying && track != null) {
+            pausedTrackPath = null
+            pausedPositionMs = 0L
+            val started = withContext(Dispatchers.IO) {
+                GlobalUtils.playAudioFile(track, newDeviceId, pos, context)
+            }
+            if (started) {
+                com.dxrkfuture.usbhuskplayer.AudioPlaybackService.bringToForeground(context, track)
+            }
+        } else if (track != null) {
+            pausedTrackPath = track.path
+            pausedPositionMs = pos
+        }
+    }
+
     suspend fun restoreFromDb(context: Context) {
         val db = AppDatabase.getDatabase(context)
         val allTracks = withContext(Dispatchers.IO) {

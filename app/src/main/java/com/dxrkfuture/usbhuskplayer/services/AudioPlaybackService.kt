@@ -151,22 +151,22 @@ class AudioPlaybackService : Service() {
     // кнопки громкости в эти колбэки из любого экрана и с экрана блокировки.
     private val volumeProvider = object : VolumeProviderCompat(
         VOLUME_CONTROL_ABSOLUTE,
-        10, // 10 шагов (по 10% на одно нажатие кнопки громкости)
-        10
+        20, // 20 шагов по 5% — заметно точнее, чем 10 шагов по 10%
+        20
     ) {
         override fun onSetVolumeTo(volume: Int) {
-            val pct = (volume * 10).coerceIn(0, 100)
+            val pct = (volume * 5).coerceIn(0, 100)
             GlobalUtils.setFilterVolume(pct)
-            currentVolume = volume.coerceIn(0, 10)
+            currentVolume = volume.coerceIn(0, 20)
             updateNotification(isPlaying = GlobalUtils.isPlaying.value)
         }
 
         override fun onAdjustVolume(direction: Int) {
             if (direction == 0) return
             val curPct = GlobalUtils.getFilterVolume()
-            val newPct = (curPct + direction * 10).coerceIn(0, 100)
+            val newPct = (curPct + direction * 5).coerceIn(0, 100)
             GlobalUtils.setFilterVolume(newPct)
-            currentVolume = (newPct + 5) / 10
+            currentVolume = ((newPct + 2) / 5).coerceIn(0, 20)
             updateNotification(isPlaying = GlobalUtils.isPlaying.value)
         }
     }
@@ -180,6 +180,11 @@ class AudioPlaybackService : Service() {
     // ── AudioFocus ────────────────────────────────────────────────────────────
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        onAudioFocusChanged(focusChange)
+    }
+    private var hasAudioFocus: Boolean = false
+    private var lastStartId: Int = 0
     private var volumeBeforeDuck: Int = 100
     // Флаг: воспроизведение было активно до LOSS_TRANSIENT.
     // При AUDIOFOCUS_GAIN — возобновляем только если пауза была вынужденной.
@@ -212,10 +217,23 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                val isUsb = GlobalUtils.getCurrentDeviceId()?.startsWith("usb_") == true
+                if (!isUsb && GlobalUtils.isPlaying.value) {
+                    Log.d(TAG, "AUDIO_BECOMING_NOISY — pausing playback")
+                    handlePause()
+                }
+            }
+        }
+    }
+
     // ── State ─────────────────────────────────────────────────────────────────
     private var currentTrackName: String  = "Воспроизведение"
     private var currentTrackDurationMs: Long = 0L
     private var isServiceStarted = false
+    private var lastIsUsbMode: Boolean? = null
     private var positionUpdateJob: Job? = null
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -229,13 +247,18 @@ class AudioPlaybackService : Service() {
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         initMediaSession()
+        registerReceiver(
+            noisyReceiver,
+            android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        )
 
         serviceScope.launch {
             GlobalUtils.isPlaying.collectLatest { playing ->
+                syncVolumeModeWithDevice()
                 if (playing) {
                     requestAudioFocus()
-                    val vol = GlobalUtils.getFilterVolume().coerceAtLeast(10)
-                    volumeProvider.currentVolume = (vol + 5) / 10
+                    val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
+                    volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
                 }
                 updateNotification(isPlaying = playing)
                 updateMediaSessionState(playing)
@@ -244,6 +267,7 @@ class AudioPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         Log.d(TAG, "onStartCommand: action=${intent?.action}")
 
         when (intent?.action) {
@@ -260,6 +284,11 @@ class AudioPlaybackService : Service() {
                 acquireWakeLock()
 
                 startForegroundWithNotification()
+
+                // Синхронизируем системный ползунок с реальной громкостью плеера
+                // (иначе 10/10 → «+» упирается в потолок, а «−» работает).
+                val startVol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
+                volumeProvider.currentVolume = ((startVol + 2) / 5).coerceIn(0, 20)
 
                 // Загружаем реальную длительность — она доступна сразу после nativeInit()
                 val durationMs = GlobalUtils.getCurrentTrackDurationMs()
@@ -302,12 +331,12 @@ class AudioPlaybackService : Service() {
             }
 
             ACTION_VOL_UP -> {
-                GlobalUtils.volumeUp(step = 10)
+                GlobalUtils.volumeUp(step = 5)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
 
             ACTION_VOL_DN -> {
-                GlobalUtils.volumeDown(step = 10)
+                GlobalUtils.volumeDown(step = 5)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
 
@@ -341,6 +370,7 @@ class AudioPlaybackService : Service() {
 
         releaseAudioFocus()
         mediaSession.release()
+        try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
 
         // stopPlayback запускаем на отдельном scope, т.к. serviceScope будет cancelled.
         // nativeStop() сигнализирует C++ слою выйти из push_audio_blocking() — это быстро.
@@ -400,16 +430,11 @@ class AudioPlaybackService : Service() {
         }
     }
 
-    private fun handleStop() {
-        positionUpdateJob?.cancel()
-        positionUpdateJob = null
-        isServiceStarted  = false
-        serviceScope.launch {
-            GlobalUtils.stopPlayback()
-            releaseAudioFocus()
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!GlobalUtils.isPlaying.value) {
+            Log.d(TAG, "onTaskRemoved while paused — releasing output device")
+            handleStop()
         }
     }
 
@@ -417,9 +442,27 @@ class AudioPlaybackService : Service() {
     // AudioFocus
     // ─────────────────────────────────────────────────────────────────────────
 
+    private fun handleStop() {
+        positionUpdateJob?.cancel()
+        positionUpdateJob = null
+        isServiceStarted  = false
+        mediaSession.isActive = false
+        serviceScope.launch {
+            GlobalUtils.stopPlayback()
+            releaseAudioFocus()
+            releaseWakeLock()
+            if (!GlobalUtils.isPlaying.value) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(lastStartId)
+            }
+        }
+    }
+
     private fun requestAudioFocus(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        if (hasAudioFocus) return true
+
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -427,50 +470,85 @@ class AudioPlaybackService : Service() {
                         .build()
                 )
                 .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(::onAudioFocusChanged)
+                .setOnAudioFocusChangeListener(audioFocusListener)
                 .build()
-            audioFocusRequest = request
+                .also { audioFocusRequest = it }
             audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         } else {
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
-                ::onAudioFocusChanged,
+                audioFocusListener,
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN
             ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
+
+        hasAudioFocus = granted
+        return granted
     }
 
     private fun releaseAudioFocus() {
+        hasAudioFocus = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
             audioFocusRequest = null
         } else {
             @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(::onAudioFocusChanged)
+            audioManager.abandonAudioFocus(audioFocusListener)
+        }
+    }
+
+    private fun syncVolumeModeWithDevice() {
+        val isUsb = GlobalUtils.getCurrentDeviceId()?.startsWith("usb_") == true
+        if (lastIsUsbMode == isUsb) return
+        val wasInitialized = (lastIsUsbMode != null)
+        lastIsUsbMode = isUsb
+
+        if (isUsb) {
+            val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
+            volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
+            mediaSession.setPlaybackToRemote(volumeProvider)
+        } else {
+            // Если до этого был Remote (USB), кратковременный сброс isActive
+            // заставляет SystemUI заменить «Другое устройство» на реальное имя выхода (динамик / BT)
+            if (wasInitialized && mediaSession.isActive) {
+                mediaSession.isActive = false
+            }
+            mediaSession.setPlaybackToLocal(AudioManager.STREAM_MUSIC)
+            if (wasInitialized) {
+                mediaSession.isActive = true
+            }
         }
     }
 
     private fun onAudioFocusChanged(focusChange: Int) {
-        val currentVolume = GlobalUtils.getFilterVolume()
+        val isUsb = GlobalUtils.getCurrentDeviceId()?.startsWith("usb_") == true
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                Log.d(TAG, "AudioFocus LOSS received — ignoring auto-stop for direct USB routing")
-                // НЕ вызываем handlePause()! Звук идёт напрямую в USB DAC через libusb,
-                // системный аудиомикшер Android не должен прерывать наш поток.
+                Log.d(TAG, "AudioFocus LOSS — stopping and releasing output device")
+                hasAudioFocus = false
+                pausedForTransientLoss = false
+                handleStop()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                Log.d(TAG, "AudioFocus LOSS_TRANSIENT — ignoring")
+                if (GlobalUtils.isPlaying.value) {
+                    pausedForTransientLoss = true
+                    handlePause()
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                Log.d(TAG, "AudioFocus DUCK — temporarily lowering volume")
-                volumeBeforeDuck = currentVolume
-                NativeAudioPlayer.nativeSetFilterVolume((currentVolume * 0.4).toInt())
+                if (!isUsb) {
+                    volumeBeforeDuck = GlobalUtils.getFilterVolume()
+                    NativeAudioPlayer.nativeSetFilterVolume(35)
+                }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                Log.d(TAG, "AudioFocus GAIN — restoring volume")
-                if (volumeBeforeDuck > 0) {
-                    NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
+                if (!isUsb) {
+                    NativeAudioPlayer.nativeSetFilterVolume(100)
+                }
+                if (pausedForTransientLoss) {
+                    pausedForTransientLoss = false
+                    handlePause()
                 }
             }
         }
@@ -605,10 +683,9 @@ class AudioPlaybackService : Service() {
                     updateMediaSessionState(GlobalUtils.isPlaying.value)
                 }
             })
-            isActive = true
-            volumeProvider.currentVolume = (GlobalUtils.getFilterVolume() + 5) / 10
-            setPlaybackToRemote(volumeProvider)
         }
+        syncVolumeModeWithDevice()
+        mediaSession.isActive = true
     }
 
     private fun updateMediaSessionMetadata(title: String, artist: String, durationMs: Long) {

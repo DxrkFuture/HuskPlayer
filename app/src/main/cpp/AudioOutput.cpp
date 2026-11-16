@@ -1,7 +1,9 @@
 #include "AudioOutput.h"
 #include <android/log.h>
+#include <algorithm>
 #include <cstring>
 #include <dlfcn.h>
+#include <time.h>
 #include "config.h"
 
 #define LOG_TAG "AudioOutput"
@@ -10,17 +12,31 @@
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
 
-// How long the ISO stream carries pure digital silence after a real format /
-// rate change (alt-switch or clock SET_CUR) before the new track's first
-// sample is allowed out. The DAC re-locks its clock and soft-mutes for roughly
-// a second; audio sent during that window is simply lost (track used to start
-// ~1 s in, with the DAC's unmute pop landing on top of the music). Too short =
-// track still starts late; too long = a longer silent gap before it starts.
 static constexpr int kFormatChangeSettleMs = 120;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Construction / destruction
-// ─────────────────────────────────────────────────────────────────────────────
+static void aaudio_sleep_ms(long ms) {
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec  = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, nullptr);
+}
+
+static inline float smooth_fade(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static inline void scale_aaudio_frame(uint8_t* frame_ptr, int bps, int ch, float scale) {
+    if (bps == 4) {
+        float* p = reinterpret_cast<float*>(frame_ptr);
+        for (int c = 0; c < ch; ++c) p[c] *= scale;
+    } else if (bps == 2) {
+        int16_t* p = reinterpret_cast<int16_t*>(frame_ptr);
+        for (int c = 0; c < ch; ++c) p[c] = (int16_t)((float)p[c] * scale);
+    }
+}
 
 AudioOutput::AudioOutput()
         : isOpen_(false)
@@ -31,33 +47,19 @@ AudioOutput::~AudioOutput() {
     close();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API
-// ─────────────────────────────────────────────────────────────────────────────
-
 bool AudioOutput::open(const AudioOutputConfig& config) {
-    // FIX: removed the unconditional close() that used to run here. It only
-    // no-op'd when isOpen_ was already false, which held under the old design
-    // because pause/track-switch always called stopTransfers() (-> isOpen_ =
-    // false) before the next open(). mute() — used for pause/track-switch now
-    // — deliberately never touches isOpen_, since the device genuinely stays
-    // open (that's the whole point). With this call left in place, isOpen_
-    // stayed true forever, so EVERY open() call ran its own internal
-    // closeLibUsb() (full stop + libusb_exit) before openLibUsb()'s reuse
-    // logic ever got a chance to run — meaning the same-format "just unmute,
-    // don't touch the pipe" path was completely dead code; every track
-    // transition was silently doing a full re-enumeration regardless.
-    // openLibUsb() now fully owns this decision (reuse via unmute / real
-    // stop+reinit for a genuine format change / fresh init), so this
-    // unconditional close() has no reason to exist anymore.
-
     config_      = config;
     currentMode_ = config.mode;
 
     bool result = false;
     switch (currentMode_) {
         case OutputMode::MODE_LIBUSB:
+            closeAAudio();
             result = openLibUsb();
+            break;
+        case OutputMode::MODE_AAUDIO:
+            closeLibUsb();
+            result = openAAudio();
             break;
         default:
             LOGE("Unsupported output mode");
@@ -69,32 +71,21 @@ bool AudioOutput::open(const AudioOutputConfig& config) {
 }
 
 void AudioOutput::close() {
-    // FIX: stopTransfers() deliberately sets isOpen_ = false while keeping the
-    // libusb context/handle alive for the next open(). The old isOpen_ check
-    // therefore skipped the real teardown on nativeCleanup()/device-change,
-    // leaking the libusb handle and leaving the streaming interface claimed
-    // with a non-zero alt setting. Only skip when there is nothing to release.
-    if (!isOpen_ && !usbDriver_ && !usbContext_) return;
+    if (!isOpen_ && !usbDriver_ && !usbContext_ && !aaudioStream_) return;
 
-    switch (currentMode_) {
-        case OutputMode::MODE_LIBUSB:
-            closeLibUsb();
-            break;
-        case OutputMode::MODE_TINYALSA:
-            // TODO: TinyALSA teardown
-            break;
-    }
-
+    closeLibUsb();
+    closeAAudio();
     isOpen_ = false;
 }
 
 void AudioOutput::stopTransfers() {
-    // Останавливаем ISO трансферы и transfer thread, но НЕ вызываем libusb_exit().
-    // Это позволяет open() заново запустить трансферы с тем же fd и context
-    // без пересоздания UsbDeviceConnection на Java-стороне.
     if (usbDriver_) {
-        usbDriver_->stop();  // join transfer thread, трансферы отменяются
-        LOGD("stopTransfers: transfer thread stopped, libusb context and handle kept alive");
+        usbDriver_->stop();
+        LOGD("stopTransfers: USB transfer thread stopped, libusb context kept alive");
+    }
+    if (aaudioStream_) {
+        closeAAudio();
+        LOGD("stopTransfers: AAudio stream closed");
     }
     isOpen_ = false;
 }
@@ -105,6 +96,8 @@ ssize_t AudioOutput::write(const uint8_t* data, size_t size) {
     switch (currentMode_) {
         case OutputMode::MODE_LIBUSB:
             return writeLibUsb(data, size);
+        case OutputMode::MODE_AAUDIO:
+            return writeAAudio(data, size);
         default:
             LOGE("Unsupported output mode in write()");
             return -1;
@@ -115,55 +108,83 @@ bool AudioOutput::isOpen() const {
     return isOpen_;
 }
 
+void AudioOutput::flushRingBuffer() {
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        usbDriver_->flush_ring_buffer();
+    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+        aaudioSeekInterrupt_.store(true, std::memory_order_release);
+        aaudioFlushPending_.store(true, std::memory_order_release);
+        const int ch = std::max(1, aaudioFormat_.channels);
+        const size_t thr = (size_t)std::max(8000, aaudioFormat_.sample_rate)
+                           * (size_t)ch * (size_t)std::max(1, aaudioFormat_.bytes_per_sample) * 20 / 1000;
+        aaudioPrebufferBytes_.store(thr, std::memory_order_relaxed);
+    }
+}
+
+void AudioOutput::resetFade() {
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        usbDriver_->fade_in_remaining_.store(0, std::memory_order_relaxed);
+        usbDriver_->fade_in_total_.store(0, std::memory_order_relaxed);
+        usbDriver_->fade_out_remaining_.store(0, std::memory_order_relaxed);
+        usbDriver_->fade_out_total_.store(0, std::memory_order_relaxed);
+        usbDriver_->flush_ring_buffer();
+    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+        aaudioFadeInRemaining_.store(0, std::memory_order_relaxed);
+        aaudioFadeInTotal_.store(0, std::memory_order_relaxed);
+        aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
+        aaudioFadeOutTotal_.store(0, std::memory_order_relaxed);
+        flushRingBuffer();
+    }
+}
+
+void AudioOutput::mute() {
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        usbDriver_->mute();
+    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+        muteAAudio();
+    }
+}
+
+void AudioOutput::drainAndMute() {
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        usbDriver_->drain_and_mute();
+    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+        drainAndMuteAAudio();
+    }
+}
+
 libusb_device_handle* AudioOutput::getUsbHandle() const {
     return usbDriver_ ? usbDriver_->get_handle() : nullptr;
 }
 
 const std::vector<UsbAudioFormat>* AudioOutput::getAvailableFormats() const {
-    return usbDriver_ ? &usbDriver_->get_available_formats() : nullptr;
+    return (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_)
+           ? &usbDriver_->get_available_formats()
+           : nullptr;
 }
 
 const UsbAudioFormat* AudioOutput::getActualFormat() const {
+    if (currentMode_ == OutputMode::MODE_AAUDIO) {
+        return (aaudioStream_ && aaudioFormat_.sample_rate > 0) ? &aaudioFormat_ : nullptr;
+    }
     if (!usbDriver_) return nullptr;
-    // get_current_format() is always valid after open() + set_audio_format()
     const UsbAudioFormat& fmt = usbDriver_->get_current_format();
     return (fmt.sample_rate > 0) ? &fmt : nullptr;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Volume control — delegates to the enhanced driver's Feature Unit path
-// ─────────────────────────────────────────────────────────────────────────────
-
 bool AudioOutput::setVolume(const std::string& /*device*/, int volumePercent) {
-    LOGD("setVolume: %d%%", volumePercent);
-    switch (currentMode_) {
-        case OutputMode::MODE_LIBUSB:
-            if (usbDriver_) return usbDriver_->set_volume(volumePercent);
-            LOGE("setVolume: driver not open");
-            return false;
-        case OutputMode::MODE_TINYALSA:
-            LOGE("TinyALSA volume not implemented");
-            return false;
-        default:
-            return false;
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        return usbDriver_->set_volume(volumePercent);
     }
+    return false;
 }
 
 int AudioOutput::getVolume(const std::string& /*device*/) {
-    LOGD("getVolume");
-    switch (currentMode_) {
-        case OutputMode::MODE_LIBUSB:
-            return usbDriver_ ? usbDriver_->get_volume() : 50;
-        case OutputMode::MODE_TINYALSA:
-            return 50;
-        default:
-            return 50;
+    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+        return usbDriver_->get_volume();
     }
+    return 100;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// wrapSysDevice — helper used on Android to open a pre-granted USB fd
-// ─────────────────────────────────────────────────────────────────────────────
 
 libusb_device_handle* AudioOutput::wrapSysDevice(intptr_t fd) {
     libusb_device_handle* hdl = nullptr;
@@ -177,43 +198,27 @@ libusb_device_handle* AudioOutput::wrapSysDevice(intptr_t fd) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// openLibUsb — initialise libusb, hand off to UsbAudioEnhancedDriver
+// LIBUSB path
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool AudioOutput::openLibUsb() {
-    // FIX: проверять не только usbContext_/usbDriver_, но и handle_ внутри драйвера.
-    //
-    // ПОЧЕМУ: reusingContext=true означает "переиспользуем существующий контекст".
-    // Но если handle_ стал NULL (device disconnect, некорректное завершение предыдущей
-    // сессии), setup_transfers() запишет NULL в dev_handle каждого transfer →
-    // libusb_submit_transfer() → SIGSEGV at 0x8.
-    //
-    // С этой проверкой: если handle_ NULL — принудительно делаем полный reinit
-    // (reusingContext=false), что приведёт к ошибке "no pending fd" и корректному
-    // возврату false из nativeInit → Kotlin запросит новое USB соединение.
     bool reusingContext = (usbContext_ != nullptr &&
                            usbDriver_  != nullptr &&
-                           usbDriver_->get_handle() != nullptr);  // NEW: проверка handle_
+                           usbDriver_->get_handle() != nullptr);
 
     if (reusingContext) {
         LOGI("openLibUsb: reusing existing libusb context and driver (fd stays valid)");
         goto restart_transfers;
     }
 
-    // Если handle_ NULL при живом usbDriver_ — это аномалия, нужен полный reinit.
-    // Но полный reinit требует новый fd из UsbManager. Если g_pendingUsbFd <= 0,
-    // nativeInit вернёт false и Kotlin должен переоткрыть UsbDeviceConnection.
     if (usbContext_ != nullptr && usbDriver_ != nullptr && usbDriver_->get_handle() == nullptr) {
         LOGE("openLibUsb: usbDriver_ alive but handle_ is NULL — forcing full reinit");
-        // Сбрасываем драйвер чтобы reusingContext проверка ниже не сработала
         usbDriver_->close();
         usbDriver_.reset();
         libusb_exit(usbContext_);
         usbContext_ = nullptr;
-        // Падаем в обычный путь инициализации ниже
     }
 
-    // ── Инициализация libusb (только при первом открытии) ────────────────────
     {
         libusb_init_option opts = {};
         opts.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY;
@@ -228,10 +233,6 @@ bool AudioOutput::openLibUsb() {
         libusb_set_option(usbContext_, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_DEBUG);
         LOGI("libusb initialised with NO_DEVICE_DISCOVERY");
 
-        const struct libusb_version* ver = libusb_get_version();
-        LOGI("libusb version: %d.%d.%d", ver->major, ver->minor, ver->micro);
-
-        // ── Создание и открытие драйвера ──────────────────────────────────────
         usbDriver_.reset(new UsbAudioEnhancedDriver());
 
         bool opened = usbDriver_->open(
@@ -251,11 +252,7 @@ bool AudioOutput::openLibUsb() {
     }
 
     restart_transfers:
-    // ── Выбор формата ─────────────────────────────────────────────────────────
-    // Releases the Feature Unit mute (no-op when the device has none) so the
-    // hardware unmute always lands on silence — after start(), never on audio.
-    auto release_hw_mute = [&]() { usbDriver_->set_hw_mute(false); };
-    bool format_switched = false;   // true once set_audio_format() really ran
+    bool format_switched = false;
 
     {
         bool want_dsd = false;
@@ -264,15 +261,6 @@ bool AudioOutput::openLibUsb() {
         const UsbAudioFormat* fmt = usbDriver_->find_best_format(
                 config_.sampleRate, config_.bitsPerSample, want_dsd);
 
-        // Compare against what is ACTUALLY programmed on the device, not just
-        // against "is the pipe running". After stop()/stopTransfers() the pipe
-        // is down, but the alt setting and clock remain configured on the DAC;
-        // tearing them down and re-arming them for an identical format is what
-        // produced a pop on every library tap / auto-advance. bit_depth and
-        // format_type are part of the comparison as well: on UAC2 one alt
-        // setting can cover several bit depths over the same wire format, and
-        // native-lib needs current_format_ updated so SWR maps the right
-        // sample format.
         const UsbAudioFormat& cur = usbDriver_->get_current_format();
         const bool same_format = usbDriver_->is_format_configured() && fmt &&
                                  fmt->alt_setting == cur.alt_setting &&
@@ -281,60 +269,29 @@ bool AudioOutput::openLibUsb() {
                                  fmt->format_type == cur.format_type;
 
         if (pipe_is_running && same_format) {
-            // Case 2: pipe already running, format identical — don't touch
-            // transfers, alt-setting, or the event thread at all. Just unmute;
-            // the caller's decode loop will start pushing the new track's
-            // audio into the same still-running ring buffer.
-            LOGI("openLibUsb: pipe already running, format unchanged (alt=%d, %d Hz) "
-                 "— reusing without interruption", fmt->alt_setting, fmt->sample_rate);
+            LOGI("openLibUsb: pipe already running, format unchanged (alt=%d, %d Hz)",
+                 fmt->alt_setting, fmt->sample_rate);
             usbDriver_->unmute();
-            LOGI("USB Audio: track switched on live pipe, VID=0x%04X PID=0x%04X",
-                 config_.usbParams.vid, config_.usbParams.pid);
             return true;
         }
 
         if (same_format) {
-            // Case 3: pipe stopped, but format unchanged — skipping renegotiation
-            LOGI("openLibUsb: device already configured for %s (alt=%d, %d Hz) "
-                 "— skipping USB format renegotiation",
+            LOGI("openLibUsb: device already configured for %s (alt=%d, %d Hz)",
                  fmt->name.c_str(), fmt->alt_setting, fmt->sample_rate);
-            // Никакого arm_settle здесь быть не должно!
         } else {
-            // Case 4 (fresh start, or a genuine format/rate change):
-            // ВАЖНО: СНАЧАЛА останавливаем ISO-поток и event_thread_, чтобы
-            // последующие синхронные Control-трансферы (set_hw_mute, set_audio_format)
-            // не конкурировали с event_thread_ за события libusb!
             if (pipe_is_running) {
                 LOGI("openLibUsb: format changed while running — stopping ISO pipe before re-negotiating");
-                usbDriver_->stop();
-            } else {
-                usbDriver_->set_hw_mute(true);
-            }
-
-            if (pipe_is_running) {
-                // Changing the DAC's clock/alt-setting while transfers are live
-                // isn't safe, so this is the one path that still needs a real stop.
-                LOGI("openLibUsb: format changed while running — real stop required "
-                     "before re-negotiating (this is the one case still expected to "
-                     "produce a hardware transient)");
                 usbDriver_->stop();
             }
 
             if (!fmt) {
-                LOGW("find_best_format: no exact match for %d Hz / %d-bit; trying any PCM",
-                     config_.sampleRate, config_.bitsPerSample);
                 for (const auto& f : usbDriver_->get_available_formats()) {
-                    if (!f.is_dsd) {
-                        fmt = &f;
-                        LOGI("  falling back to: %s", f.name.c_str());
-                        break;
-                    }
+                    if (!f.is_dsd) { fmt = &f; break; }
                 }
             }
 
             if (!fmt) {
                 LOGE("No usable audio format found on device");
-                release_hw_mute();
                 if (!reusingContext) {
                     usbDriver_.reset();
                     libusb_exit(usbContext_);
@@ -343,11 +300,8 @@ bool AudioOutput::openLibUsb() {
                 return false;
             }
 
-            LOGI("Selected format: %s", fmt->name.c_str());
-
             if (!usbDriver_->set_audio_format(*fmt)) {
                 LOGE("set_audio_format failed");
-                release_hw_mute();
                 if (!reusingContext) {
                     usbDriver_.reset();
                     libusb_exit(usbContext_);
@@ -359,16 +313,12 @@ bool AudioOutput::openLibUsb() {
         }
     }
 
-    // ── Буфер ─────────────────────────────────────────────────────────────────
     if (config_.bufferMs > 0) {
         usbDriver_->setBufferMs(config_.bufferMs);
-        LOGI("Ring buffer set to %d ms (from config)", config_.bufferMs);
     }
 
-    // ── Настройка и запуск ISO трансферов ────────────────────────────────────
     if (!usbDriver_->setup_transfers()) {
         LOGE("setup_transfers failed");
-        release_hw_mute();
         if (!reusingContext) {
             usbDriver_.reset();
             libusb_exit(usbContext_);
@@ -381,41 +331,14 @@ bool AudioOutput::openLibUsb() {
         LOGW("setup_feedback failed — continuing without adaptive rate");
     }
 
-    // FIX: previously pushed 100ms of literal silence into ring_buf_ here before start().
-    // That caused an audible click on every track switch — see the comment in
-    // UsbAudioEnhancedDriver::start() for the full explanation. start() now arms its own
-    // prebuffer gate, which covers the "don't underrun on the very first callback" goal
-    // this was trying to solve, without consuming the fade-in envelope on silence.
-    // Format/rate was actually renegotiated → let the DAC re-lock on silence
-    // before the first real sample (see kFormatChangeSettleMs). Non-blocking:
-    // the gate lives in the ISO callback, nativeInit() returns immediately.
+    usbDriver_->ensure_hw_unmuted_and_unity();
+
     if (format_switched) {
         usbDriver_->arm_settle(kFormatChangeSettleMs);
     }
     usbDriver_->start();
-
-    // Release the Feature Unit mute set before the alt-switch (see
-    // set_hw_mute(true) above). By now the ISO pipeline is submitting a clean,
-    // silent stream on the new format (prebuffer gate holding), so the
-    // hardware's own unmute event lands on silence rather than colliding with
-    // an amplitude jump — the fade-in ramps up over real audio moments later.
-    // Also covers a mute left over from a previously aborted switch.
-    release_hw_mute();
-
-    if (reusingContext) {
-        LOGI("USB Audio restarted (reused context): VID=0x%04X PID=0x%04X",
-             config_.usbParams.vid, config_.usbParams.pid);
-    } else {
-        LOGI("USB Audio output open: VID=0x%04X PID=0x%04X → %s",
-             config_.usbParams.vid, config_.usbParams.pid,
-             config_.deviceName.c_str());
-    }
     return true;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// closeLibUsb
-// ─────────────────────────────────────────────────────────────────────────────
 
 void AudioOutput::closeLibUsb() {
     if (usbDriver_) {
@@ -423,42 +346,377 @@ void AudioOutput::closeLibUsb() {
         usbDriver_->close();
         usbDriver_.reset();
     }
-
     if (usbContext_) {
         libusb_exit(usbContext_);
         usbContext_ = nullptr;
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// writeLibUsb — pushes decoded PCM into the ring buffer
-//
-// This replaces the old libusb_bulk_transfer() call.  The enhanced driver's
-// ISO transfer callbacks will drain the ring buffer autonomously at exactly
-// the device's clock rate.  We just need to keep the buffer fed.
-// ─────────────────────────────────────────────────────────────────────────────
-
 ssize_t AudioOutput::writeLibUsb(const uint8_t* data, size_t size) {
-
     if (!usbDriver_ || !usbDriver_->is_running()) {
         LOGE("writeLibUsb: driver not running");
         return -1;
     }
+    return usbDriver_->push_audio_blocking(data, size);
+}
 
-    // push_audio_blocking() sleeps natively (nanosleep) until the ring buffer
-    // has room for the entire frame, then writes it atomically.
-    //
-    // Advantages over the old non-blocking + Kotlin delay(20) approach:
-    //   • No JVM scheduler jitter — the decoder thread blocks in C, not in JVM.
-    //   • Decoder throughput is exactly clock-locked to the DAC drain rate.
-    //   • Works at any sample rate without per-rate tuning.
-    //
-    // Returns size on success, -1 if the driver was stopped while waiting.
-    ssize_t pushed = usbDriver_->push_audio_blocking(data, size);
+// ─────────────────────────────────────────────────────────────────────────────
+// AAudio path (Динамики / Bluetooth / системный вывод)
+// ─────────────────────────────────────────────────────────────────────────────
 
-    if (pushed < 0) {
-        LOGD("writeLibUsb: driver stopped while waiting for buffer space");
+bool AudioOutput::createAAudioStream(int reqRate, int reqCh, aaudio_format_t reqFmt) {
+    AAudioStreamBuilder* builder = nullptr;
+    aaudio_result_t r = AAudio_createStreamBuilder(&builder);
+    if (r != AAUDIO_OK || !builder) {
+        LOGE("AAudio_createStreamBuilder failed: %s", AAudio_convertResultToText(r));
+        return false;
     }
 
-    return pushed;
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+    AAudioStreamBuilder_setSampleRate(builder, reqRate);
+    AAudioStreamBuilder_setChannelCount(builder, reqCh);
+    AAudioStreamBuilder_setFormat(builder, reqFmt);
+    AAudioStreamBuilder_setDataCallback(builder, aaudioDataCallback, this);
+    AAudioStreamBuilder_setErrorCallback(builder, aaudioErrorCallback, this);
+
+    r = AAudioStreamBuilder_openStream(builder, &aaudioStream_);
+    if (r != AAUDIO_OK && reqFmt == AAUDIO_FORMAT_PCM_FLOAT) {
+        LOGW("AAudio float stream failed (%s), falling back to PCM_I16",
+             AAudio_convertResultToText(r));
+        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+        r = AAudioStreamBuilder_openStream(builder, &aaudioStream_);
+    }
+    if (r != AAUDIO_OK && reqRate != AAUDIO_UNSPECIFIED) {
+        LOGW("AAudio rate %d failed (%s), falling back to device native rate",
+             reqRate, AAudio_convertResultToText(r));
+        AAudioStreamBuilder_setSampleRate(builder, AAUDIO_UNSPECIFIED);
+        r = AAudioStreamBuilder_openStream(builder, &aaudioStream_);
+    }
+
+    AAudioStreamBuilder_delete(builder);
+
+    if (r != AAUDIO_OK || !aaudioStream_) {
+        LOGE("AAudioStreamBuilder_openStream failed: %s", AAudio_convertResultToText(r));
+        aaudioStream_ = nullptr;
+        return false;
+    }
+
+    int actualRate = AAudioStream_getSampleRate(aaudioStream_);
+    int actualCh   = AAudioStream_getChannelCount(aaudioStream_);
+    aaudio_format_t actualFmt = AAudioStream_getFormat(aaudioStream_);
+
+    aaudioFormat_ = {};
+    aaudioFormat_.sample_rate = (actualRate > 0) ? actualRate : 48000;
+    aaudioFormat_.channels    = (actualCh > 0) ? actualCh : 2;
+    aaudioFormat_.is_dsd      = false;
+    if (actualFmt == AAUDIO_FORMAT_PCM_FLOAT) {
+        aaudioFormat_.format_type      = UsbAudioFormatType::PCM_F32;
+        aaudioFormat_.bytes_per_sample = 4;
+        aaudioFormat_.bit_depth        = 32;
+        aaudioFormat_.name             = "Android Audio (Float32)";
+    } else {
+        aaudioFormat_.format_type      = UsbAudioFormatType::PCM_S16_LE;
+        aaudioFormat_.bytes_per_sample = 2;
+        aaudioFormat_.bit_depth        = 16;
+        aaudioFormat_.name             = "Android Audio (PCM16)";
+    }
+
+    return true;
+}
+
+bool AudioOutput::openAAudio() {
+    int reqRate = (config_.sampleRate > 0) ? config_.sampleRate : 48000;
+    if (reqRate > 192000) reqRate = 192000;
+    int reqCh = (config_.channels > 0) ? std::min(config_.channels, 2) : 2;
+
+    if (aaudioStream_ != nullptr &&
+        !aaudioDisconnected_.load(std::memory_order_acquire) &&
+        aaudioRunning_.load(std::memory_order_acquire) &&
+        aaudioFormat_.sample_rate == reqRate &&
+        aaudioFormat_.channels == reqCh)
+    {
+        LOGI("openAAudio: reusing live AAudio stream (%d Hz, %dch)", reqRate, reqCh);
+        unmuteAAudio();
+        return true;
+    }
+
+    closeAAudio();
+
+    if (!createAAudioStream(reqRate, reqCh, AAUDIO_FORMAT_PCM_FLOAT)) {
+        return false;
+    }
+
+    int bufMs = (config_.bufferMs > 0) ? std::max(50, std::min(2000, config_.bufferMs)) : 500;
+    const size_t frameBytes = (size_t)aaudioFormat_.bytes_per_sample * (size_t)aaudioFormat_.channels;
+    const size_t raw = (size_t)aaudioFormat_.sample_rate * frameBytes * (size_t)bufMs / 1000;
+    const size_t block = frameBytes * 256;
+    const size_t ringSz = ((raw + block - 1) / block) * block;
+    aaudioRingBuf_ = std::make_unique<AudioRingBuffer>(ringSz);
+
+    aaudioMuted_.store(false, std::memory_order_relaxed);
+    aaudioFlushPending_.store(false, std::memory_order_relaxed);
+    aaudioSeekInterrupt_.store(false, std::memory_order_relaxed);
+    aaudioDisconnected_.store(false, std::memory_order_relaxed);
+    aaudioAudible_.store(false, std::memory_order_relaxed);
+
+    int fadeSamples = std::max(1024, aaudioFormat_.sample_rate / 30);
+    aaudioFadeInRemaining_.store(fadeSamples, std::memory_order_relaxed);
+    aaudioFadeInTotal_.store(fadeSamples, std::memory_order_relaxed);
+    aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
+    aaudioFadeOutTotal_.store(0, std::memory_order_relaxed);
+
+    aaudioPrebufferBytes_.store(
+            (size_t)aaudioFormat_.sample_rate * frameBytes * 20 / 1000,
+            std::memory_order_relaxed);
+
+    aaudioRunning_.store(true, std::memory_order_release);
+    aaudio_result_t sr = AAudioStream_requestStart(aaudioStream_);
+    if (sr != AAUDIO_OK) {
+        LOGE("AAudioStream_requestStart failed: %s", AAudio_convertResultToText(sr));
+        closeAAudio();
+        return false;
+    }
+
+    LOGI("AAudio stream started: %d Hz, %dch, %s, ring=%zu bytes",
+         aaudioFormat_.sample_rate, aaudioFormat_.channels,
+         aaudioFormat_.name.c_str(), ringSz);
+    return true;
+}
+
+bool AudioOutput::reopenAAudioOnRouteChange() {
+    LOGI("AAudio route changed — attempting seamless stream reopen");
+    int savedRate = aaudioFormat_.sample_rate;
+    int savedCh   = aaudioFormat_.channels;
+    aaudio_format_t savedFmt = (aaudioFormat_.format_type == UsbAudioFormatType::PCM_F32)
+                               ? AAUDIO_FORMAT_PCM_FLOAT
+                               : AAUDIO_FORMAT_PCM_I16;
+
+    if (aaudioStream_) {
+        AAudioStream_requestStop(aaudioStream_);
+        AAudioStream_close(aaudioStream_);
+        aaudioStream_ = nullptr;
+    }
+    aaudioDisconnected_.store(false, std::memory_order_release);
+
+    if (!createAAudioStream(savedRate, savedCh, savedFmt)) {
+        return false;
+    }
+
+    if (aaudioFormat_.sample_rate != savedRate || aaudioFormat_.channels != savedCh) {
+        LOGW("AAudio new route changed rate/ch (%d/%d -> %d/%d)",
+             savedRate, savedCh, aaudioFormat_.sample_rate, aaudioFormat_.channels);
+        closeAAudio();
+        return false;
+    }
+
+    aaudioRunning_.store(true, std::memory_order_release);
+    aaudio_result_t sr = AAudioStream_requestStart(aaudioStream_);
+    if (sr != AAUDIO_OK) {
+        LOGE("AAudioStream_requestStart on route change failed: %s",
+             AAudio_convertResultToText(sr));
+        closeAAudio();
+        return false;
+    }
+    return true;
+}
+
+void AudioOutput::closeAAudio() {
+    aaudioRunning_.store(false, std::memory_order_release);
+    if (aaudioStream_) {
+        AAudioStream_requestStop(aaudioStream_);
+        AAudioStream_close(aaudioStream_);
+        aaudioStream_ = nullptr;
+    }
+    aaudioRingBuf_.reset();
+    aaudioFormat_ = {};
+    aaudioDisconnected_.store(false, std::memory_order_relaxed);
+    aaudioMuted_.store(false, std::memory_order_relaxed);
+    aaudioSeekInterrupt_.store(false, std::memory_order_relaxed);
+    aaudioFlushPending_.store(false, std::memory_order_relaxed);
+}
+
+void AudioOutput::muteAAudio() {
+    if (!aaudioRunning_.load(std::memory_order_relaxed)) return;
+    if (aaudioMuted_.load(std::memory_order_relaxed)) return;
+
+    int fadeSamples = std::max(512, aaudioFormat_.sample_rate / 40);
+    aaudioFadeOutRemaining_.store(fadeSamples, std::memory_order_relaxed);
+    aaudioFadeOutTotal_.store(fadeSamples, std::memory_order_relaxed);
+    aaudioMuted_.store(true, std::memory_order_release);
+    aaudioSeekInterrupt_.store(true, std::memory_order_release);
+}
+
+void AudioOutput::unmuteAAudio() {
+    if (!aaudioRunning_.load(std::memory_order_relaxed)) return;
+
+    for (int i = 0; i < 40; ++i) {
+        if (aaudioFadeOutRemaining_.load(std::memory_order_relaxed) <= 0) break;
+        aaudio_sleep_ms(1);
+    }
+    if (aaudioRingBuf_) aaudioRingBuf_->reset();
+
+    aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
+    aaudioFadeOutTotal_.store(0, std::memory_order_relaxed);
+    aaudioSeekInterrupt_.store(false, std::memory_order_release);
+    aaudioFlushPending_.store(false, std::memory_order_release);
+    aaudioAudible_.store(false, std::memory_order_relaxed);
+    aaudioMuted_.store(false, std::memory_order_release);
+
+    int fadeSamples = std::max(1024, aaudioFormat_.sample_rate / 30);
+    aaudioFadeInRemaining_.store(fadeSamples, std::memory_order_relaxed);
+    aaudioFadeInTotal_.store(fadeSamples, std::memory_order_relaxed);
+
+    const size_t frameBytes = (size_t)std::max(1, aaudioFormat_.bytes_per_sample)
+                              * (size_t)std::max(1, aaudioFormat_.channels);
+    aaudioPrebufferBytes_.store(
+            (size_t)std::max(8000, aaudioFormat_.sample_rate) * frameBytes * 20 / 1000,
+            std::memory_order_relaxed);
+}
+
+void AudioOutput::drainAndMuteAAudio() {
+    if (!aaudioRunning_.load(std::memory_order_relaxed) || !aaudioRingBuf_) return;
+    const size_t frameBytes = (size_t)std::max(1, aaudioFormat_.bytes_per_sample)
+                              * (size_t)std::max(1, aaudioFormat_.channels);
+    const size_t fadeBytes = (size_t)(std::max(8000, aaudioFormat_.sample_rate) / 35) * frameBytes;
+
+    int waited = 0;
+    while (aaudioRunning_.load(std::memory_order_relaxed) &&
+           !aaudioSeekInterrupt_.load(std::memory_order_relaxed) &&
+           aaudioRingBuf_->size() > fadeBytes &&
+           waited < 1500)
+    {
+        aaudio_sleep_ms(5);
+        waited += 5;
+    }
+    muteAAudio();
+}
+
+ssize_t AudioOutput::writeAAudio(const uint8_t* data, size_t size) {
+    if (!data || size == 0) return 0;
+
+    size_t written = 0;
+    while (written < size) {
+        if (aaudioDisconnected_.load(std::memory_order_acquire)) {
+            if (!reopenAAudioOnRouteChange()) {
+                return -1;
+            }
+        }
+        if (!aaudioRunning_.load(std::memory_order_acquire)) {
+            return -1;
+        }
+        if (aaudioSeekInterrupt_.load(std::memory_order_acquire)) {
+            return (ssize_t)size;
+        }
+        size_t pushed = aaudioRingBuf_
+                        ? aaudioRingBuf_->write(data + written, size - written)
+                        : 0;
+        written += pushed;
+        if (written < size) {
+            struct timespec ts = {0, 1000000L};
+            nanosleep(&ts, nullptr);
+        }
+    }
+    return (ssize_t)written;
+}
+
+aaudio_data_callback_result_t AudioOutput::aaudioDataCallback(
+        AAudioStream* /*stream*/, void* userData, void* audioData, int32_t numFrames)
+{
+    auto* self = static_cast<AudioOutput*>(userData);
+    if (!self || !audioData || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_STOP;
+
+    const int ch  = std::max(1, self->aaudioFormat_.channels);
+    const int bps = std::max(1, self->aaudioFormat_.bytes_per_sample);
+    const size_t frameBytes = (size_t)ch * (size_t)bps;
+    const size_t totalBytes = (size_t)numFrames * frameBytes;
+    uint8_t* out = static_cast<uint8_t*>(audioData);
+
+    if (!self->aaudioRunning_.load(std::memory_order_acquire)) {
+        std::memset(out, 0, totalBytes);
+        return AAUDIO_CALLBACK_RESULT_STOP;
+    }
+
+    if (self->aaudioFlushPending_.exchange(false, std::memory_order_acq_rel)) {
+        self->aaudioSeekInterrupt_.store(false, std::memory_order_release);
+        if (self->aaudioRingBuf_) self->aaudioRingBuf_->reset();
+        self->aaudioAudible_.store(false, std::memory_order_relaxed);
+        std::memset(out, 0, totalBytes);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    if (self->aaudioMuted_.load(std::memory_order_relaxed)) {
+        if (self->aaudioFadeOutRemaining_.load(std::memory_order_relaxed) == 0) {
+            self->aaudioAudible_.store(false, std::memory_order_relaxed);
+            std::memset(out, 0, totalBytes);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+    }
+
+    size_t prebuf = self->aaudioPrebufferBytes_.load(std::memory_order_relaxed);
+    if (prebuf > 0 && self->aaudioRingBuf_) {
+        if (self->aaudioRingBuf_->size() < prebuf) {
+            std::memset(out, 0, totalBytes);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+        self->aaudioPrebufferBytes_.store(0, std::memory_order_relaxed);
+    }
+
+    size_t got = self->aaudioRingBuf_
+                 ? self->aaudioRingBuf_->read(out, totalBytes)
+                 : 0;
+    const int framesGot = (got > 0) ? (int)(got / frameBytes) : 0;
+
+    int foLeft  = self->aaudioFadeOutRemaining_.load(std::memory_order_relaxed);
+    int foTotal = self->aaudioFadeOutTotal_.load(std::memory_order_relaxed);
+    if (foLeft > 0) {
+        if (framesGot == 0 || foTotal <= 0) {
+            self->aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
+            std::memset(out, 0, totalBytes);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+        int apply = std::min(foLeft, framesGot);
+        int base  = foTotal - foLeft;
+        float inv = 1.0f / (float)foTotal;
+        for (int i = 0; i < apply; ++i) {
+            float sc = 1.0f - smooth_fade((float)(base + i) * inv);
+            scale_aaudio_frame(out + (size_t)i * frameBytes, bps, ch, sc);
+        }
+        if (apply < numFrames) {
+            std::memset(out + (size_t)apply * frameBytes, 0,
+                        totalBytes - (size_t)apply * frameBytes);
+        }
+        int leftAfter = foLeft - apply;
+        self->aaudioFadeOutRemaining_.store(std::max(0, leftAfter), std::memory_order_relaxed);
+    }
+
+    int fiLeft  = self->aaudioFadeInRemaining_.load(std::memory_order_relaxed);
+    int fiTotal = self->aaudioFadeInTotal_.load(std::memory_order_relaxed);
+    if (fiLeft > 0 && framesGot > 0 && foLeft == 0 && fiTotal > 0) {
+        int apply = std::min(fiLeft, framesGot);
+        int base  = fiTotal - fiLeft;
+        float inv = 1.0f / (float)fiTotal;
+        for (int i = 0; i < apply; ++i) {
+            float sc = smooth_fade((float)(base + i) * inv);
+            scale_aaudio_frame(out + (size_t)i * frameBytes, bps, ch, sc);
+        }
+        self->aaudioFadeInRemaining_.store(std::max(0, fiLeft - apply), std::memory_order_relaxed);
+    }
+
+    if (got > 0 && self->aaudioFadeInRemaining_.load(std::memory_order_relaxed) <= 0) {
+        self->aaudioAudible_.store(true, std::memory_order_relaxed);
+    }
+
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+void AudioOutput::aaudioErrorCallback(
+        AAudioStream* /*stream*/, void* userData, aaudio_result_t error)
+{
+    auto* self = static_cast<AudioOutput*>(userData);
+    LOGW("AAudio errorCallback: %s", AAudio_convertResultToText(error));
+    if (self && error == AAUDIO_ERROR_DISCONNECTED) {
+        self->aaudioDisconnected_.store(true, std::memory_order_release);
+    }
 }

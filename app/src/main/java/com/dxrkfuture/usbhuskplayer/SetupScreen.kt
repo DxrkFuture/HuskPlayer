@@ -52,6 +52,7 @@ fun SetupScreen(onComplete: () -> Unit) {
     var scanTotal by remember { mutableIntStateOf(0) }
     var scanDone by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showNormalModeDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         try {
@@ -191,10 +192,7 @@ fun SetupScreen(onComplete: () -> Unit) {
         ) {
             if (step == 0) {
                 OutlinedButton(
-                    onClick = {
-                        selectedDevice = null
-                        step = 1
-                    },
+                    onClick = { showNormalModeDialog = true },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -274,6 +272,43 @@ fun SetupScreen(onComplete: () -> Unit) {
                             step == 2 -> "Готово"
                             step == 1 -> "Далее"
                             else -> "Далее"
+                        }
+                    )
+                }
+
+                if (showNormalModeDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showNormalModeDialog = false },
+                        icon = {
+                            Icon(Icons.Default.Speaker, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        },
+                        title = { Text("Обычный режим вывода") },
+                        text = {
+                            Text(
+                                "Без подключённого USB ЦАП включится обычный режим — звук пойдёт через динамики телефона или Bluetooth.\n\n" +
+                                        "Как только вы подключите USB ЦАП, плеер автоматически перейдёт на ядро USB Husk Audio Core."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showNormalModeDialog = false
+                                selectedDevice = audioDevices.firstOrNull { it.id == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID }
+                                    ?: AudioDevice(
+                                        name = "Динамики / Bluetooth",
+                                        id = GlobalUtils.SYSTEM_AUDIO_DEVICE_ID,
+                                        description = "Обычный режим",
+                                        isAudioDevice = false
+                                    )
+                                error = null
+                                step = 1
+                            }) {
+                                Text("Понятно, продолжить")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showNormalModeDialog = false }) {
+                                Text("Отмена")
+                            }
                         }
                     )
                 }

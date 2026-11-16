@@ -3,6 +3,8 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <atomic>
+#include <aaudio/AAudio.h>
 #include "config.h"
 #include "libusb.h"
 #include "UsbAudioDriver.h"
@@ -12,51 +14,67 @@ public:
     AudioOutput();
     ~AudioOutput();
 
-    // Returns the underlying libusb device handle (used by JNI volume/format
-    // control code in native-lib.cpp).
     libusb_device_handle* getUsbHandle() const;
-
-    // Direct access to the USB driver (used by nativeDecodeAndPlay for seek flush).
     UsbAudioEnhancedDriver* getUsbDriver() const { return usbDriver_.get(); }
 
-    // Volume control (device parameter is kept for API compatibility).
     bool setVolume(const std::string& device, int volumePercent);
     int  getVolume(const std::string& device);
 
-    bool   open(const AudioOutputConfig& config);
-    void   close();
-    // Останавливает ISO трансферы, но НЕ закрывает libusb context и handle.
-    // Используется при паузе/смене трека — fd остаётся валидным для повторного open().
-    void   stopTransfers();
+    bool    open(const AudioOutputConfig& config);
+    void    close();
+    void    stopTransfers();
     ssize_t write(const uint8_t* data, size_t size);
-    bool   isOpen() const;
+    bool    isOpen() const;
 
-    // Expose parsed format list so callers can query what the device supports.
+    // Унифицированные операции для USB и AAudio
+    void flushRingBuffer();
+    void resetFade();
+    void mute();
+    void drainAndMute();
+
     const std::vector<UsbAudioFormat>* getAvailableFormats() const;
-
-    // Returns the format that was actually selected and configured on the device,
-    // or nullptr if the output is not open.  Used by native-lib.cpp to detect
-    // when the device sample rate differs from the file rate and SWR is needed.
     const UsbAudioFormat* getActualFormat() const;
 
 private:
-    // ── libusb context (owned here; passed into the driver) ───────────────────
     libusb_context* usbContext_ = nullptr;
-
-    // ── Enhanced USB Audio driver (replaces raw endpoint + bulk transfer) ─────
     std::unique_ptr<UsbAudioEnhancedDriver> usbDriver_;
 
-    // ── Saved config and state ────────────────────────────────────────────────
+    // ── AAudio (Обычный режим: динамики / Bluetooth) ──────────────────────────
+    AAudioStream*                    aaudioStream_ = nullptr;
+    UsbAudioFormat                   aaudioFormat_;
+    std::unique_ptr<AudioRingBuffer> aaudioRingBuf_;
+    std::atomic<bool>                aaudioRunning_{false};
+    std::atomic<bool>                aaudioMuted_{false};
+    std::atomic<bool>                aaudioFlushPending_{false};
+    std::atomic<bool>                aaudioSeekInterrupt_{false};
+    std::atomic<bool>                aaudioDisconnected_{false};
+    std::atomic<size_t>              aaudioPrebufferBytes_{0};
+    std::atomic<int>                 aaudioFadeInRemaining_{0};
+    std::atomic<int>                 aaudioFadeInTotal_{0};
+    std::atomic<int>                 aaudioFadeOutRemaining_{0};
+    std::atomic<int>                 aaudioFadeOutTotal_{0};
+    std::atomic<bool>                aaudioAudible_{false};
+
     AudioOutputConfig config_;
     bool              isOpen_      = false;
     OutputMode        currentMode_ = OutputMode::MODE_LIBUSB;
 
-    // ── libusb path ───────────────────────────────────────────────────────────
     bool    openLibUsb();
     void    closeLibUsb();
     ssize_t writeLibUsb(const uint8_t* data, size_t size);
-
-    // Helper: wrap an Android file descriptor into a libusb_device_handle.
-    // Returns nullptr if libusb_wrap_sys_device is unavailable or fails.
     libusb_device_handle* wrapSysDevice(intptr_t fd);
+
+    bool    openAAudio();
+    bool    createAAudioStream(int reqRate, int reqCh, aaudio_format_t reqFmt);
+    bool    reopenAAudioOnRouteChange();
+    void    closeAAudio();
+    ssize_t writeAAudio(const uint8_t* data, size_t size);
+    void    muteAAudio();
+    void    unmuteAAudio();
+    void    drainAndMuteAAudio();
+
+    static aaudio_data_callback_result_t aaudioDataCallback(
+            AAudioStream* stream, void* userData, void* audioData, int32_t numFrames);
+    static void aaudioErrorCallback(
+            AAudioStream* stream, void* userData, aaudio_result_t error);
 };
