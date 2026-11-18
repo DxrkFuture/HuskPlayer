@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -316,7 +317,7 @@ fun HuskPlayerApp() {
     val navController = rememberNavController()
     val activeDeviceId by GlobalUtils.selectedDeviceId.collectAsState()
 
-    var startDestination by remember { mutableStateOf<String?>(null) }
+    var startDestination by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         startDestination = try {
@@ -365,8 +366,7 @@ private fun MainScaffold(
     val currentRoute = backStackEntry?.destination?.route
     val activeTab = NavTab.fromRoute(currentRoute)
 
-    val showChrome = currentRoute != null &&
-            currentRoute != Routes.SETUP
+    val showChrome = startDestination != null && currentRoute != Routes.SETUP
 
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isLandscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
@@ -374,49 +374,83 @@ private fun MainScaffold(
 
     // ── Interactive player sheet ──────────────────────────────────────────────
     // 0f = collapsed exactly into the mini player, 1f = full screen.
-    val expandProgress = remember { Animatable(0f) }
+    // The *settled* target is saveable, so rotating the device keeps the
+    // player open instead of dropping the user back into the library.
+    var savedExpandTarget by rememberSaveable { mutableStateOf(0f) }
+    val expandProgress = remember { Animatable(savedExpandTarget) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
     val hasTrack = currentTrack != null
 
     LaunchedEffect(hasTrack) {
-        if (!hasTrack && expandProgress.value > 0f) {
-            expandProgress.snapTo(0f)
+        if (!hasTrack) {
+            savedExpandTarget = 0f
+            if (expandProgress.value > 0f) {
+                expandProgress.snapTo(0f)
+            }
         }
     }
 
     val expandSpec = remember {
-        spring<Float>(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        )
     }
 
     fun playerDragRange(): Float =
         (if (miniPlayerTopPx > 0f) miniPlayerTopPx else containerHeightPx * 0.85f)
             .coerceAtLeast(1f)
 
-    fun settlePlayerSheet(velocityY: Float) {
-        val shouldExpand = when {
-            velocityY < -600f -> true
-            velocityY > 600f -> false
-            else -> expandProgress.value > 0.25f
+    fun settlePlayerSheet(startProgress: Float, velocityY: Float, dragRangePx: Float) {
+        val wasExpanded = startProgress > 0.5f
+        val delta = expandProgress.value - startProgress
+        val shouldExpand = if (wasExpanded) {
+            // Collapse on a short fast swipe down OR after a 12% drag.
+            !(velocityY > 220f || delta < -0.12f)
+        } else {
+            // Expand on a short fast swipe up OR after a 12% drag.
+            velocityY < -220f || delta > 0.12f
         }
+        val target = if (shouldExpand) 1f else 0f
+        savedExpandTarget = target
+        val progressVelocity =
+            (-velocityY / dragRangePx.coerceAtLeast(1f)).coerceIn(-6f, 6f)
         scope.launch {
-            expandProgress.animateTo(if (shouldExpand) 1f else 0f, expandSpec)
+            expandProgress.animateTo(
+                targetValue = target,
+                animationSpec = expandSpec,
+                initialVelocity = progressVelocity
+            )
         }
     }
 
     fun expandPlayer() {
+        savedExpandTarget = 1f
         scope.launch { expandProgress.animateTo(1f, expandSpec) }
     }
 
     fun collapsePlayer() {
+        savedExpandTarget = 0f
         scope.launch { expandProgress.animateTo(0f, expandSpec) }
     }
 
+    var miniDragStartProgress by remember { mutableStateOf<Float?>(null) }
+
     fun onMiniPlayerVerticalDrag(deltaY: Float) {
         if (deltaY >= 0f && expandProgress.value <= 0f) return
+        if (miniDragStartProgress == null) miniDragStartProgress = expandProgress.value
         val deltaProgress = -deltaY / playerDragRange()
         scope.launch {
             expandProgress.snapTo((expandProgress.value + deltaProgress).coerceIn(0f, 1f))
+        }
+    }
+
+    fun onMiniPlayerVerticalDragEnd(velocityY: Float) {
+        val startProgress = miniDragStartProgress ?: expandProgress.value
+        miniDragStartProgress = null
+        if (expandProgress.value > 0f) {
+            settlePlayerSheet(startProgress, velocityY, playerDragRange())
         }
     }
 
@@ -432,6 +466,10 @@ private fun MainScaffold(
             // Reselecting active tab returns to its root screen (e.g. settings/player -> settings)
             if (currentRoute != tab.rootRoute) {
                 navController.popBackStack(tab.rootRoute, inclusive = false)
+            } else if (tab == NavTab.LIBRARY) {
+                // Second tap on the already-open Library tab: jump to the
+                // playing track, or to the top when nothing is playing.
+                LibraryScrollMemory.requestScrollToCurrentOrTop()
             }
             return
         }
@@ -511,9 +549,7 @@ private fun MainScaffold(
                         onExpandPlayer = { expandPlayer() },
                         onMiniPlayerPlaced = { miniPlayerTopPx = it },
                         onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
-                        onPlayerVerticalDragEnd = { vy ->
-                            if (expandProgress.value > 0f) settlePlayerSheet(vy)
-                        },
+                        onPlayerVerticalDragEnd = { onMiniPlayerVerticalDragEnd(it) },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -535,9 +571,7 @@ private fun MainScaffold(
                         onExpandPlayer = { expandPlayer() },
                         onMiniPlayerPlaced = { miniPlayerTopPx = it },
                         onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
-                        onPlayerVerticalDragEnd = { vy ->
-                            if (expandProgress.value > 0f) settlePlayerSheet(vy)
-                        },
+                        onPlayerVerticalDragEnd = { onMiniPlayerVerticalDragEnd(it) },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -590,8 +624,12 @@ private fun MainScaffold(
                         .pointerInput(collapsedY) {
                             val dragRange = collapsedY.coerceAtLeast(1f)
                             val velocityTracker = VelocityTracker()
+                            var dragStartProgress = 1f
                             detectVerticalDragGestures(
-                                onDragStart = { velocityTracker.resetTracking() },
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    dragStartProgress = expandProgress.value
+                                },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
@@ -603,9 +641,15 @@ private fun MainScaffold(
                                     }
                                 },
                                 onDragEnd = {
-                                    settlePlayerSheet(velocityTracker.calculateVelocity().y)
+                                    settlePlayerSheet(
+                                        dragStartProgress,
+                                        velocityTracker.calculateVelocity().y,
+                                        dragRange
+                                    )
                                 },
-                                onDragCancel = { settlePlayerSheet(0f) }
+                                onDragCancel = {
+                                    settlePlayerSheet(dragStartProgress, 0f, dragRange)
+                                }
                             )
                         }
                 ) {

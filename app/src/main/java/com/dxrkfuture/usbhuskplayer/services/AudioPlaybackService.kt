@@ -27,6 +27,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
+import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
 import com.dxrkfuture.usbhuskplayer.Utils.NativeAudioPlayer
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -271,6 +273,38 @@ class AudioPlaybackService : Service() {
             }
         }
 
+        // Keep MediaSession metadata (and its artwork) in sync with the track
+        // that is actually playing — next/prev, auto-advance, restore.
+        serviceScope.launch {
+            PlayerController.currentTrack.collect { track ->
+                if (track != null) {
+                    try {
+                        val title = track.metadata["title"]?.takeIf { it.isNotBlank() }
+                            ?: track.name
+                        val artist = track.metadata["artist"]?.takeIf { it.isNotBlank() }
+                            ?: "Неизвестный исполнитель"
+                        val durationMs = track.metadata["durationMs"]?.toLongOrNull()
+                            ?: track.metadata["duration"]?.toLongOrNull()
+                            ?: 0L
+                        currentTrackName = title
+                        if (durationMs > 0) currentTrackDurationMs = durationMs
+                        updateMediaSessionMetadata(
+                            track.path,
+                            track.metadata["coverPath"],
+                            title,
+                            artist,
+                            durationMs
+                        )
+                        if (isServiceStarted) {
+                            updateNotification(isPlaying = GlobalUtils.isPlaying.value)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Track notification update error", e)
+                    }
+                }
+            }
+        }
+
         serviceScope.launch {
             GlobalUtils.isPlaying.collectLatest { playing ->
                 syncVolumeModeWithDevice()
@@ -312,7 +346,14 @@ class AudioPlaybackService : Service() {
                 // Загружаем реальную длительность — она доступна сразу после nativeInit()
                 val durationMs = GlobalUtils.getCurrentTrackDurationMs()
                 currentTrackDurationMs = durationMs
-                updateMediaSessionMetadata(fileName, artist, durationMs)
+                val track = PlayerController.currentTrack.value
+                updateMediaSessionMetadata(
+                    track?.path,
+                    track?.metadata?.get("coverPath"),
+                    fileName,
+                    artist,
+                    durationMs
+                )
                 startPositionUpdateLoop()
             }
 
@@ -326,7 +367,14 @@ class AudioPlaybackService : Service() {
                 currentTrackName = fileName
 
                 startForegroundWithNotification()
-                updateMediaSessionMetadata(fileName, artist, durationMs = 0L)
+                val playTrack = PlayerController.currentTrack.value
+                updateMediaSessionMetadata(
+                    playTrack?.path ?: filePath,
+                    playTrack?.metadata?.get("coverPath"),
+                    fileName,
+                    artist,
+                    0L
+                )
                 startPositionUpdateLoop()
                 startPlayback(filePath, fileName, deviceId, startPos)
             }
@@ -434,7 +482,14 @@ class AudioPlaybackService : Service() {
                 if (durationMs > 0) {
                     currentTrackDurationMs = durationMs
                     val artist = GlobalUtils.getCurrentArtist()
-                    updateMediaSessionMetadata(fileName, artist, durationMs)
+                    val track = PlayerController.currentTrack.value
+                    updateMediaSessionMetadata(
+                        track?.path ?: filePath,
+                        track?.metadata?.get("coverPath"),
+                        fileName,
+                        artist,
+                        durationMs
+                    )
                 }
             } else {
                 Log.e(TAG, "playAudioFile failed")
@@ -716,17 +771,23 @@ class AudioPlaybackService : Service() {
         mediaSession.isActive = true
     }
 
-    private fun updateMediaSessionMetadata(title: String, artist: String, durationMs: Long) {
+    private fun updateMediaSessionMetadata(
+        trackPath: String?,
+        coverPath: String?,
+        title: String,
+        artist: String,
+        durationMs: Long
+    ) {
         serviceScope.launch {
             val coverBitmap = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 try {
-                    GlobalUtils.getCurrentAudioFile()?.path?.let { path ->
-                        if (NativeAudioPlayer.nativeHasCoverArt(path)) {
-                            NativeAudioPlayer.nativeGetCoverArt(path)?.let { bytes ->
-                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }
-                        } else null
-                    }
+                    if (trackPath != null) {
+                        ImageUtils.getCoverBitmap(
+                            applicationContext,
+                            trackPath,
+                            coverPath
+                        )
+                    } else null
                 } catch (_: Exception) { null }
             }
 

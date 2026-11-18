@@ -838,7 +838,7 @@ fun ContentSettings(onBack: () -> Unit) {
                                     folders.flatMap { f -> GlobalUtils.getAudioFiles(f).map { it.path } }
                                 }
                                 GlobalUtils.cleanupOrphanedTracks(allValidPaths)
-                                PlayerController.restoreFromDb(context)
+                                PlayerController.restoreFromDb(context, forceRefresh = true)
                             } finally {
                                 isScanning = false
                             }

@@ -60,6 +60,9 @@ object PlayerController {
     @Volatile
     private var pausedPositionMs: Long = 0L
 
+    @Volatile
+    private var hasRestoredFromDb = false
+
     private val mutex = Mutex()
 
     fun setTrackList(tracks: List<AudioFile>) {
@@ -522,7 +525,12 @@ object PlayerController {
         }
     }
 
-    suspend fun restoreFromDb(context: Context) {
+    suspend fun restoreFromDb(context: Context, forceRefresh: Boolean = false) {
+        // Activity re-creation (rotation) must not re-read the whole library and
+        // must not reset the current track/queue.
+        if (hasRestoredFromDb && !forceRefresh && _libraryTracks.value.isNotEmpty()) {
+            return
+        }
         val db = AppDatabase.getDatabase(context)
         val allTracks = withContext(Dispatchers.IO) {
             db.audioMetadataDao().getAllAudioFilesByName().map { entity ->
@@ -560,6 +568,7 @@ object PlayerController {
         }
 
         refreshFavoritesAndPlaylists(context)
+        hasRestoredFromDb = true
     }
 
     fun hasNext(): Boolean {

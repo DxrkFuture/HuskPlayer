@@ -58,6 +58,9 @@ import com.dxrkfuture.usbhuskplayer.Utils.PlaylistSummary
 import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberDark
 import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberLight
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,9 +79,16 @@ private val libraryTabs = listOf("Треки", "Избранное", "Плейл
  * Remembers the Tracks tab scroll position so leaving the tab/screen and
  * coming back does not jump the list back to the top.
  */
-private object LibraryScrollMemory {
+object LibraryScrollMemory {
     var tracksIndex: Int = 0
     var tracksOffset: Int = 0
+
+    private val _scrollToCurrentTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val scrollToCurrentTrigger = _scrollToCurrentTrigger.asSharedFlow()
+
+    fun requestScrollToCurrentOrTop() {
+        _scrollToCurrentTrigger.tryEmit(Unit)
+    }
 }
 
 @Composable
@@ -206,6 +216,16 @@ private fun TracksTabContent(
         derivedStateOf {
             currentIndex < 0 ||
                 listState.layoutInfo.visibleItemsInfo.any { it.index == currentIndex }
+        }
+    }
+
+    // Re-tapping the Library tab: scroll to the playing track (or to the top).
+    LaunchedEffect(displayedTracks, currentTrackPath) {
+        LibraryScrollMemory.scrollToCurrentTrigger.collectLatest {
+            val idx = if (currentTrackPath != null) {
+                displayedTracks.indexOfFirst { it.path == currentTrackPath }
+            } else -1
+            listState.animateScrollToItem(if (idx >= 0) idx else 0)
         }
     }
 
