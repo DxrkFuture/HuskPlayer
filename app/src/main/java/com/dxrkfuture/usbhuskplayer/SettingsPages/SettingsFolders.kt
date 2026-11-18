@@ -211,6 +211,16 @@ fun SettingsFolders(
                     logDebug("Папка $folderPath завершена. Обработано: $folderFileCount файлов")
                 }
 
+                // Шаг 4: Очистка БД от треков, которых больше нет ни в одной папке.
+                // Делаем это ОДИН раз после сканирования всех папок, иначе треки
+                // первой папки удаляются при сканировании второй.
+                val allValidPaths = withContext(Dispatchers.IO) {
+                    musicFolders.flatMap { folder ->
+                        GlobalUtils.getAudioFiles(folder).map { it.path }
+                    }
+                }
+                GlobalUtils.cleanupOrphanedTracks(allValidPaths)
+
                 // Завершение
                 scanProgress = 1f
                 processedFiles = totalFiles
@@ -334,18 +344,19 @@ fun SettingsFolders(
                         scope.launch {
                             isSaving = true
                             try {
-                                withContext(Dispatchers.IO) {
+                                val newSettings = withContext(Dispatchers.IO) {
                                     db.musicFolderDao().deleteAll()
                                     musicFolders.forEach { folder ->
                                         db.musicFolderDao().insert(MusicFolder(folder))
                                     }
+                                    val existing = db.appSettingsDao().getSettings()
+                                    val updated = (existing ?: AppSettings()).copy(
+                                        musicFolder = musicFolders.firstOrNull() ?: ""
+                                    )
+                                    db.appSettingsDao().saveSettings(updated)
+                                    updated
                                 }
-
-                                onSave(AppSettings(
-                                    deviceId = "",
-                                    musicFolder = if (musicFolders.isNotEmpty()) musicFolders.first() else "",
-                                    lastPlayedFile = ""
-                                ))
+                                onSave(newSettings)
 
                                 Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {

@@ -78,14 +78,18 @@ fun SearchScreen(
         }
     }
 
-    val results = remember(trackList, query) {
-        if (query.isBlank()) emptyList()
-        else {
-            val q = query.trim().lowercase()
+    val results by produceState(initialValue = emptyList<AudioFile>(), trackList, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        kotlinx.coroutines.delay(150L)
+        value = withContext(Dispatchers.Default) {
             trackList.filter { t ->
                 t.name.lowercase().contains(q) ||
-                        (t.metadata["artist"]?.lowercase()?.contains(q) == true) ||
-                        (t.metadata["album"]?.lowercase()?.contains(q) == true)
+                    (t.metadata["artist"]?.lowercase()?.contains(q) == true) ||
+                    (t.metadata["album"]?.lowercase()?.contains(q) == true)
             }
         }
     }

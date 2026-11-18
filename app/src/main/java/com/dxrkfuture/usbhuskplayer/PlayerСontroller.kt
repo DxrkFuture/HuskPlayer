@@ -113,6 +113,10 @@ object PlayerController {
         deviceId: String,
         context: Context
     ): Boolean = mutex.withLock {
+        if (_currentTrack.value?.path == track.path && isPlaying.value) {
+            return@withLock true
+        }
+
         pausedTrackPath = null
         pausedPositionMs = 0L
 
@@ -136,6 +140,10 @@ object PlayerController {
 
     suspend fun play(track: AudioFile, deviceId: String, context: Context): Boolean =
         mutex.withLock {
+            if (_currentTrack.value?.path == track.path && isPlaying.value) {
+                return@withLock true
+            }
+
             pausedTrackPath = null
             pausedPositionMs = 0L
 
@@ -204,6 +212,15 @@ object PlayerController {
                 result
             }
         }
+
+    suspend fun pause(): Boolean = mutex.withLock {
+        if (!isPlaying.value) return@withLock true
+        val currentPos = GlobalUtils.getCurrentPositionMs()
+        pausedTrackPath = _currentTrack.value?.path
+        pausedPositionMs = currentPos
+        withContext(Dispatchers.IO) { GlobalUtils.pausePlayback() }
+        true
+    }
 
     suspend fun playNext(deviceId: String, context: Context): Boolean =
         mutex.withLock {
@@ -416,6 +433,7 @@ object PlayerController {
             val db = AppDatabase.getDatabase(context)
             db.audioMetadataDao().delete(track.path)
             db.favoriteTrackDao().delete(track.path)
+            db.playlistDao().removeTrackFromAllPlaylists(track.path)
             CoverFileManager.deleteCover(context, track.path)
             if (deleteFile) {
                 try {
@@ -425,6 +443,8 @@ object PlayerController {
                 }
             }
         }
+
+        refreshFavoritesAndPlaylists(context)
 
         _favoritePaths.value = _favoritePaths.value - track.path
         _libraryTracks.value = _libraryTracks.value.filterNot { it.path == track.path }

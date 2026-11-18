@@ -834,6 +834,10 @@ fun ContentSettings(onBack: () -> Unit) {
                                         onBatchProcessed = {}
                                     )
                                 }
+                                val allValidPaths = withContext(Dispatchers.IO) {
+                                    folders.flatMap { f -> GlobalUtils.getAudioFiles(f).map { it.path } }
+                                }
+                                GlobalUtils.cleanupOrphanedTracks(allValidPaths)
                                 PlayerController.restoreFromDb(context)
                             } finally {
                                 isScanning = false

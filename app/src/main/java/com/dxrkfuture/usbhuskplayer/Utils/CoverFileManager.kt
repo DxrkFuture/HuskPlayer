@@ -112,9 +112,10 @@ object CoverFileManager {
     }
 
     // Получение директории для обложек
+    // filesDir, а не cacheDir: cache может быть очищен системой в любой момент,
+    // после чего обложки пропадают из библиотеки до повторного сканирования.
     private fun getCoversDir(context: Context): File {
-        val cacheDir = context.cacheDir ?: context.filesDir
-        val coversDir = File(cacheDir, COVERS_DIR)
+        val coversDir = File(context.filesDir, COVERS_DIR)
         if (!coversDir.exists()) {
             coversDir.mkdirs()
         }
@@ -175,10 +176,13 @@ object CoverFileManager {
     fun getCoverPath(context: Context, audioPath: String): String? {
         return try {
             val coversDir = getCoversDir(context)
-            // Ищем файл с хэшем пути аудиофайла (любое расширение)
             val hash = audioPath.hashCode().toString(16)
-            val files = coversDir.listFiles()
-            files?.find { it.nameWithoutExtension == hash }?.absolutePath
+            val exts = arrayOf(".jpg", ".png", ".webp", ".gif", ".bmp")
+            for (ext in exts) {
+                val f = File(coversDir, "$hash$ext")
+                if (f.exists()) return f.absolutePath
+            }
+            null
         } catch (e: Exception) {
             logError("Error getting cover path for $audioPath", e)
             null

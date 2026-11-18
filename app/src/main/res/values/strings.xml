@@ -197,8 +197,8 @@
     <string name="save_error">Save error: %1$s</string>
     <string name="buffer_settings">Buffer Settings</string>
     <string name="buffer_size_label">Buffer Size</string>
-    <string name="buffer_size_hint">Enter buffer size (512–65536)</string>
-    <string name="buffer_size_description">Thread queue size for FFmpeg (512–65536). Higher values can prevent underruns but increase latency.</string>
+    <string name="buffer_size_hint">Enter buffer size in milliseconds (50–2000)</string>
+    <string name="buffer_size_description">Output ring buffer size in milliseconds (50–2000). Higher values can prevent underruns but increase latency.</string>
 
     <!-- Common -->
     <string name="back">Back</string>

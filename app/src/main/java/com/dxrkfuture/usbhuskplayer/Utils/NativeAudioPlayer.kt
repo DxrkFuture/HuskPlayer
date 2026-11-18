@@ -4,7 +4,6 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.os.Build
-import java.io.File
 
 class NativeAudioPlayer {
     companion object {
@@ -95,6 +94,7 @@ class NativeAudioPlayer {
     private var isInitialized = false
     private var usbHandle: Long = 0
     private var usbConnection: UsbDeviceConnection? = null
+    private var ownsUsbConnection = false
 
     // FIX #4: НЕ закрываем usbConnection здесь.
     // GlobalUtils хранит activeUsbConnection и управляет его жизненным циклом.
@@ -104,6 +104,7 @@ class NativeAudioPlayer {
     // при смене устройства или выходе из приложения.
     fun setUsbConnection(connection: UsbDeviceConnection) {
         usbConnection = connection
+        ownsUsbConnection = false
     }
 
     fun initialize(
@@ -115,7 +116,6 @@ class NativeAudioPlayer {
         targetBitDepth: Int = 0,
         startPositionMs: Long = 0L
     ): Boolean {
-        copyFfmpegLibs(context)
         isInitialized = nativeInit(
             audioFile.path, deviceId,
             targetSampleRate, targetChannels, targetBitDepth,
@@ -180,6 +180,7 @@ class NativeAudioPlayer {
         }
         // Не закрываем usbConnection — GlobalUtils.closeActiveUsbConnection() делает это
         usbConnection = null
+        ownsUsbConnection = false
         usbHandle = 0
     }
 
@@ -198,6 +199,7 @@ class NativeAudioPlayer {
         }
 
         usbConnection = connection
+        ownsUsbConnection = true
 
         val fd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             connection.fileDescriptor ?: -1
@@ -243,8 +245,11 @@ class NativeAudioPlayer {
             nativeCloseUsbDevice(usbHandle)
             usbHandle = 0
         }
-        usbConnection?.close()
+        if (ownsUsbConnection) {
+            usbConnection?.close()
+        }
         usbConnection = null
+        ownsUsbConnection = false
     }
 
     fun setUsbVolume(handle: Long, controlName: String, channel: String, volumePercent: Int): Boolean {
@@ -260,21 +265,6 @@ class NativeAudioPlayer {
     fun getUsbVolumeChannels(handle: Long): Map<String, Map<String, Int>> {
         return if (handle != 0L) nativeGetUsbVolumeChannels(handle) ?: emptyMap()
         else emptyMap()
-    }
-
-    private fun copyFfmpegLibs(context: Context) {
-        val libsDir = File(context.applicationInfo.nativeLibraryDir)
-        val assetLibs = arrayOf(
-            "libavcodec.so", "libavformat.so",
-            "libswresample.so", "libavfilter.so", "libavutil.so"
-        )
-        assetLibs.forEach { libName ->
-            try {
-                context.assets.open(libName).use { input ->
-                    File(libsDir, libName).outputStream().use { output -> input.copyTo(output) }
-                }
-            } catch (e: Exception) { /* Already exist */ }
-        }
     }
 
     fun testDecodeFile(filePath: String, maxSamples: Int = 1024): ByteArray? {

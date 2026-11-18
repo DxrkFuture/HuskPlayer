@@ -1,6 +1,7 @@
 package com.dxrkfuture.usbhuskplayer
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -88,7 +89,7 @@ fun PlaybackSeekBar(
             if (isPlaying) {
                 animatable.animateTo(
                     targetFractionState.floatValue,
-                    animationSpec = tween(600)
+                    animationSpec = tween(durationMillis = 420, easing = LinearEasing)
                 )
             } else {
                 val currentPos = GlobalUtils.getCurrentPositionMs()

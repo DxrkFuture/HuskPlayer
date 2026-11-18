@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <atomic>
+#include <mutex>
 #include <aaudio/AAudio.h>
 #include "config.h"
 #include "libusb.h"
@@ -55,9 +56,12 @@ private:
     std::atomic<int>                 aaudioFadeOutTotal_{0};
     std::atomic<bool>                aaudioAudible_{false};
 
+    // Защищает aaudioRingBuf_ от гонки writeAAudio() ↔ closeAAudio() ↔ callback
+    std::mutex                       aaudioRingMutex_;
+
     AudioOutputConfig config_;
-    bool              isOpen_      = false;
-    OutputMode        currentMode_ = OutputMode::MODE_LIBUSB;
+    std::atomic<bool>       isOpen_{false};
+    std::atomic<OutputMode> currentMode_{OutputMode::MODE_LIBUSB};
 
     bool    openLibUsb();
     void    closeLibUsb();

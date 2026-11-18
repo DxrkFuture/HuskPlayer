@@ -147,7 +147,7 @@ static void apply_dsp_to_active_filter() {
 // SWR не поддерживает AV_SAMPLE_FMT_S24_3LE нативно.
 // Когда DAC хочет S24_3LE, SWR выдаёт S32, фильтр обрабатывает как S32,
 // а затем мы конвертируем S32→S24_3LE вручную перед записью в ring_buf.
-static bool g_need_s24_3le_pack = false;
+static std::atomic<bool> g_need_s24_3le_pack{false};
 
 // Live pipeline snapshot — updated in nativeInit, read by nativeGetPipelineInfo
 static int  g_pipe_file_rate     = 0;
@@ -249,7 +249,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         jlong startPositionMs) {
 
     g_stop_requested.store(false, std::memory_order_relaxed);
-    g_need_s24_3le_pack = false;  // сбрасываем флаг конвертации
+    g_need_s24_3le_pack.store(false, std::memory_order_release);  // сбрасываем флаг конвертации
 
     std::lock_guard<std::mutex> _lock(g_native_mutex);
 
@@ -364,25 +364,25 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
             switch (actualFmt->format_type) {
                 case UsbAudioFormatType::PCM_S16_LE:
                     dacFmt = AV_SAMPLE_FMT_S16;
-                    g_need_s24_3le_pack = false;
+                    g_need_s24_3le_pack.store(false, std::memory_order_release);
                     break;
                 case UsbAudioFormatType::PCM_S24_3LE:
                     dacFmt = AV_SAMPLE_FMT_S32;
-                    g_need_s24_3le_pack = true;
+                    g_need_s24_3le_pack.store(true, std::memory_order_release);
                     LOGI("nativeInit: S24_3LE DAC — SWR→S32, post-filter S32→S24_3LE conversion enabled");
                     break;
                 case UsbAudioFormatType::PCM_S24_LE:
                 case UsbAudioFormatType::PCM_S32_LE:
                     dacFmt = AV_SAMPLE_FMT_S32;
-                    g_need_s24_3le_pack = false;
+                    g_need_s24_3le_pack.store(false, std::memory_order_release);
                     break;
                 case UsbAudioFormatType::PCM_F32:
                     dacFmt = AV_SAMPLE_FMT_FLT;
-                    g_need_s24_3le_pack = false;
+                    g_need_s24_3le_pack.store(false, std::memory_order_release);
                     break;
                 default:
                     dacFmt = av_get_packed_sample_fmt(info.format);
-                    g_need_s24_3le_pack = false;
+                    g_need_s24_3le_pack.store(false, std::memory_order_release);
                     break;
             }
 
@@ -439,7 +439,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
                     LOGI("SWR configured: file %d Hz %s → DAC %d Hz %s%s",
                          info.sampleRate, av_get_sample_fmt_name(info.format),
                          dacRate,         av_get_sample_fmt_name(dacFmt),
-                         g_need_s24_3le_pack ? " (+S32→S24_3LE)" : "");
+                         g_need_s24_3le_pack.load(std::memory_order_acquire) ? " (+S32→S24_3LE)" : "");
                 }
             } else {
                 g_pipe_swr_active = false;
@@ -542,7 +542,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
     // FIX #2: конвертация S32→S24_3LE после фильтра.
     // Выполняется только когда DAC хочет S24_3LE (g_need_s24_3le_pack == true).
     // Фильтр обработал данные как S32 (корректно), теперь упаковываем в wire-формат.
-    if (g_need_s24_3le_pack && !filteredBuffer.empty()) {
+    if (g_need_s24_3le_pack.load(std::memory_order_acquire) && !filteredBuffer.empty()) {
         std::vector<uint8_t> packed;
         convert_s32_to_s24_3le(filteredBuffer, packed);
         filteredBuffer = std::move(packed);
@@ -563,20 +563,26 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeDecodeAndPlay(
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
         JNIEnv* /*env*/, jobject /*thiz*/, jlong positionMs) {
+    std::shared_ptr<AudioDecoder> decoder;
+    std::shared_ptr<AudioOutput>  output;
+    {
+        std::lock_guard<std::mutex> _lock(g_native_mutex);
+        decoder = g_decoder;
+        output  = g_output;
+    }
 
-    if (!g_decoder) {
+    if (!decoder) {
         LOGE("Decoder not initialized");
         return JNI_FALSE;
     }
 
     LOGD("Seek requested: %ld ms", positionMs);
 
-    if (g_output && g_output->isOpen()) {
+    if (output && output->isOpen()) {
         g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
         g_seek_requested.store(true, std::memory_order_release);
     } else {
-        bool ok = g_decoder->seekTo(positionMs);
-        return ok ? JNI_TRUE : JNI_FALSE;
+        return decoder->seekTo(positionMs) ? JNI_TRUE : JNI_FALSE;
     }
 
     return JNI_TRUE;
@@ -629,7 +635,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
     std::lock_guard<std::mutex> _lock(g_native_mutex);
     LOGD("nativeCleanup: releasing all resources");
     g_stop_requested.store(false, std::memory_order_relaxed);
-    g_need_s24_3le_pack = false;
+    g_need_s24_3le_pack.store(false, std::memory_order_release);
     g_pipe_file_rate = g_pipe_file_bits = g_pipe_dac_rate = g_pipe_dac_bits = 0;
     g_pipe_swr_active = false;
     g_pipe_file_fmt[0] = g_pipe_dac_fmt[0] = g_pipe_dac_name[0] = '\0';
@@ -651,8 +657,13 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetVolume(
     const char* device = env->GetStringUTFChars(jDevice, nullptr);
     bool result = false;
 
-    if (g_output && g_output->isOpen()) {
-        result = g_output->setVolume(std::string(device), volumePercent);
+    std::shared_ptr<AudioOutput> activeOutput;
+    {
+        std::lock_guard<std::mutex> _lock(g_native_mutex);
+        activeOutput = g_output;
+    }
+    if (activeOutput && activeOutput->isOpen()) {
+        result = activeOutput->setVolume(std::string(device), volumePercent);
     }
 
     std::string deviceStr(device);
@@ -1017,8 +1028,13 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetLimiter(
 extern "C" JNIEXPORT jint JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFilterVolume(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-    if (!g_filter) return g_pending_volume.load(std::memory_order_relaxed);
-    return (jint)g_filter->getVolume();
+    std::shared_ptr<AudioFilter> filter;
+    {
+        std::lock_guard<std::mutex> _lock(g_native_mutex);
+        filter = g_filter;
+    }
+    if (!filter) return g_pending_volume.load(std::memory_order_relaxed);
+    return (jint)filter->getVolume();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1068,32 +1084,30 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
     jni_put_string(env, map, "dacName",    dacName);
 
     jni_put_int(env, map, "swrActive", g_pipe_swr_active ? 1 : 0);
-    jni_put_int(env, map, "s24Pack",   g_need_s24_3le_pack ? 1 : 0);
+    jni_put_int(env, map, "s24Pack",   g_need_s24_3le_pack.load(std::memory_order_acquire) ? 1 : 0);
 
     // Rates the DAC actually advertised (unique, sorted) — explains unexpected SWR
-    if (g_output) {
-        if (_lock.owns_lock() && g_output) {
-            const std::vector<UsbAudioFormat> *fmts = g_output->getAvailableFormats();
-            if (fmts && !fmts->empty()) {
-                std::vector<int> rates;
-                for (const auto &f: *fmts) {
-                    if (f.is_dsd) continue;
-                    if (std::find(rates.begin(), rates.end(), f.sample_rate) == rates.end())
-                        rates.push_back(f.sample_rate);
-                }
-                std::sort(rates.begin(), rates.end());
-                std::string list;
-                for (size_t i = 0; i < rates.size(); ++i) {
-                    if (i) list += ", ";
-                    char buf[24];
-                    if (rates[i] % 1000 == 0)
-                        snprintf(buf, sizeof(buf), "%dk", rates[i] / 1000);
-                    else
-                        snprintf(buf, sizeof(buf), "%.1fk", rates[i] / 1000.0);
-                    list += buf;
-                }
-                jni_put_string(env, map, "availableFormats", list);
+    if (_lock.owns_lock() && g_output) {
+        const std::vector<UsbAudioFormat> *fmts = g_output->getAvailableFormats();
+        if (fmts && !fmts->empty()) {
+            std::vector<int> rates;
+            for (const auto &f: *fmts) {
+                if (f.is_dsd) continue;
+                if (std::find(rates.begin(), rates.end(), f.sample_rate) == rates.end())
+                    rates.push_back(f.sample_rate);
             }
+            std::sort(rates.begin(), rates.end());
+            std::string list;
+            for (size_t i = 0; i < rates.size(); ++i) {
+                if (i) list += ", ";
+                char buf[24];
+                if (rates[i] % 1000 == 0)
+                    snprintf(buf, sizeof(buf), "%dk", rates[i] / 1000);
+                else
+                    snprintf(buf, sizeof(buf), "%.1fk", rates[i] / 1000.0);
+                list += buf;
+            }
+            jni_put_string(env, map, "availableFormats", list);
         }
     }
     {

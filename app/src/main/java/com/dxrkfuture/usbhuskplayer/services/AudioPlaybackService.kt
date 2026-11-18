@@ -186,6 +186,7 @@ class AudioPlaybackService : Service() {
     private var hasAudioFocus: Boolean = false
     private var lastStartId: Int = 0
     private var volumeBeforeDuck: Int = 100
+    private var isDucked: Boolean = false
     // Флаг: воспроизведение было активно до LOSS_TRANSIENT.
     // При AUDIOFOCUS_GAIN — возобновляем только если пауза была вынужденной.
     private var pausedForTransientLoss: Boolean = false
@@ -251,6 +252,24 @@ class AudioPlaybackService : Service() {
             noisyReceiver,
             android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         )
+
+        // Автопереключение треков живёт в сервисе, а не в Activity: иначе оно
+        // умирает при закрытии Activity / повороте экрана.
+        GlobalUtils.onPlaybackCompleted = {
+            serviceScope.launch {
+                val devId = GlobalUtils.getCurrentDeviceId() ?: ""
+                PlayerController.handleTrackCompleted(devId, applicationContext)
+            }
+        }
+
+        // Push pause/seek position changes to the MediaSession/notification
+        // immediately instead of waiting for the next polling tick.
+        GlobalUtils.onPlaybackStateSync = { playing, posMs ->
+            serviceScope.launch {
+                updateMediaSessionState(playing, posMs)
+                updateNotification(isPlaying = playing)
+            }
+        }
 
         serviceScope.launch {
             GlobalUtils.isPlaying.collectLatest { playing ->
@@ -370,6 +389,8 @@ class AudioPlaybackService : Service() {
 
         releaseAudioFocus()
         mediaSession.release()
+        GlobalUtils.onPlaybackCompleted = null
+        GlobalUtils.onPlaybackStateSync = null
         try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
 
         // stopPlayback запускаем на отдельном scope, т.к. serviceScope будет cancelled.
@@ -423,10 +444,8 @@ class AudioPlaybackService : Service() {
     }
 
     private fun handlePause() {
-        val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
         serviceScope.launch {
-            PlayerController.togglePlayPause(deviceId, applicationContext)
-            // Уведомление обновится автоматически через collectLatest(isPlaying)
+            PlayerController.pause()
         }
     }
 
@@ -537,18 +556,27 @@ class AudioPlaybackService : Service() {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (!isUsb) {
+                if (!isUsb && !isDucked) {
                     volumeBeforeDuck = GlobalUtils.getFilterVolume()
-                    NativeAudioPlayer.nativeSetFilterVolume(35)
+                    isDucked = true
+                    NativeAudioPlayer.nativeSetFilterVolume(
+                        (volumeBeforeDuck * 0.35f).toInt().coerceAtLeast(10)
+                    )
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                if (!isUsb) {
-                    NativeAudioPlayer.nativeSetFilterVolume(100)
+                if (!isUsb && isDucked) {
+                    isDucked = false
+                    NativeAudioPlayer.nativeSetFilterVolume(volumeBeforeDuck)
                 }
                 if (pausedForTransientLoss) {
                     pausedForTransientLoss = false
-                    handlePause()
+                    val deviceId = GlobalUtils.getCurrentDeviceId() ?: return
+                    serviceScope.launch {
+                        if (!GlobalUtils.isPlaying.value) {
+                            PlayerController.togglePlayPause(deviceId, applicationContext)
+                        }
+                    }
                 }
             }
         }
@@ -689,29 +717,33 @@ class AudioPlaybackService : Service() {
     }
 
     private fun updateMediaSessionMetadata(title: String, artist: String, durationMs: Long) {
-        val coverBitmap = try {
-            GlobalUtils.getCurrentAudioFile()?.path?.let { path ->
-                if (NativeAudioPlayer.nativeHasCoverArt(path)) {
-                    NativeAudioPlayer.nativeGetCoverArt(path)?.let { bytes ->
-                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        serviceScope.launch {
+            val coverBitmap = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                try {
+                    GlobalUtils.getCurrentAudioFile()?.path?.let { path ->
+                        if (NativeAudioPlayer.nativeHasCoverArt(path)) {
+                            NativeAudioPlayer.nativeGetCoverArt(path)?.let { bytes ->
+                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }
+                        } else null
                     }
-                } else null
+                } catch (_: Exception) { null }
             }
-        } catch (_: Exception) { null }
 
-        mediaSession.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-                .putLong(
-                    MediaMetadataCompat.METADATA_KEY_DURATION,
-                    if (durationMs > 0) durationMs else -1L
-                )
-                .apply {
-                    coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it) }
-                }
-                .build()
-        )
+            mediaSession.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                    .putLong(
+                        MediaMetadataCompat.METADATA_KEY_DURATION,
+                        if (durationMs > 0) durationMs else -1L
+                    )
+                    .apply {
+                        coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it) }
+                    }
+                    .build()
+            )
+        }
     }
 
     /**
@@ -731,7 +763,10 @@ class AudioPlaybackService : Service() {
         }
     }
 
-    private fun updateMediaSessionState(isPlaying: Boolean) {
+    private fun updateMediaSessionState(
+        isPlaying: Boolean,
+        positionMs: Long = currentPositionMs()
+    ) {
         val state   = if (isPlaying) PlaybackStateCompat.STATE_PLAYING
         else           PlaybackStateCompat.STATE_PAUSED
         val actions = PlaybackStateCompat.ACTION_PLAY or
@@ -744,7 +779,7 @@ class AudioPlaybackService : Service() {
 
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
-                .setState(state, currentPositionMs(), 1.0f, SystemClock.elapsedRealtime())
+                .setState(state, positionMs, 1.0f, SystemClock.elapsedRealtime())
                 .setActions(actions)
                 .build()
         )

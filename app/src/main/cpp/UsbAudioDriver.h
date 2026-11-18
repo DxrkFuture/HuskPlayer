@@ -335,5 +335,5 @@ private:
 
     static void transfer_callback(libusb_transfer* transfer);
     static void feedback_callback(libusb_transfer* transfer);
-    std::atomic<bool> stopping_{false};
+    std::mutex stop_mutex_;
 };

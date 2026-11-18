@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -69,6 +71,15 @@ private enum class LibrarySort(val label: String) {
 }
 
 private val libraryTabs = listOf("Треки", "Избранное", "Плейлисты")
+
+/**
+ * Remembers the Tracks tab scroll position so leaving the tab/screen and
+ * coming back does not jump the list back to the top.
+ */
+private object LibraryScrollMemory {
+    var tracksIndex: Int = 0
+    var tracksOffset: Int = 0
+}
 
 @Composable
 fun LibraryScreen(
@@ -139,8 +150,20 @@ private fun TracksTabContent(
     val scope = rememberCoroutineScope()
     val allTracks by PlayerController.libraryTracks.collectAsState()
     val currentTrack by PlayerController.currentTrack.collectAsState()
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = LibraryScrollMemory.tracksIndex,
+        initialFirstVisibleItemScrollOffset = LibraryScrollMemory.tracksOffset
+    )
     val bottomPadding = LocalBottomContentPadding.current
+
+    // Persist the visible position while the user scrolls.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (idx, off) ->
+                LibraryScrollMemory.tracksIndex = idx
+                LibraryScrollMemory.tracksOffset = off
+            }
+    }
 
     var sortMode by rememberSaveable { mutableStateOf(LibrarySort.NAME) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -171,6 +194,18 @@ private fun TracksTabContent(
                 val bits = track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
                 sr.toLong() * bits.coerceAtLeast(16)
             }
+        }
+    }
+
+    val currentTrackPath = currentTrack?.path
+    val currentIndex = remember(displayedTracks, currentTrackPath) {
+        if (currentTrackPath == null) -1
+        else displayedTracks.indexOfFirst { it.path == currentTrackPath }
+    }
+    val isCurrentVisible by remember(currentIndex) {
+        derivedStateOf {
+            currentIndex < 0 ||
+                listState.layoutInfo.visibleItemsInfo.any { it.index == currentIndex }
         }
     }
 
@@ -385,6 +420,33 @@ private fun TracksTabContent(
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
                         )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = bottomPadding + 12.dp)
+                    ) {
+                        AnimatedVisibility(
+                            visible = currentIndex >= 0 && !isCurrentVisible,
+                            enter = fadeIn() + scaleIn(),
+                            exit = fadeOut() + scaleOut()
+                        ) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    if (currentIndex >= 0) {
+                                        scope.launch {
+                                            listState.animateScrollToItem(currentIndex)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Default.MyLocation,
+                                    contentDescription = "К текущему треку"
+                                )
+                            }
+                        }
                     }
                 }
             }

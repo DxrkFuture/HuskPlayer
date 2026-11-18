@@ -362,6 +362,9 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackPath = :trackPath")
     suspend fun removeTrack(playlistId: Long, trackPath: String)
+
+    @Query("DELETE FROM playlist_tracks WHERE trackPath = :trackPath")
+    suspend fun removeTrackFromAllPlaylists(trackPath: String)
 }
 
 @Dao
@@ -571,7 +574,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "alsa_player_db"
                 )
                     .addMigrations(MIGRATION_14_15)
-                    .fallbackToDestructiveMigration()
+                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { INSTANCE = it }
             }

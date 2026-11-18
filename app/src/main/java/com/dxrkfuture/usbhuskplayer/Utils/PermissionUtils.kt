@@ -10,27 +10,11 @@ import androidx.core.content.ContextCompat
 object PermissionUtils {
     // Проверить разрешение на чтение файлов
     fun checkReadStoragePermissions(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Android 13+ - нужно READ_MEDIA_AUDIO
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+ - нужно MANAGE_EXTERNAL_STORAGE или READ_EXTERNAL_STORAGE
-            Environment.isExternalStorageManager() ||
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.READ_EXTERNAL_STORAGE
-                    ) == PackageManager.PERMISSION_GRANTED
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Android 10 - нужно READ_EXTERNAL_STORAGE
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11+ — для произвольных каталогов через java.io.File
+            // требуется MANAGE_EXTERNAL_STORAGE
+            Environment.isExternalStorageManager()
         } else {
-            // Android 9 и ниже - нужно READ_EXTERNAL_STORAGE
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_EXTERNAL_STORAGE

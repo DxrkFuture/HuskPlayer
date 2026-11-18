@@ -55,30 +55,33 @@ class MediaScannerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val folderPath = intent?.getStringExtra(EXTRA_FOLDER_PATH)
+        if (folderPath.isNullOrBlank()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (isRunning) {
             return START_STICKY
         }
 
         isRunning = true
-
-        val folderPath = intent?.getStringExtra(EXTRA_FOLDER_PATH) ?: return START_STICKY
-        totalFiles = intent.getIntExtra(EXTRA_TOTAL_FILES, 0)
+        totalFiles = intent?.getIntExtra(EXTRA_TOTAL_FILES, 0) ?: 0
 
         // Создаем канал уведомлений (требуется для API 26+)
         createNotificationChannel()
 
         // Показываем уведомление
-        updateNotification("Подготовка к сканированию...", 0, -1)
+        val initialNotification = createNotification("Подготовка к сканированию...", 0, totalFiles)
 
         // Запускаем сервис как foreground service с правильным типом
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
-                createNotification("Подготовка к сканированию...", 0, -1),
+                initialNotification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
             )
         } else {
-            startForeground(NOTIFICATION_ID, createNotification("Подготовка к сканированию...", 0, -1))
+            startForeground(NOTIFICATION_ID, initialNotification)
         }
 
         // Запускаем сканирование в фоне
@@ -106,6 +109,12 @@ class MediaScannerService : Service() {
                     scanSingleFolder(folder, totalFiles)
                 }
 
+                // Очистка БД от треков, которых больше нет ни в одной папке
+                val allValidPaths = folders.flatMap { f ->
+                    GlobalUtils.getAudioFiles(f).map { it.path }
+                }
+                GlobalUtils.cleanupOrphanedTracks(allValidPaths)
+
                 // Завершение сканирования
                 updateNotification("Сканирование завершено", 100, totalFiles)
                 delay(3000) // Даем время увидеть завершение
@@ -119,6 +128,7 @@ class MediaScannerService : Service() {
                 e.printStackTrace()
                 delay(2000)
             } finally {
+                isRunning = false
                 stopSelf()
             }
         }
@@ -262,21 +272,15 @@ class MediaScannerService : Service() {
     }
 
     private fun updateNotification(text: String, progress: Int, totalFiles: Int) {
-        val notification = createNotification(text, progress, totalFiles)
-        if (ActivityCompat.checkSelfPermission(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(
                 this,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            // TODO: Consider calling
-            //    ActivityCompat#requestPermissions
-            // here to request the missing permissions, and then overriding
-            //   public void onRequestPermissionsResult(int requestCode, String[] permissions,
-            //                                          int[] grantResults)
-            // to handle the case where the user grants the permission. See the documentation
-            // for ActivityCompat#requestPermissions for more details.
             return
         }
+        val notification = createNotification(text, progress, totalFiles)
         NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
     }
 

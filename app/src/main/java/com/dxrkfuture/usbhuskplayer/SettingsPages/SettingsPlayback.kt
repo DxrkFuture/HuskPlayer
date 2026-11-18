@@ -54,7 +54,7 @@ fun SettingsPlayback(
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    var bufferSize by remember { mutableStateOf("1024") }
+    var bufferSize by remember { mutableStateOf("1000") }
     var expandedCategory by remember { mutableStateOf<Int?>(null) }
 
     // Функция загрузки устройств (перемещена из LaunchedEffect)
@@ -63,7 +63,7 @@ fun SettingsPlayback(
             isRefreshing = true
             errorMessage = null
             try {
-                audioDevices = GlobalUtils.getAudioDevices()
+                audioDevices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
                 // Восстанавливаем выбранное устройство
                 val savedDeviceId = withContext(Dispatchers.IO) {
                     db.appSettingsDao().getSettings()?.deviceId
@@ -224,19 +224,14 @@ fun SettingsPlayback(
                             scope.launch(Dispatchers.IO) {
                                 isSaving = true
                                 try {
-                                    val bufferSizeInt = try {
-                                        bufferSize.toInt().coerceIn(512, 65536)
-                                    } catch (e: NumberFormatException) {
-                                        1024
-                                    }
-
-                                    val newSettings = AppSettings(
-                                        deviceId = selectedDevice?.id ?: "",
-                                        musicFolder = "",
-                                        lastPlayedFile = "",
-                                        bufferSize = bufferSizeInt
+                                    val bufferMs = bufferSize.toIntOrNull()?.coerceIn(50, 2000) ?: 1000
+                                    val existing = db.appSettingsDao().getSettings()
+                                    val newSettings = (existing ?: AppSettings()).copy(
+                                        deviceId = selectedDevice?.id ?: existing?.deviceId.orEmpty(),
+                                        bufferSize = bufferMs
                                     )
                                     db.appSettingsDao().saveSettings(newSettings)
+                                    GlobalUtils.setBufferMs(bufferMs)
 
                                     val resampleSettingsEntity = ResampleSettingsEntity(
                                         id = 0,

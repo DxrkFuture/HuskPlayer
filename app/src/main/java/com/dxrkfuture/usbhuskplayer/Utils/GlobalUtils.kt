@@ -4,7 +4,6 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
-import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,6 +82,12 @@ object GlobalUtils {
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
     @Volatile var onPlaybackCompleted: (() -> Unit)? = null
+
+    /**
+     * Fired whenever playback position/state must be pushed to the system
+     * (notification / MediaSession) immediately — on pause and on seek.
+     */
+    @Volatile var onPlaybackStateSync: ((isPlaying: Boolean, positionMs: Long) -> Unit)? = null
 
     private val playbackThread = java.util.concurrent.Executors
         .newSingleThreadExecutor { r ->
@@ -238,13 +243,21 @@ object GlobalUtils {
             } else {
                 logError("Folder does not exist or is not a directory: $musicFolder")
             }
-            if (audioFiles.isNotEmpty()) {
-                database.audioMetadataDao().cleanupOrphanedEntries(audioFiles.map { it.path })
-            }
         } catch (e: Exception) {
             logError("Error in getAudioFiles", e)
         }
         return@withContext audioFiles.sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * Удаляет из БД записи, которых больше нет ни в одной из просканированных
+     * папок. Вызывать ОДИН раз после сканирования всех папок — иначе удаление
+     * треков первой папки при сканировании второй уничтожает библиотеку.
+     */
+    suspend fun cleanupOrphanedTracks(validPaths: List<String>) = withContext(Dispatchers.IO) {
+        if (validPaths.isNotEmpty()) {
+            database.audioMetadataDao().cleanupOrphanedEntries(validPaths)
+        }
     }
 
     private suspend fun getAudioFilesFromPath(
@@ -364,19 +377,18 @@ object GlobalUtils {
                     if (metadata != null) {
                         logDebug("Got native metadata for: $filePath")
                         val coverData = metadata["coverData"] as? ByteArray
-                        val coverBase64 = coverData?.let { Base64.encodeToString(it, Base64.DEFAULT) }
                         val result = mutableMapOf<String, Any>()
                         metadata.entries.forEach { entry ->
                             when {
-                                entry.key == "coverData" -> { /* skip, handled below */ }
+                                entry.key == "coverData" -> { /* handled below */ }
                                 entry.key == "durationMs" && entry.value is Long -> result[entry.key] = entry.value
                                 entry.value is Int -> result[entry.key] = (entry.value as Int).toLong()
                                 entry.value is String -> result[entry.key] = entry.value
                                 else -> result[entry.key] = entry.value.toString()
                             }
                         }
-                        if (coverBase64 != null) {
-                            result["coverBase64"] = coverBase64
+                        if (coverData != null && coverData.isNotEmpty()) {
+                            result["coverData"] = coverData
                             result["coverMimeType"] = metadata["coverMimeType"] as? String ?: ""
                         }
                         result
@@ -805,6 +817,14 @@ object GlobalUtils {
     private suspend fun pausePlaybackInternal(): Boolean {
         return try {
             logDebug("=== PAUSING PLAYBACK INTERNAL (mute, not stop) ===")
+            // Capture and publish the live position BEFORE isPlaying flips to
+            // false — AudioPlaybackService reads playbackStartPositionMs the
+            // moment it observes the state change, otherwise the notification
+            // jumps back to the previous pause/start position.
+            val pausePositionMs = getCurrentPositionMs()
+            playbackStartPositionMs = pausePositionMs
+            playbackStartElapsedMs = 0L
+
             val jobToJoin = playbackJob
             val playerToCleanup = nativePlayer
             playbackJob = null
@@ -814,16 +834,12 @@ object GlobalUtils {
             jobToJoin?.cancel()
             jobToJoin?.join()
 
-            val pausePositionMs = if (playbackStartElapsedMs != 0L) {
-                playbackStartPositionMs + (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
-            } else {
-                playbackStartPositionMs
-            }
-
             setPlayingState(false)
-            currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
-            playbackStartPositionMs = pausePositionMs
-            playbackStartElapsedMs = 0L
+            currentPlaybackState = currentPlaybackState?.copy(
+                isPlaying = false,
+                playbackPosition = pausePositionMs
+            )
+            onPlaybackStateSync?.invoke(false, pausePositionMs)
 
             logDebug("pausePlaybackInternal: done, pausePositionMs=$pausePositionMs")
             true
@@ -899,11 +915,18 @@ object GlobalUtils {
             setPlayingState(false)
             currentPlaybackState = currentPlaybackState?.copy(isPlaying = false)
 
-            jobToJoin?.cancel()
-            withTimeoutOrNull(2000L) { jobToJoin?.join() }
-
             NativeAudioPlayer.nativeStop()
-            NativeAudioPlayer.nativeCleanup()
+            jobToJoin?.cancel()
+            val joined = withTimeoutOrNull(2000L) {
+                jobToJoin?.join()
+                true
+            } ?: false
+
+            if (joined) {
+                NativeAudioPlayer.nativeCleanup()
+            } else {
+                logWarn("handleDeviceDisconnected: playbackJob join timed out, deferring nativeCleanup")
+            }
             closeActiveUsbConnection()
             updateActiveDeviceId(SYSTEM_AUDIO_DEVICE_ID)
 
@@ -999,25 +1022,27 @@ object GlobalUtils {
     private fun updatePlaybackPositionAfterSeek(positionMs: Long) {
         playbackStartPositionMs = positionMs
         playbackStartElapsedMs = SystemClock.elapsedRealtime()
+        onPlaybackStateSync?.invoke(_isPlaying.value, positionMs)
     }
 
     fun seekTo(positionMs: Long): Boolean {
         return try {
-            val success = nativePlayer?.seekTo(positionMs) ?: false
-            if (success) {
-                updatePlaybackPositionAfterSeek(positionMs)
-                // FIX: убран явный вызов flushRingBuffer() отсюда.
-                //
-                // БЫЛО: здесь вызывался flushRingBuffer(), и decode loop ТОЖЕ
-                // вызывал flush_ring_buffer() при обработке g_seek_requested.
-                // Двойной flush: первый сбрасывал старое аудио, второй —
-                // уже задекодированные новые данные → тишина/пауза после seek.
-                //
-                // СТАЛО: flush происходит ОДИН РАЗ — в nativeDecodeAndPlay()
-                // когда decode loop видит g_seek_requested=true.
-                // nativeSeek() только взводит флаг, flush — в decode thread.
+            val player = nativePlayer
+            if (player != null) {
+                val success = player.seekTo(positionMs)
+                if (success) {
+                    updatePlaybackPositionAfterSeek(positionMs)
+                }
+                success
+            } else {
+                // Игрок ещё/уже не создан (например, трек на паузе) — сохраняем
+                // позицию, чтобы возобновление началось с неё.
+                playbackStartPositionMs = positionMs
+                playbackStartElapsedMs = 0L
+                currentPlaybackState = currentPlaybackState?.copy(playbackPosition = positionMs)
+                onPlaybackStateSync?.invoke(_isPlaying.value, positionMs)
+                true
             }
-            success
         } catch (e: Exception) {
             logError("Error seeking to $positionMs ms", e)
             false

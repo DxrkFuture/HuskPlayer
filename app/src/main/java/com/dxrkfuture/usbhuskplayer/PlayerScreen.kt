@@ -10,7 +10,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -53,13 +53,17 @@ import kotlin.math.abs
 fun MiniPlayer(
     deviceId: String,
     onExpand: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onVerticalDrag: ((Float) -> Unit)? = null,
+    onVerticalDragEnd: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val scope = rememberCoroutineScope()
     val onExpandState by rememberUpdatedState(onExpand)
+    val onVerticalDragState by rememberUpdatedState(onVerticalDrag)
+    val onVerticalDragEndState by rememberUpdatedState(onVerticalDragEnd)
 
     if (currentTrack == null) return
 
@@ -99,14 +103,20 @@ fun MiniPlayer(
                 val horizThreshold = 68.dp.toPx()
                 var totalDx = 0f
                 var totalDy = 0f
+                var axisChosen = false
+                var horizontalAxis = false
+                val velocityTracker = VelocityTracker()
 
                 detectDragGestures(
                     onDragStart = {
                         totalDx = 0f
                         totalDy = 0f
+                        axisChosen = false
+                        horizontalAxis = false
+                        velocityTracker.resetTracking()
                     },
                     onDragEnd = {
-                        if (abs(totalDx) > abs(totalDy)) {
+                        if (axisChosen && horizontalAxis) {
                             if (totalDx < -horizThreshold && PlayerController.hasNext()) {
                                 scope.launch {
                                     try { PlayerController.playNext(deviceId, context) }
@@ -118,26 +128,43 @@ fun MiniPlayer(
                                     catch (e: Exception) { logError("swipe prev", e) }
                                 }
                             }
-                        } else if (totalDy < -upThreshold) {
-                            onExpandState()
+                            scope.launch { swipeOffsetX.animateTo(0f, tween(160)) }
+                        } else if (axisChosen) {
+                            val verticalEnd = onVerticalDragEndState
+                            if (verticalEnd != null) {
+                                verticalEnd(velocityTracker.calculateVelocity().y)
+                            } else if (totalDy < -upThreshold) {
+                                onExpandState()
+                            }
                         }
                         totalDx = 0f
                         totalDy = 0f
-                        scope.launch { swipeOffsetX.animateTo(0f, tween(160)) }
+                        axisChosen = false
                     },
                     onDragCancel = {
+                        if (axisChosen && !horizontalAxis) {
+                            onVerticalDragEndState?.invoke(0f)
+                        }
                         totalDx = 0f
                         totalDy = 0f
+                        axisChosen = false
                         scope.launch { swipeOffsetX.animateTo(0f, tween(160)) }
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         totalDx += dragAmount.x
                         totalDy += dragAmount.y
-                        if (abs(totalDx) > abs(totalDy)) {
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        if (!axisChosen) {
+                            axisChosen = true
+                            horizontalAxis = abs(dragAmount.x) > abs(dragAmount.y)
+                        }
+                        if (horizontalAxis) {
                             scope.launch {
                                 swipeOffsetX.snapTo((totalDx * 0.45f).coerceIn(-90f, 90f))
                             }
+                        } else {
+                            onVerticalDragState?.invoke(dragAmount.y)
                         }
                     }
                 )
@@ -272,7 +299,6 @@ fun ExpandedPlayer(
     var showPath by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    val dragOffset = remember { Animatable(0f) }
 
     val track = currentTrack
     LaunchedEffect(track == null) {
@@ -316,26 +342,6 @@ fun ExpandedPlayer(
     BoxWithConstraints(
         modifier = modifier
             .background(bgBrush)
-            .graphicsLayer { translationY = dragOffset.value }
-            .pointerInput(Unit) {
-                val dismissThreshold = 120.dp.toPx()
-                detectVerticalDragGestures(
-                    onDragEnd = {
-                        if (dragOffset.value > dismissThreshold) {
-                            onDismiss()
-                        } else {
-                            scope.launch { dragOffset.animateTo(0f, tween(150)) }
-                        }
-                    },
-                    onDragCancel = { scope.launch { dragOffset.animateTo(0f, tween(150)) } },
-                    onVerticalDrag = { change, amount ->
-                        change.consume()
-                        scope.launch {
-                            dragOffset.snapTo((dragOffset.value + amount).coerceAtLeast(0f))
-                        }
-                    }
-                )
-            }
     ) {
         // Top bar: collapse arrow center, menu right
         Box(

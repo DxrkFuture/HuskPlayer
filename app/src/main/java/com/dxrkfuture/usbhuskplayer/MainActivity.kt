@@ -17,15 +17,21 @@ import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -36,11 +42,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavHostController
@@ -53,6 +66,7 @@ import com.dxrkfuture.usbhuskplayer.Utils.DebugModule
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PermissionUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
+import com.dxrkfuture.usbhuskplayer.Utils.UsbAudioManager
 import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
 import com.dxrkfuture.usbhuskplayer.ui.theme.AlsaPlayerTheme
@@ -68,7 +82,7 @@ class MainActivity : ComponentActivity() {
 
     private val requestManageStorageLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { checkPermissions() }
+    ) { /* Не открываем системные настройки повторно при отказе */ }
 
     private var announcedDeviceId: String? = null
 
@@ -230,12 +244,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DebugModule.getInstance().initialize(applicationContext)
         GlobalUtils.initDatabase(applicationContext)
-        GlobalUtils.onPlaybackCompleted = {
-            lifecycleScope.launch {
-                val devId = GlobalUtils.getCurrentDeviceId() ?: ""
-                PlayerController.handleTrackCompleted(devId, applicationContext)
-            }
-        }
         lifecycleScope.launch {
             GlobalUtils.loadSavedSettings()
         }
@@ -252,9 +260,9 @@ class MainActivity : ComponentActivity() {
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            addAction("com.dxrkfuture.usbhuskplayer.USB_PERMISSION")
+            addAction(UsbAudioManager.ACTION_USB_PERMISSION)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, RECEIVER_EXPORTED)
         } else {
             registerReceiver(usbReceiver, filter)
@@ -358,12 +366,59 @@ private fun MainScaffold(
     val activeTab = NavTab.fromRoute(currentRoute)
 
     val showChrome = currentRoute != null &&
-            currentRoute != Routes.SETUP &&
-            currentRoute != Routes.PLAYER
+            currentRoute != Routes.SETUP
 
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isLandscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    // ── Interactive player sheet ──────────────────────────────────────────────
+    // 0f = collapsed exactly into the mini player, 1f = full screen.
+    val expandProgress = remember { Animatable(0f) }
+    var containerHeightPx by remember { mutableFloatStateOf(0f) }
+    var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
+    val hasTrack = currentTrack != null
+
+    LaunchedEffect(hasTrack) {
+        if (!hasTrack && expandProgress.value > 0f) {
+            expandProgress.snapTo(0f)
+        }
+    }
+
+    val expandSpec = remember {
+        spring<Float>(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+    }
+
+    fun playerDragRange(): Float =
+        (if (miniPlayerTopPx > 0f) miniPlayerTopPx else containerHeightPx * 0.85f)
+            .coerceAtLeast(1f)
+
+    fun settlePlayerSheet(velocityY: Float) {
+        val shouldExpand = when {
+            velocityY < -600f -> true
+            velocityY > 600f -> false
+            else -> expandProgress.value > 0.25f
+        }
+        scope.launch {
+            expandProgress.animateTo(if (shouldExpand) 1f else 0f, expandSpec)
+        }
+    }
+
+    fun expandPlayer() {
+        scope.launch { expandProgress.animateTo(1f, expandSpec) }
+    }
+
+    fun collapsePlayer() {
+        scope.launch { expandProgress.animateTo(0f, expandSpec) }
+    }
+
+    fun onMiniPlayerVerticalDrag(deltaY: Float) {
+        if (deltaY >= 0f && expandProgress.value <= 0f) return
+        val deltaProgress = -deltaY / playerDragRange()
+        scope.launch {
+            expandProgress.snapTo((expandProgress.value + deltaProgress).coerceIn(0f, 1f))
+        }
+    }
 
     // In landscape Search with open keyboard, hide MiniPlayer to maximize result space
     val showMiniPlayer = showChrome &&
@@ -412,97 +467,155 @@ private fun MainScaffold(
         }
     }
 
-    CompositionLocalProvider(LocalBottomContentPadding provides bottomPadding) {
-        if (!showChrome) {
-            // Fullscreen routes: SETUP or PLAYER
+    val navHostContent = remember(navController, startDestination) {
+        movableContentOf<String> { currentDeviceId ->
             AppNavHost(
                 navController = navController,
                 startDestination = startDestination,
-                deviceId = deviceId,
+                deviceId = currentDeviceId,
                 onSetupComplete = ::onSetupComplete,
                 onPlayFromQueue = ::onPlayFromQueue,
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (isLandscape) {
-            Row(Modifier.fillMaxSize()) {
-                NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Spacer(Modifier.weight(1f))
-                    navItems.forEach { item ->
-                        NavigationRailItem(
-                            selected = activeTab == item.tab,
-                            onClick = { navigateToTab(item.tab) },
-                            icon = { Icon(item.icon, item.label) },
-                            label = { Text(item.label) }
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                }
-                MainContentOverlay(
-                    deviceId = deviceId,
-                    showMiniPlayer = showMiniPlayer,
-                    onExpandPlayer = {
-                        navController.navigate(Routes.PLAYER) { launchSingleTop = true }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .windowInsetsPadding(
-                            WindowInsets.systemBars.only(
-                                WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+        }
+    }
+
+    CompositionLocalProvider(LocalBottomContentPadding provides bottomPadding) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { containerHeightPx = it.height.toFloat() }
+        ) {
+            if (!showChrome) {
+                // Fullscreen routes: SETUP
+                navHostContent(deviceId)
+            } else if (isLandscape) {
+                Row(Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        navItems.forEach { item ->
+                            NavigationRailItem(
+                                selected = activeTab == item.tab,
+                                onClick = { navigateToTab(item.tab) },
+                                icon = { Icon(item.icon, item.label) },
+                                label = { Text(item.label) }
                             )
-                        )
-                        .imePadding()
-                ) {
-                    AppNavHost(
-                        navController = navController,
-                        startDestination = startDestination,
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    MainContentOverlay(
                         deviceId = deviceId,
-                        onSetupComplete = ::onSetupComplete,
-                        onPlayFromQueue = ::onPlayFromQueue,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                        showMiniPlayer = showMiniPlayer,
+                        onExpandPlayer = { expandPlayer() },
+                        onMiniPlayerPlaced = { miniPlayerTopPx = it },
+                        onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
+                        onPlayerVerticalDragEnd = { vy ->
+                            if (expandProgress.value > 0f) settlePlayerSheet(vy)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .windowInsetsPadding(
+                                WindowInsets.systemBars.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                )
+                            )
+                            .imePadding()
+                    ) {
+                        navHostContent(deviceId)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    MainContentOverlay(
+                        deviceId = deviceId,
+                        showMiniPlayer = showMiniPlayer,
+                        onExpandPlayer = { expandPlayer() },
+                        onMiniPlayerPlaced = { miniPlayerTopPx = it },
+                        onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
+                        onPlayerVerticalDragEnd = { vy ->
+                            if (expandProgress.value > 0f) settlePlayerSheet(vy)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(
+                                WindowInsets.systemBars.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                )
+                            )
+                    ) {
+                        navHostContent(deviceId)
+                    }
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 0.dp
+                    ) {
+                        navItems.forEach { item ->
+                            NavigationBarItem(
+                                selected = activeTab == item.tab,
+                                onClick = { navigateToTab(item.tab) },
+                                icon = { Icon(item.icon, item.label) },
+                                label = { Text(item.label) }
+                            )
+                        }
+                    }
                 }
             }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                MainContentOverlay(
-                    deviceId = deviceId,
-                    showMiniPlayer = showMiniPlayer,
-                    onExpandPlayer = {
-                        navController.navigate(Routes.PLAYER) { launchSingleTop = true }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(
-                            WindowInsets.systemBars.only(
-                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
-                            )
-                        )
-                ) {
-                    AppNavHost(
-                        navController = navController,
-                        startDestination = startDestination,
-                        deviceId = deviceId,
-                        onSetupComplete = ::onSetupComplete,
-                        onPlayFromQueue = ::onPlayFromQueue,
-                        modifier = Modifier.fillMaxSize()
-                    )
+
+            // ── Interactive player sheet over the whole UI ────────────────────
+            if (hasTrack && (expandProgress.value > 0.001f || expandProgress.isRunning)) {
+                val progress = expandProgress.value.coerceIn(0f, 1f)
+                val collapsedY = playerDragRange()
+                val currentTranslationY = collapsedY * (1f - progress)
+                val sheetAlpha = (progress / 0.25f).coerceIn(0f, 1f)
+                val cornerDp = ((1f - progress) * 20f).dp
+
+                BackHandler(enabled = progress > 0.05f) {
+                    collapsePlayer()
                 }
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 0.dp
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(10f)
+                        .graphicsLayer {
+                            translationY = currentTranslationY
+                            alpha = sheetAlpha
+                            shape = RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
+                            clip = true
+                        }
+                        .pointerInput(collapsedY) {
+                            val dragRange = collapsedY.coerceAtLeast(1f)
+                            val velocityTracker = VelocityTracker()
+                            detectVerticalDragGestures(
+                                onDragStart = { velocityTracker.resetTracking() },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val deltaProgress = -dragAmount / dragRange
+                                    scope.launch {
+                                        expandProgress.snapTo(
+                                            (expandProgress.value + deltaProgress).coerceIn(0f, 1f)
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    settlePlayerSheet(velocityTracker.calculateVelocity().y)
+                                },
+                                onDragCancel = { settlePlayerSheet(0f) }
+                            )
+                        }
                 ) {
-                    navItems.forEach { item ->
-                        NavigationBarItem(
-                            selected = activeTab == item.tab,
-                            onClick = { navigateToTab(item.tab) },
-                            icon = { Icon(item.icon, item.label) },
-                            label = { Text(item.label) }
-                        )
-                    }
+                    ExpandedPlayer(
+                        deviceId = deviceId,
+                        onDismiss = { collapsePlayer() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.systemBars)
+                    )
                 }
             }
         }
@@ -514,6 +627,9 @@ private fun MainContentOverlay(
     deviceId: String,
     showMiniPlayer: Boolean,
     onExpandPlayer: () -> Unit,
+    onMiniPlayerPlaced: (Float) -> Unit = {},
+    onPlayerVerticalDrag: (Float) -> Unit = {},
+    onPlayerVerticalDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
@@ -525,11 +641,19 @@ private fun MainContentOverlay(
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            MiniPlayer(
-                deviceId = deviceId,
-                onExpand = onExpandPlayer,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    onMiniPlayerPlaced(coords.positionInRoot().y)
+                }
+            ) {
+                MiniPlayer(
+                    deviceId = deviceId,
+                    onExpand = onExpandPlayer,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                    onVerticalDrag = onPlayerVerticalDrag,
+                    onVerticalDragEnd = onPlayerVerticalDragEnd
+                )
+            }
         }
     }
 }

@@ -198,8 +198,8 @@
     <string name="save_error">Ошибка сохранения: %1$s</string>
     <string name="buffer_settings">Настройки буфера</string>
     <string name="buffer_size_label">Размер буфера</string>
-    <string name="buffer_size_hint">Введите размер буфера (512–65536)</string>
-    <string name="buffer_size_description">Размер очереди потоков для FFmpeg (512–65536). Более высокие значения могут предотвратить недозаполнение, но увеличат задержку.</string>
+    <string name="buffer_size_hint">Введите размер буфера в миллисекундах (50–2000)</string>
+    <string name="buffer_size_description">Размер выходного кольцевого буфера в миллисекундах (50–2000). Более высокие значения могут предотвратить недозаполнение, но увеличат задержку.</string>
 
     <!-- Общие -->
     <string name="back">Назад</string>

@@ -1492,13 +1492,9 @@ void UsbAudioEnhancedDriver::drain_and_mute() {
 }
 
 void UsbAudioEnhancedDriver::stop() {
-    bool expected = false;
-    if (!stopping_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        return;
-    }
+    std::lock_guard<std::mutex> stop_lock(stop_mutex_);
 
     if (!running_.load(std::memory_order_acquire)) {
-        stopping_.store(false, std::memory_order_release);
         return;
     }
 
@@ -1563,17 +1559,15 @@ void UsbAudioEnhancedDriver::stop() {
     fade_in_total_.store(0, std::memory_order_relaxed);
     fade_out_remaining_.store(0, std::memory_order_relaxed);
     fade_out_total_.store(0, std::memory_order_relaxed);
-
-    stopping_.store(false, std::memory_order_release);
 }
 
 size_t UsbAudioEnhancedDriver::push_audio(const uint8_t* data, size_t size) {
-    if (!data || size == 0) return 0;
+    if (!data || size == 0 || !ring_buf_) return 0;
     return ring_buf_->write(data, size);
 }
 
 ssize_t UsbAudioEnhancedDriver::push_audio_blocking(const uint8_t* data, size_t size) {
-    if (!data || size == 0) return 0;
+    if (!data || size == 0 || !ring_buf_) return 0;
 
     size_t written = 0;
 

@@ -49,10 +49,10 @@ AudioOutput::~AudioOutput() {
 
 bool AudioOutput::open(const AudioOutputConfig& config) {
     config_      = config;
-    currentMode_ = config.mode;
+    currentMode_.store(config.mode, std::memory_order_release);
 
     bool result = false;
-    switch (currentMode_) {
+    switch (currentMode_.load(std::memory_order_acquire)) {
         case OutputMode::MODE_LIBUSB:
             closeAAudio();
             result = openLibUsb();
@@ -66,16 +66,16 @@ bool AudioOutput::open(const AudioOutputConfig& config) {
             return false;
     }
 
-    isOpen_ = result;
+    isOpen_.store(result, std::memory_order_release);
     return result;
 }
 
 void AudioOutput::close() {
-    if (!isOpen_ && !usbDriver_ && !usbContext_ && !aaudioStream_) return;
+    if (!isOpen_.load(std::memory_order_acquire) && !usbDriver_ && !usbContext_ && !aaudioStream_) return;
 
     closeLibUsb();
     closeAAudio();
-    isOpen_ = false;
+    isOpen_.store(false, std::memory_order_release);
 }
 
 void AudioOutput::stopTransfers() {
@@ -87,13 +87,13 @@ void AudioOutput::stopTransfers() {
         closeAAudio();
         LOGD("stopTransfers: AAudio stream closed");
     }
-    isOpen_ = false;
+    isOpen_.store(false, std::memory_order_release);
 }
 
 ssize_t AudioOutput::write(const uint8_t* data, size_t size) {
-    if (!isOpen_) return -1;
+    if (!isOpen_.load(std::memory_order_acquire)) return -1;
 
-    switch (currentMode_) {
+    switch (currentMode_.load(std::memory_order_acquire)) {
         case OutputMode::MODE_LIBUSB:
             return writeLibUsb(data, size);
         case OutputMode::MODE_AAUDIO:
@@ -105,13 +105,13 @@ ssize_t AudioOutput::write(const uint8_t* data, size_t size) {
 }
 
 bool AudioOutput::isOpen() const {
-    return isOpen_;
+    return isOpen_.load(std::memory_order_acquire);
 }
 
 void AudioOutput::flushRingBuffer() {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         usbDriver_->flush_ring_buffer();
-    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+    } else if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_AAUDIO) {
         aaudioSeekInterrupt_.store(true, std::memory_order_release);
         aaudioFlushPending_.store(true, std::memory_order_release);
         const int ch = std::max(1, aaudioFormat_.channels);
@@ -122,13 +122,13 @@ void AudioOutput::flushRingBuffer() {
 }
 
 void AudioOutput::resetFade() {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         usbDriver_->fade_in_remaining_.store(0, std::memory_order_relaxed);
         usbDriver_->fade_in_total_.store(0, std::memory_order_relaxed);
         usbDriver_->fade_out_remaining_.store(0, std::memory_order_relaxed);
         usbDriver_->fade_out_total_.store(0, std::memory_order_relaxed);
         usbDriver_->flush_ring_buffer();
-    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+    } else if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_AAUDIO) {
         aaudioFadeInRemaining_.store(0, std::memory_order_relaxed);
         aaudioFadeInTotal_.store(0, std::memory_order_relaxed);
         aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
@@ -138,17 +138,17 @@ void AudioOutput::resetFade() {
 }
 
 void AudioOutput::mute() {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         usbDriver_->mute();
-    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+    } else if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_AAUDIO) {
         muteAAudio();
     }
 }
 
 void AudioOutput::drainAndMute() {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         usbDriver_->drain_and_mute();
-    } else if (currentMode_ == OutputMode::MODE_AAUDIO) {
+    } else if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_AAUDIO) {
         drainAndMuteAAudio();
     }
 }
@@ -158,13 +158,13 @@ libusb_device_handle* AudioOutput::getUsbHandle() const {
 }
 
 const std::vector<UsbAudioFormat>* AudioOutput::getAvailableFormats() const {
-    return (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_)
+    return (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_)
            ? &usbDriver_->get_available_formats()
            : nullptr;
 }
 
 const UsbAudioFormat* AudioOutput::getActualFormat() const {
-    if (currentMode_ == OutputMode::MODE_AAUDIO) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_AAUDIO) {
         return (aaudioStream_ && aaudioFormat_.sample_rate > 0) ? &aaudioFormat_ : nullptr;
     }
     if (!usbDriver_) return nullptr;
@@ -173,14 +173,14 @@ const UsbAudioFormat* AudioOutput::getActualFormat() const {
 }
 
 bool AudioOutput::setVolume(const std::string& /*device*/, int volumePercent) {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         return usbDriver_->set_volume(volumePercent);
     }
     return false;
 }
 
 int AudioOutput::getVolume(const std::string& /*device*/) {
-    if (currentMode_ == OutputMode::MODE_LIBUSB && usbDriver_) {
+    if (currentMode_.load(std::memory_order_acquire) == OutputMode::MODE_LIBUSB && usbDriver_) {
         return usbDriver_->get_volume();
     }
     return 100;
@@ -529,7 +529,10 @@ void AudioOutput::closeAAudio() {
         AAudioStream_close(aaudioStream_);
         aaudioStream_ = nullptr;
     }
-    aaudioRingBuf_.reset();
+    {
+        std::lock_guard<std::mutex> lock(aaudioRingMutex_);
+        aaudioRingBuf_.reset();
+    }
     aaudioFormat_ = {};
     aaudioDisconnected_.store(false, std::memory_order_relaxed);
     aaudioMuted_.store(false, std::memory_order_relaxed);
@@ -555,7 +558,10 @@ void AudioOutput::unmuteAAudio() {
         if (aaudioFadeOutRemaining_.load(std::memory_order_relaxed) <= 0) break;
         aaudio_sleep_ms(1);
     }
-    if (aaudioRingBuf_) aaudioRingBuf_->reset();
+    {
+        std::lock_guard<std::mutex> lock(aaudioRingMutex_);
+        if (aaudioRingBuf_) aaudioRingBuf_->reset();
+    }
 
     aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
     aaudioFadeOutTotal_.store(0, std::memory_order_relaxed);
@@ -609,9 +615,13 @@ ssize_t AudioOutput::writeAAudio(const uint8_t* data, size_t size) {
         if (aaudioSeekInterrupt_.load(std::memory_order_acquire)) {
             return (ssize_t)size;
         }
-        size_t pushed = aaudioRingBuf_
-                        ? aaudioRingBuf_->write(data + written, size - written)
-                        : 0;
+        size_t pushed = 0;
+        {
+            std::lock_guard<std::mutex> lock(aaudioRingMutex_);
+            if (aaudioRingBuf_) {
+                pushed = aaudioRingBuf_->write(data + written, size - written);
+            }
+        }
         written += pushed;
         if (written < size) {
             struct timespec ts = {0, 1000000L};
@@ -640,7 +650,10 @@ aaudio_data_callback_result_t AudioOutput::aaudioDataCallback(
 
     if (self->aaudioFlushPending_.exchange(false, std::memory_order_acq_rel)) {
         self->aaudioSeekInterrupt_.store(false, std::memory_order_release);
-        if (self->aaudioRingBuf_) self->aaudioRingBuf_->reset();
+        {
+            std::lock_guard<std::mutex> lock(self->aaudioRingMutex_);
+            if (self->aaudioRingBuf_) self->aaudioRingBuf_->reset();
+        }
         self->aaudioAudible_.store(false, std::memory_order_relaxed);
         std::memset(out, 0, totalBytes);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -654,18 +667,22 @@ aaudio_data_callback_result_t AudioOutput::aaudioDataCallback(
         }
     }
 
-    size_t prebuf = self->aaudioPrebufferBytes_.load(std::memory_order_relaxed);
-    if (prebuf > 0 && self->aaudioRingBuf_) {
-        if (self->aaudioRingBuf_->size() < prebuf) {
-            std::memset(out, 0, totalBytes);
-            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    size_t got = 0;
+    {
+        std::lock_guard<std::mutex> lock(self->aaudioRingMutex_);
+        size_t prebuf = self->aaudioPrebufferBytes_.load(std::memory_order_relaxed);
+        if (prebuf > 0 && self->aaudioRingBuf_) {
+            if (self->aaudioRingBuf_->size() < prebuf) {
+                std::memset(out, 0, totalBytes);
+                return AAUDIO_CALLBACK_RESULT_CONTINUE;
+            }
+            self->aaudioPrebufferBytes_.store(0, std::memory_order_relaxed);
         }
-        self->aaudioPrebufferBytes_.store(0, std::memory_order_relaxed);
-    }
 
-    size_t got = self->aaudioRingBuf_
-                 ? self->aaudioRingBuf_->read(out, totalBytes)
-                 : 0;
+        if (self->aaudioRingBuf_) {
+            got = self->aaudioRingBuf_->read(out, totalBytes);
+        }
+    }
     const int framesGot = (got > 0) ? (int)(got / frameBytes) : 0;
 
     int foLeft  = self->aaudioFadeOutRemaining_.load(std::memory_order_relaxed);

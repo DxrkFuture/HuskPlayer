@@ -31,6 +31,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
 
     if (avformat_find_stream_info(formatCtx_, nullptr) < 0) {
         LOGE("Cannot find stream info");
+        close();
         return false;
     }
 
@@ -43,6 +44,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
 
     if (audioStreamIndex_ == -1) {
         LOGE("No audio stream found");
+        close();
         return false;
     }
 
@@ -50,23 +52,27 @@ bool AudioDecoder::openFile(const std::string& filepath) {
             formatCtx_->streams[audioStreamIndex_]->codecpar->codec_id);
     if (!codec) {
         LOGE("Unsupported codec");
+        close();
         return false;
     }
 
     codecCtx_ = avcodec_alloc_context3(codec);
     if (!codecCtx_) {
         LOGE("Cannot allocate codec context");
+        close();
         return false;
     }
 
     if (avcodec_parameters_to_context(codecCtx_,
                                       formatCtx_->streams[audioStreamIndex_]->codecpar) < 0) {
         LOGE("Cannot copy codec parameters");
+        close();
         return false;
     }
 
     if (avcodec_open2(codecCtx_, codec, nullptr) < 0) {
         LOGE("Cannot open codec");
+        close();
         return false;
     }
 
@@ -75,6 +81,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
 
     if (!packet_ || !frame_) {
         LOGE("Cannot allocate packet or frame");
+        close();
         return false;
     }
 
