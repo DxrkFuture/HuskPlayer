@@ -47,6 +47,7 @@ add_library(native-audio SHARED
         AudioDecoder.cpp
         AudioOutput.cpp
         AudioFilter.cpp
+        DspChain.cpp
         AudioMetadata.cpp
         UsbAudioDriver.cpp)
 

@@ -122,14 +122,17 @@ std::atomic<int> g_pending_volume{100};
 std::atomic<int> g_buffer_ms{0};
 
 static std::mutex g_dsp_mutex;
-static DspConfig  g_dsp_config; // хранит всё, кроме volumePercent (оно в g_pending_volume)
+static DspConfig      g_dsp_config;
+static DspChainConfig g_dsp_chain;
+static std::map<int64_t, std::pair<std::string, std::vector<EqBandConfig>>> g_eq_node_bands;
 
-// Вспомогательная функция: применяет g_dsp_config + g_pending_volume к текущему g_filter без deadlock
 static void apply_dsp_to_active_filter() {
     DspConfig cfgCopy;
+    DspChainConfig chainCopy;
     {
         std::lock_guard<std::mutex> dl(g_dsp_mutex);
-        cfgCopy = g_dsp_config;
+        cfgCopy   = g_dsp_config;
+        chainCopy = g_dsp_chain;
     }
     cfgCopy.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
 
@@ -140,6 +143,7 @@ static void apply_dsp_to_active_filter() {
     }
     if (filter) {
         filter->setDspConfig(cfgCopy);
+        filter->setDspChain(chainCopy);
     }
 }
 
@@ -454,12 +458,15 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
     if (g_filter) {
         g_filter->init(filterRate, filterCh, filterAvFmt);
         DspConfig cfgCopy;
+        DspChainConfig chainCopy;
         {
             std::lock_guard<std::mutex> dl(g_dsp_mutex);
-            cfgCopy = g_dsp_config;
+            cfgCopy   = g_dsp_config;
+            chainCopy = g_dsp_chain;
         }
         cfgCopy.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
         g_filter->setDspConfig(cfgCopy);
+        g_filter->setDspChain(chainCopy);
     }
 
     env->ReleaseStringUTFChars(jFilePath, filepath);
@@ -1025,6 +1032,140 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetLimiter(
     apply_dsp_to_active_filter();
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetDspChain(
+        JNIEnv* env, jclass /*clazz*/,
+        jboolean masterEnabled,
+        jlongArray jIds, jintArray jTypes,
+        jbooleanArray jEnabled, jfloatArray jParams) {
+
+    std::vector<DspNodeConfig> nodes;
+    if (jIds && jTypes && jEnabled && jParams) {
+        jsize n = env->GetArrayLength(jIds);
+        if (n > 0 &&
+            env->GetArrayLength(jTypes)   == n &&
+            env->GetArrayLength(jEnabled) == n &&
+            env->GetArrayLength(jParams)  == n * DspNodeConfig::kMaxParams)
+        {
+            jlong*    ids     = env->GetLongArrayElements(jIds, nullptr);
+            jint*     types   = env->GetIntArrayElements(jTypes, nullptr);
+            jboolean* enabled = env->GetBooleanArrayElements(jEnabled, nullptr);
+            jfloat*   params  = env->GetFloatArrayElements(jParams, nullptr);
+
+            nodes.reserve((size_t)n);
+            for (jsize i = 0; i < n; ++i) {
+                DspNodeConfig nc;
+                nc.id      = (int64_t)ids[i];
+                nc.type    = static_cast<DspNodeType>(types[i]);
+                nc.enabled = (enabled[i] == JNI_TRUE);
+                for (int k = 0; k < DspNodeConfig::kMaxParams; ++k) {
+                    nc.p[k] = params[i * DspNodeConfig::kMaxParams + k];
+                }
+                nodes.push_back(std::move(nc));
+            }
+
+            env->ReleaseLongArrayElements(jIds, ids, JNI_ABORT);
+            env->ReleaseIntArrayElements(jTypes, types, JNI_ABORT);
+            env->ReleaseBooleanArrayElements(jEnabled, enabled, JNI_ABORT);
+            env->ReleaseFloatArrayElements(jParams, params, JNI_ABORT);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        // Подставляем ранее переданные полосы EQ для PARAMETRIC_EQ узлов
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (nodes[i].type == DspNodeType::PARAMETRIC_EQ) {
+                auto it = g_eq_node_bands.find(nodes[i].id);
+                if (it != g_eq_node_bands.end()) {
+                    nodes[i].eqProfileName = it->second.first;
+                    nodes[i].eqBands       = it->second.second;
+                }
+            }
+        }
+        g_dsp_chain.active        = true;
+        g_dsp_chain.masterEnabled = (masterEnabled == JNI_TRUE);
+        g_dsp_chain.nodes         = std::move(nodes);
+    }
+    apply_dsp_to_active_filter();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetEqNodeBands(
+        JNIEnv* env, jclass /*clazz*/,
+        jlong nodeId, jstring jProfileName,
+        jfloatArray jFreqs, jfloatArray jGainsDb,
+        jfloatArray jQs, jintArray jTypes) {
+
+    std::string profileName;
+    if (jProfileName) {
+        const char* s = env->GetStringUTFChars(jProfileName, nullptr);
+        if (s) {
+            profileName = s;
+            env->ReleaseStringUTFChars(jProfileName, s);
+        }
+    }
+
+    std::vector<EqBandConfig> bands;
+    if (jFreqs && jGainsDb && jQs && jTypes) {
+        jsize n = env->GetArrayLength(jFreqs);
+        if (n > 0 &&
+            env->GetArrayLength(jGainsDb) == n &&
+            env->GetArrayLength(jQs)      == n &&
+            env->GetArrayLength(jTypes)   == n)
+        {
+            jfloat* freqs = env->GetFloatArrayElements(jFreqs, nullptr);
+            jfloat* gains = env->GetFloatArrayElements(jGainsDb, nullptr);
+            jfloat* qs    = env->GetFloatArrayElements(jQs, nullptr);
+            jint*   types = env->GetIntArrayElements(jTypes, nullptr);
+
+            bands.reserve((size_t)n);
+            for (jsize i = 0; i < n; ++i) {
+                EqBandConfig b;
+                b.enabled   = true;
+                b.frequency = freqs[i];
+                b.gainDb    = gains[i];
+                b.q         = qs[i];
+                b.type      = (types[i] == 1) ? BiquadType::LOW_SHELF
+                                              : (types[i] == 2) ? BiquadType::HIGH_SHELF
+                                                                : BiquadType::PEAKING;
+                bands.push_back(b);
+            }
+
+            env->ReleaseFloatArrayElements(jFreqs, freqs, JNI_ABORT);
+            env->ReleaseFloatArrayElements(jGainsDb, gains, JNI_ABORT);
+            env->ReleaseFloatArrayElements(jQs, qs, JNI_ABORT);
+            env->ReleaseIntArrayElements(jTypes, types, JNI_ABORT);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> dl(g_dsp_mutex);
+        g_eq_node_bands[(int64_t)nodeId] = std::make_pair(profileName, bands);
+        for (size_t i = 0; i < g_dsp_chain.nodes.size(); ++i) {
+            if (g_dsp_chain.nodes[i].id == (int64_t)nodeId) {
+                g_dsp_chain.nodes[i].eqProfileName = profileName;
+                g_dsp_chain.nodes[i].eqBands       = bands;
+            }
+        }
+    }
+    apply_dsp_to_active_filter();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetAAudioDeviceId(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    return g_output ? (jint)g_output->getAAudioDeviceId() : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetAAudioSessionId(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    std::lock_guard<std::mutex> _lock(g_native_mutex);
+    return g_output ? (jint)g_output->getAAudioSessionId() : 0;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetFilterVolume(
         JNIEnv* /*env*/, jobject /*thiz*/) {
@@ -1112,13 +1253,40 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
     }
     {
         DspConfig snap;
+        DspChainConfig chainSnap;
         {
             std::lock_guard<std::mutex> dl(g_dsp_mutex);
-            snap = g_dsp_config;
+            snap      = g_dsp_config;
+            chainSnap = g_dsp_chain;
         }
         snap.volumePercent = g_pending_volume.load(std::memory_order_relaxed);
 
-        jni_put_int(env, map, "dspBypass", snap.isBypass() ? 1 : 0);
+        bool bypass = chainSnap.active
+                      ? (snap.volumePercent == 100 && !chainSnap.hasActiveNodes())
+                      : snap.isBypass();
+        jni_put_int(env, map, "dspBypass", bypass ? 1 : 0);
+        jni_put_int(env, map, "chainActive", chainSnap.active ? 1 : 0);
+
+        if (chainSnap.active && chainSnap.masterEnabled) {
+            std::string chainStr;
+            for (size_t i = 0; i < chainSnap.nodes.size(); ++i) {
+                if (!chainSnap.nodes[i].enabled) continue;
+                if (!chainStr.empty()) chainStr += " → ";
+                switch (chainSnap.nodes[i].type) {
+                    case DspNodeType::PREAMP:          chainStr += "Preamp"; break;
+                    case DspNodeType::PARAMETRIC_EQ:   chainStr += chainSnap.nodes[i].eqProfileName.empty() ? "EQ" : chainSnap.nodes[i].eqProfileName; break;
+                    case DspNodeType::SUBSONIC_HPF:    chainStr += "HPF"; break;
+                    case DspNodeType::HARMONIC_BASS:   chainStr += "Bass Harmonics"; break;
+                    case DspNodeType::SPEAKER_CLARITY: chainStr += "Clarity"; break;
+                    case DspNodeType::STEREO_STAGE:    chainStr += "Stereo"; break;
+                    case DspNodeType::CROSSFEED:       chainStr += "Crossfeed"; break;
+                    case DspNodeType::REVERB:          chainStr += "Reverb"; break;
+                    case DspNodeType::TUBE_WARMTH:     chainStr += "Tube"; break;
+                    case DspNodeType::LIMITER:         chainStr += "Limiter"; break;
+                }
+            }
+            jni_put_string(env, map, "chainSummary", chainStr);
+        }
         jni_put_int(env, map, "volumePercent", snap.volumePercent);
         jni_put_int(env, map, "preampDbX10", (int)std::lround(snap.preampDb * 10.0f));
 

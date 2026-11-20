@@ -364,7 +364,26 @@ ssize_t AudioOutput::writeLibUsb(const uint8_t* data, size_t size) {
 // AAudio path (Динамики / Bluetooth / системный вывод)
 // ─────────────────────────────────────────────────────────────────────────────
 
+using FnAAudioBuilderSetInt = void (*)(AAudioStreamBuilder*, int32_t);
+using FnAAudioStreamGetInt  = int32_t (*)(AAudioStream*);
+
+static void configureAAudioMusicMetadata(AAudioStreamBuilder* builder) {
+    if (auto fn = reinterpret_cast<FnAAudioBuilderSetInt>(
+            dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setUsage"))) {
+        fn(builder, 1 /* AAUDIO_USAGE_MEDIA */);
+    }
+    if (auto fn = reinterpret_cast<FnAAudioBuilderSetInt>(
+            dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setContentType"))) {
+        fn(builder, 2 /* AAUDIO_CONTENT_TYPE_MUSIC */);
+    }
+    if (auto fn = reinterpret_cast<FnAAudioBuilderSetInt>(
+            dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setSessionId"))) {
+        fn(builder, 0 /* AAUDIO_SESSION_ID_ALLOCATE */);
+    }
+}
+
 bool AudioOutput::createAAudioStream(int reqRate, int reqCh, aaudio_format_t reqFmt) {
+
     AAudioStreamBuilder* builder = nullptr;
     aaudio_result_t r = AAudio_createStreamBuilder(&builder);
     if (r != AAUDIO_OK || !builder) {
@@ -374,6 +393,7 @@ bool AudioOutput::createAAudioStream(int reqRate, int reqCh, aaudio_format_t req
 
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    configureAAudioMusicMetadata(builder);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
     AAudioStreamBuilder_setSampleRate(builder, reqRate);
     AAudioStreamBuilder_setChannelCount(builder, reqCh);
@@ -423,28 +443,35 @@ bool AudioOutput::createAAudioStream(int reqRate, int reqCh, aaudio_format_t req
         aaudioFormat_.name             = "Android Audio (PCM16)";
     }
 
+    aaudioDeviceId_.store(AAudioStream_getDeviceId(aaudioStream_), std::memory_order_release);
+    int sessId = 0;
+    if (auto fn = reinterpret_cast<FnAAudioStreamGetInt>(
+            dlsym(RTLD_DEFAULT, "AAudioStream_getSessionId"))) {
+        sessId = fn(aaudioStream_);
+    }
+    aaudioSessionId_.store(sessId, std::memory_order_release);
+
     return true;
 }
 
 bool AudioOutput::openAAudio() {
-    int reqRate = (config_.sampleRate > 0) ? config_.sampleRate : 48000;
-    if (reqRate > 192000) reqRate = 192000;
     int reqCh = (config_.channels > 0) ? std::min(config_.channels, 2) : 2;
 
     if (aaudioStream_ != nullptr &&
         !aaudioDisconnected_.load(std::memory_order_acquire) &&
         aaudioRunning_.load(std::memory_order_acquire) &&
-        aaudioFormat_.sample_rate == reqRate &&
+        aaudioFormat_.sample_rate > 0 &&
         aaudioFormat_.channels == reqCh)
     {
-        LOGI("openAAudio: reusing live AAudio stream (%d Hz, %dch)", reqRate, reqCh);
+        LOGI("openAAudio: reusing live AAudio stream (%d Hz, %dch)",
+             aaudioFormat_.sample_rate, reqCh);
         unmuteAAudio();
         return true;
     }
 
     closeAAudio();
 
-    if (!createAAudioStream(reqRate, reqCh, AAUDIO_FORMAT_PCM_FLOAT)) {
+    if (!createAAudioStream(AAUDIO_UNSPECIFIED, reqCh, AAUDIO_FORMAT_PCM_FLOAT)) {
         return false;
     }
 
@@ -534,6 +561,10 @@ void AudioOutput::closeAAudio() {
         aaudioRingBuf_.reset();
     }
     aaudioFormat_ = {};
+
+    aaudioDeviceId_.store(0, std::memory_order_release);
+    aaudioSessionId_.store(0, std::memory_order_release);
+
     aaudioDisconnected_.store(false, std::memory_order_relaxed);
     aaudioMuted_.store(false, std::memory_order_relaxed);
     aaudioSeekInterrupt_.store(false, std::memory_order_relaxed);

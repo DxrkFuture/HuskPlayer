@@ -155,6 +155,26 @@ data class DspSettingsEntity(
     val limiterReleaseMs: Float = 80f
 )
 
+@Entity(tableName = "route_dsp_chains")
+data class RouteDspChainEntity(
+    @PrimaryKey val routeKey: String, // "usb_dac", "speaker", "bluetooth", "wired"
+    val masterEnabled: Boolean = true,
+    val activePresetId: Long = -1L,
+    val nodesJson: String = "[]",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "dsp_chain_presets")
+data class DspChainPresetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val description: String = "",
+    val targetRouteKey: String = "", // "" = универсальный, либо "speaker"/"usb_dac"/"bluetooth"/"wired"
+    val nodesJson: String = "[]",
+    val isBuiltIn: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "autoeq_index")
 data class AutoEqEntryEntity(
     @PrimaryKey val path: String, // напр. "oratory1990/over-ear/Sennheiser%20HD%20600"
@@ -392,6 +412,36 @@ interface DspSettingsDao {
 }
 
 @Dao
+interface DspChainDao {
+    @Query("SELECT * FROM route_dsp_chains WHERE routeKey = :routeKey LIMIT 1")
+    suspend fun getRouteChain(routeKey: String): RouteDspChainEntity?
+
+    @Query("SELECT * FROM route_dsp_chains")
+    suspend fun getAllRouteChains(): List<RouteDspChainEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveRouteChain(entity: RouteDspChainEntity)
+
+    @Query("SELECT * FROM dsp_chain_presets ORDER BY isBuiltIn DESC, updatedAt DESC")
+    suspend fun getAllPresets(): List<DspChainPresetEntity>
+
+    @Query("SELECT * FROM dsp_chain_presets WHERE id = :id LIMIT 1")
+    suspend fun getPresetById(id: Long): DspChainPresetEntity?
+
+    @Query("SELECT COUNT(*) FROM dsp_chain_presets WHERE isBuiltIn = 1")
+    suspend fun countBuiltInPresets(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPreset(preset: DspChainPresetEntity): Long
+
+    @Query("DELETE FROM dsp_chain_presets WHERE id = :id")
+    suspend fun deletePresetById(id: Long)
+
+    @Query("DELETE FROM dsp_chain_presets WHERE isBuiltIn = 1")
+    suspend fun deleteBuiltInPresets()
+}
+
+@Dao
 interface AutoEqDao {
     @Query("SELECT COUNT(*) FROM autoeq_index")
     suspend fun countIndex(): Int
@@ -473,9 +523,11 @@ interface SettingsDao {
         EqProfileEntity::class,
         DspSettingsEntity::class,
         AutoEqEntryEntity::class,
-        AutoEqCacheEntity::class
+        AutoEqCacheEntity::class,
+        RouteDspChainEntity::class,
+        DspChainPresetEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -493,6 +545,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun eqProfileDao(): EqProfileDao
     abstract fun dspSettingsDao(): DspSettingsDao
     abstract fun autoEqDao(): AutoEqDao
+    abstract fun dspChainDao(): DspChainDao
 
     companion object {
         @Volatile
@@ -566,6 +619,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `route_dsp_chains` (
+                        `routeKey` TEXT NOT NULL,
+                        `masterEnabled` INTEGER NOT NULL,
+                        `activePresetId` INTEGER NOT NULL,
+                        `nodesJson` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`routeKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `dsp_chain_presets` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `targetRouteKey` TEXT NOT NULL,
+                        `nodesJson` TEXT NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -573,7 +656,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "alsa_player_db"
                 )
-                    .addMigrations(MIGRATION_14_15)
+                    .addMigrations(MIGRATION_14_15, MIGRATION_15_16)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { INSTANCE = it }

@@ -709,12 +709,14 @@ object GlobalUtils {
                 return@withLock false
             }
 
-            // В обычном режиме системная громкость регулирует поток сама (unity 100% на фильтре)
             if (targetDeviceId == SYSTEM_AUDIO_DEVICE_ID) {
                 NativeAudioPlayer.nativeSetFilterVolume(100)
+                DspChainManager.openSystemEffectSession(appContext)
             } else {
+                DspChainManager.closeSystemEffectSession(appContext)
                 NativeAudioPlayer.nativeSetFilterVolume(currentVolumePercent)
             }
+            DspChainManager.syncForCurrentDevice(appContext, targetDeviceId)
 
             playbackJob = playbackScope.launch {
                 var completedNaturally = false
@@ -773,6 +775,7 @@ object GlobalUtils {
                 val stopped = stopPlaybackInternal()
                 try {
                     NativeAudioPlayer.nativeCleanup()
+                    DspChainManager.closeSystemEffectSession(appContext)
                 } catch (e: Exception) {
                     logError("nativeCleanup error", e)
                 }
@@ -929,6 +932,7 @@ object GlobalUtils {
             }
             closeActiveUsbConnection()
             updateActiveDeviceId(SYSTEM_AUDIO_DEVICE_ID)
+            DspChainManager.syncForCurrentDevice(appContext, SYSTEM_AUDIO_DEVICE_ID)
 
             logDebug("Device disconnect teardown done")
         } catch (e: Exception) {

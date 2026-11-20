@@ -67,6 +67,9 @@
 -keep class com.dxrkfuture.usbhuskplayer.Utils.PlaylistTrackEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.EqProfileEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.DspSettingsEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.RouteDspChainEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.DspChainPresetEntity { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.DspNodeDto { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.AutoEqEntryEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.AutoEqCacheEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.EqBandDto { *; }

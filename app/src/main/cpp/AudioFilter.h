@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdint>
+#include "DspChain.h"
 #include "config.h"
 
 extern "C" {
@@ -25,21 +26,6 @@ enum class RawSampleFormat {
     S24_LE,   // 3 байта данных в 4-байтном контейнере (LSB=0)
     S32_LE,   // 4 байта/сэмпл, знаковый LE
     F32,      // 4 байта, IEEE 754 float
-};
-
-// Типы биквад-фильтров (соответствуют формату AutoEQ ParametricEQ.txt: PK / LSC / HSC)
-enum class BiquadType : int {
-    PEAKING    = 0,  // PK
-    LOW_SHELF  = 1,  // LSC
-    HIGH_SHELF = 2   // HSC
-};
-
-struct EqBandConfig {
-    bool       enabled   = true;
-    BiquadType type      = BiquadType::PEAKING;
-    float      frequency = 1000.0f;
-    float      gainDb    = 0.0f;
-    float      q         = 1.41f;
 };
 
 struct DspConfig {
@@ -101,6 +87,9 @@ public:
     // Основная обработка буфера на decode-потоке
     bool process(const uint8_t* input, size_t inputSize,
                  std::vector<uint8_t>& output);
+
+    void setDspChain(const DspChainConfig& chain);
+    DspChainConfig getDspChain() const;
 
 private:
     // Внутренний Biquad (коэффициенты и состояние в double — стабильность на 192/384кГц и НЧ)
@@ -196,11 +185,16 @@ private:
 
     // Конфигурация с защитой от гонок при обновлении из UI
     mutable std::mutex configMutex_;
+
     DspConfig          pendingConfig_;
+    DspChainConfig     pendingChain_;
     std::atomic<bool>  configDirty_{false};
 
     // Рабочая копия (используется только в decode-потоке)
     DspConfig                activeConfig_;
+    DspChainConfig           activeChain_;
+    DspChainEngine           chainEngine_;
+
     std::vector<BiquadState> eqBiquads_;
     CrossfeedEngine          crossfeed_;
     ReverbEngine             reverb_;

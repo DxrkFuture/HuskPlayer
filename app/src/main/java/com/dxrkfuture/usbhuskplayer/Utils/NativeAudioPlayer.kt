@@ -57,6 +57,27 @@ class NativeAudioPlayer {
             thresholdDb: Float,
             releaseMs: Float
         )
+
+        @JvmStatic external fun nativeSetDspChain(
+            masterEnabled: Boolean,
+            ids: LongArray,
+            types: IntArray,
+            enabled: BooleanArray,
+            params: FloatArray
+        )
+
+        @JvmStatic external fun nativeSetEqNodeBands(
+            nodeId: Long,
+            profileName: String,
+            freqs: FloatArray,
+            gainsDb: FloatArray,
+            qFactors: FloatArray,
+            types: IntArray
+        )
+
+        @JvmStatic external fun nativeGetAAudioDeviceId(): Int
+        @JvmStatic external fun nativeGetAAudioSessionId(): Int
+
         @JvmStatic external fun nativeGetFilterVolume(): Int
 
         @JvmStatic external fun nativeSetBufferMs(bufferMs: Int)

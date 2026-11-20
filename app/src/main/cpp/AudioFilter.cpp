@@ -240,6 +240,17 @@ DspConfig AudioFilter::getDspConfig() const {
     return pendingConfig_;
 }
 
+void AudioFilter::setDspChain(const DspChainConfig& chain) {
+    std::lock_guard<std::mutex> lock(configMutex_);
+    pendingChain_ = chain;
+    configDirty_.store(true, std::memory_order_release);
+}
+
+DspChainConfig AudioFilter::getDspChain() const {
+    std::lock_guard<std::mutex> lock(configMutex_);
+    return pendingChain_;
+}
+
 void AudioFilter::setEqualizer(const std::vector<EqualizerBand>& bands) {
     std::lock_guard<std::mutex> lock(configMutex_);
     pendingConfig_.eqBands.clear();
@@ -335,7 +346,13 @@ void AudioFilter::syncAndUpdateCoefficients(bool forceResetState) {
     {
         std::lock_guard<std::mutex> lock(configMutex_);
         activeConfig_ = pendingConfig_;
+        activeChain_  = pendingChain_;
         configDirty_.store(false, std::memory_order_release);
+    }
+
+    if (activeChain_.active) {
+        chainEngine_.sync(activeChain_, sampleRate_, channels_, forceResetState);
+        return;
     }
 
     // Сохраняем z1/z2 если размер таблицы полос не изменился и не просили полный сброс
@@ -396,7 +413,11 @@ bool AudioFilter::process(const uint8_t* input, size_t inputSize,
     }
 
     // Полный Bit-Perfect bypass если вся обработка отключена и volume == 100%
-    if (activeConfig_.isBypass()) {
+    const bool isBypassNow = activeChain_.active
+                             ? (activeConfig_.volumePercent == 100 && chainEngine_.isEmptyOrBypass())
+                             : activeConfig_.isBypass();
+
+    if (isBypassNow) {
         output.resize(inputSize);
         std::memcpy(output.data(), input, inputSize);
         return true;
@@ -478,85 +499,100 @@ bool AudioFilter::process(const uint8_t* input, size_t inputSize,
         default: break;
     }
 
-    // ── Шаг 2: Preamp + Volume + EQ + Effects + Limiter по фреймам ───────────
-    const double preampLin  = std::pow(10.0, (double)activeConfig_.preampDb / 20.0);
-    const double volumeLin  = (double)activeConfig_.volumePercent / 100.0;
-    const double inputGain  = preampLin * volumeLin;
+    // ── Шаг 2: Обработка (модульная цепочка ИЛИ legacy DSP) ──────────────────
+    if (activeChain_.active) {
+        const double volumeLin = (double)activeConfig_.volumePercent / 100.0;
+        if (activeConfig_.volumePercent != 100) {
+            for (size_t i = 0; i < usedSamples; ++i) {
+                workBuf_[i] *= volumeLin;
+            }
+        }
+        chainEngine_.process(workBuf_.data(), numFrames, ch);
+    } else {
+        const double preampLin = std::pow(10.0, (double) activeConfig_.preampDb / 20.0);
+        const double volumeLin = (double) activeConfig_.volumePercent / 100.0;
+        const double inputGain = preampLin * volumeLin;
 
-    const bool runEq        = activeConfig_.eqEnabled && !eqBiquads_.empty();
-    const bool runStereo    = (ch == 2);
-    const bool runMono      = runStereo && activeConfig_.monoMode;
-    const bool runWidth     = runStereo && !runMono &&
+        const bool runEq = activeConfig_.eqEnabled && !eqBiquads_.empty();
+        const bool runStereo = (ch == 2);
+        const bool runMono = runStereo && activeConfig_.monoMode;
+        const bool runWidth = runStereo && !runMono &&
                               (std::abs(activeConfig_.stereoWidth - 1.0f) > 0.005f);
-    const bool runBalance   = runStereo && (std::abs(activeConfig_.balance) > 0.005f);
-    const bool runCrossfeed = runStereo && activeConfig_.crossfeedEnabled;
-    const bool runReverb    = runStereo && activeConfig_.reverbEnabled;
-    const bool runLimiter   = activeConfig_.limiterEnabled;
+        const bool runBalance = runStereo && (std::abs(activeConfig_.balance) > 0.005f);
+        const bool runCrossfeed = runStereo && activeConfig_.crossfeedEnabled;
+        const bool runReverb = runStereo && activeConfig_.reverbEnabled;
+        const bool runLimiter = activeConfig_.limiterEnabled;
 
-    const double balGainL = (activeConfig_.balance > 0.0f) ? (1.0 - (double)activeConfig_.balance) : 1.0;
-    const double balGainR = (activeConfig_.balance < 0.0f) ? (1.0 + (double)activeConfig_.balance) : 1.0;
+        const double balGainL = (activeConfig_.balance > 0.0f) ? (1.0 -
+                                                                  (double) activeConfig_.balance)
+                                                               : 1.0;
+        const double balGainR = (activeConfig_.balance < 0.0f) ? (1.0 +
+                                                                  (double) activeConfig_.balance)
+                                                               : 1.0;
 
-    for (size_t f = 0; f < numFrames; ++f) {
-        double* frame = workBuf_.data() + f * (size_t)ch;
+        for (size_t f = 0; f < numFrames; ++f) {
+            double *frame = workBuf_.data() + f * (size_t) ch;
 
-        // 2.1 Входное усиление + EQ для всех каналов
-        for (int c = 0; c < ch; ++c) {
-            double x = frame[c] * inputGain;
-            if (runEq) {
-                for (size_t b = 0; b < eqBiquads_.size(); ++b) {
-                    x = eqBiquads_[b].tick(x, c);
+            // 2.1 Входное усиление + EQ для всех каналов
+            for (int c = 0; c < ch; ++c) {
+                double x = frame[c] * inputGain;
+                if (runEq) {
+                    for (size_t b = 0; b < eqBiquads_.size(); ++b) {
+                        x = eqBiquads_[b].tick(x, c);
+                    }
                 }
-            }
-            frame[c] = x;
-        }
-
-        // 2.2 Стерео-эффекты (при ch == 2)
-        if (runStereo) {
-            double l = frame[0];
-            double r = frame[1];
-
-            if (runCrossfeed) {
-                crossfeed_.processStereo(l, r, activeConfig_.crossfeedLevel);
-            }
-            if (runMono) {
-                double m = 0.5 * (l + r);
-                l = m;
-                r = m;
-            } else if (runWidth) {
-                double mid  = 0.5 * (l + r);
-                double side = 0.5 * (l - r) * (double)activeConfig_.stereoWidth;
-                l = mid + side;
-                r = mid - side;
-            }
-            if (runBalance) {
-                l *= balGainL;
-                r *= balGainR;
-            }
-            if (runReverb) {
-                reverb_.processStereo(l, r, activeConfig_.reverbWet);
+                frame[c] = x;
             }
 
-            frame[0] = l;
-            frame[1] = r;
-        }
+            // 2.2 Стерео-эффекты (при ch == 2)
+            if (runStereo) {
+                double l = frame[0];
+                double r = frame[1];
 
-        // 2.3 Peak Limiter (общий детектор по всем каналам для сохранения стереобаланса)
-        if (runLimiter) {
-            double peak = 0.0;
-            for (int c = 0; c < ch; ++c) {
-                double a = std::abs(frame[c]);
-                if (a > peak) peak = a;
+                if (runCrossfeed) {
+                    crossfeed_.processStereo(l, r, activeConfig_.crossfeedLevel);
+                }
+                if (runMono) {
+                    double m = 0.5 * (l + r);
+                    l = m;
+                    r = m;
+                } else if (runWidth) {
+                    double mid = 0.5 * (l + r);
+                    double side = 0.5 * (l - r) * (double) activeConfig_.stereoWidth;
+                    l = mid + side;
+                    r = mid - side;
+                }
+                if (runBalance) {
+                    l *= balGainL;
+                    r *= balGainR;
+                }
+                if (runReverb) {
+                    reverb_.processStereo(l, r, activeConfig_.reverbWet);
+                }
+
+                frame[0] = l;
+                frame[1] = r;
             }
-            double targetGain = (peak > limiterThreshLin_)
-                                ? (limiterThreshLin_ / peak)
-                                : 1.0;
-            if (targetGain < limiterEnvGain_) {
-                limiterEnvGain_ = targetGain; // мгновенная атака: без пробоя порога
-            } else {
-                limiterEnvGain_ = targetGain + limiterReleaseCoef_ * (limiterEnvGain_ - targetGain);
-            }
-            for (int c = 0; c < ch; ++c) {
-                frame[c] *= limiterEnvGain_;
+
+            // 2.3 Peak Limiter (общий детектор по всем каналам для сохранения стереобаланса)
+            if (runLimiter) {
+                double peak = 0.0;
+                for (int c = 0; c < ch; ++c) {
+                    double a = std::abs(frame[c]);
+                    if (a > peak) peak = a;
+                }
+                double targetGain = (peak > limiterThreshLin_)
+                                    ? (limiterThreshLin_ / peak)
+                                    : 1.0;
+                if (targetGain < limiterEnvGain_) {
+                    limiterEnvGain_ = targetGain; // мгновенная атака: без пробоя порога
+                } else {
+                    limiterEnvGain_ =
+                            targetGain + limiterReleaseCoef_ * (limiterEnvGain_ - targetGain);
+                }
+                for (int c = 0; c < ch; ++c) {
+                    frame[c] *= limiterEnvGain_;
+                }
             }
         }
     }

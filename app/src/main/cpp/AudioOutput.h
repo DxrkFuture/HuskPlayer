@@ -35,6 +35,8 @@ public:
 
     const std::vector<UsbAudioFormat>* getAvailableFormats() const;
     const UsbAudioFormat* getActualFormat() const;
+    int getAAudioDeviceId() const  { return aaudioDeviceId_.load(std::memory_order_acquire); }
+    int getAAudioSessionId() const { return aaudioSessionId_.load(std::memory_order_acquire); }
 
 private:
     libusb_context* usbContext_ = nullptr;
@@ -55,6 +57,8 @@ private:
     std::atomic<int>                 aaudioFadeOutRemaining_{0};
     std::atomic<int>                 aaudioFadeOutTotal_{0};
     std::atomic<bool>                aaudioAudible_{false};
+    std::atomic<int>                aaudioDeviceId_{0};
+    std::atomic<int>                aaudioSessionId_{0};
 
     // Защищает aaudioRingBuf_ от гонки writeAAudio() ↔ closeAAudio() ↔ callback
     std::mutex                       aaudioRingMutex_;

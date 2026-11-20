@@ -70,6 +70,7 @@ import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.UsbAudioManager
 import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
+import com.dxrkfuture.usbhuskplayer.Utils.DspChainManager
 import com.dxrkfuture.usbhuskplayer.ui.theme.AlsaPlayerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -245,6 +246,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DebugModule.getInstance().initialize(applicationContext)
         GlobalUtils.initDatabase(applicationContext)
+        DspChainManager.initialize(applicationContext)
         lifecycleScope.launch {
             GlobalUtils.loadSavedSettings()
         }
