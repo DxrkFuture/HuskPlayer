@@ -93,7 +93,8 @@ bool AudioDecoder::openFile(const std::string& filepath) {
         streamInfo_.channelLayout = 0;
     }
     streamInfo_.format     = codecCtx_->sample_fmt;
-    streamInfo_.durationMs = (formatCtx_->duration * 1000LL) / AV_TIME_BASE;
+    streamInfo_.durationMs = (formatCtx_->duration != AV_NOPTS_VALUE) ?
+                           (formatCtx_->duration * 1000LL) / AV_TIME_BASE : -1;
 
     // FIX: av_get_bytes_per_sample(sample_fmt) reflects the CONTAINER FFmpeg
     // decoded into, not the file's actual encoded bit depth. There's no native
@@ -278,10 +279,12 @@ bool AudioDecoder::seekTo(int64_t positionMs) {
 
     avcodec_flush_buffers(codecCtx_);
     if (swrCtx_) {
-        // Очищаем внутренний буфер задержки ресемплера
+        // Очищаем внутренний буфер задержки ресемплера и переинициализируем контекст SWR,
+        // чтобы следующая декодированная рамка соответствовала новому позиционированию.
         initSwrContext();
     }
     eofSent_ = false;
+    currentPts_ = AV_NOPTS_VALUE;  // сброс текущей позиции после seek
     return true;
 }
 

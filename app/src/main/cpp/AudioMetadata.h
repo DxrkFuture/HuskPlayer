@@ -39,6 +39,8 @@ extern "C" {
 #include <apetag.h>
 
 struct AudioMetadataNative {
+    AudioMetadataNative() = default;
+
     // Основная информация
     std::string path;
     std::string title;

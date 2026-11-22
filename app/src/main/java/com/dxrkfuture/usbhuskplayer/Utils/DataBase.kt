@@ -42,6 +42,11 @@ data class AudioMetadataEntity(
     val coverHeight: Int = 0
 )
 
+data class TrackTimestamp(
+    val path: String,
+    val lastModified: Long
+)
+
 @Entity(tableName = "library_state")
 data class LibraryStateEntity(
     @PrimaryKey val id: Int = 0,
@@ -240,8 +245,14 @@ interface AudioMetadataDao {
     @Query("SELECT * FROM audio_metadata WHERE path = :path LIMIT 1")
     suspend fun getMetadata(path: String): AudioMetadataEntity?
 
+    @Query("SELECT path, lastModified FROM audio_metadata")
+    suspend fun getAllPathAndLastModified(): List<TrackTimestamp>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: AudioMetadataEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<AudioMetadataEntity>)
 
     @Query("SELECT * FROM audio_metadata ORDER BY title")
     suspend fun getAllAudioFilesByName(): List<AudioMetadataEntity>

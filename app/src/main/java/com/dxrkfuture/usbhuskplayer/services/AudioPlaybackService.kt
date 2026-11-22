@@ -309,9 +309,13 @@ class AudioPlaybackService : Service() {
             GlobalUtils.isPlaying.collectLatest { playing ->
                 syncVolumeModeWithDevice()
                 if (playing) {
+                    acquireWakeLock()
                     requestAudioFocus()
                     val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
                     volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
+                } else {
+                    // Не держим WakeLock бесконечно, пока плеер стоит на паузе
+                    releaseWakeLock()
                 }
                 updateNotification(isPlaying = playing)
                 updateMediaSessionState(playing)
@@ -358,15 +362,20 @@ class AudioPlaybackService : Service() {
             }
 
             ACTION_PLAY -> {
-                val filePath = intent.getStringExtra(EXTRA_AUDIO_FILE_PATH) ?: return START_NOT_STICKY
+                startForegroundWithNotification()
+                val filePath = intent.getStringExtra(EXTRA_AUDIO_FILE_PATH)
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)
+                if (filePath.isNullOrBlank() || deviceId.isNullOrBlank()) {
+                    Log.e(TAG, "ACTION_PLAY missing required extras")
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME) ?: "Неизвестный трек"
-                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)       ?: return START_NOT_STICKY
                 val startPos = intent.getLongExtra(EXTRA_START_POS, 0L)
                 val artist = GlobalUtils.getCurrentArtist()
 
                 currentTrackName = fileName
 
-                startForegroundWithNotification()
                 val playTrack = PlayerController.currentTrack.value
                 updateMediaSessionMetadata(
                     playTrack?.path ?: filePath,
@@ -399,11 +408,15 @@ class AudioPlaybackService : Service() {
 
             ACTION_VOL_UP -> {
                 GlobalUtils.volumeUp(step = 5)
+                val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
+                volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
 
             ACTION_VOL_DN -> {
                 GlobalUtils.volumeDown(step = 5)
+                val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
+                volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
             }
 
@@ -838,9 +851,10 @@ class AudioPlaybackService : Service() {
                 PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
                 PlaybackStateCompat.ACTION_SEEK_TO  // ← таймлайн в шторке и lock screen
 
+        val playbackSpeed = if (isPlaying) 1.0f else 0.0f
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
-                .setState(state, positionMs, 1.0f, SystemClock.elapsedRealtime())
+                .setState(state, positionMs, playbackSpeed, SystemClock.elapsedRealtime())
                 .setActions(actions)
                 .build()
         )

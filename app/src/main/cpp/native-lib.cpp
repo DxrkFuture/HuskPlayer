@@ -64,6 +64,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
         return JNI_ERR;
     }
 
+    // FFmpeg по умолчанию печатает в logcat очень много служебного шума.
+    av_log_set_level(AV_LOG_ERROR);
+
 // Создаём глобальные ссылки — они живут всё время жизни .so
     auto findAndRef = [&](const char* cls) -> jclass {
         jclass local = env->FindClass(cls);
@@ -73,13 +76,26 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
         return global;
     };
 
+    // При любой ошибке освобождаем уже созданные глобальные ссылки,
+    // иначе они утекают до выгрузки библиотеки.
+    auto cleanupAndFail = [&]() -> jint {
+        if (g_Integer_class) { env->DeleteGlobalRef(g_Integer_class); g_Integer_class = nullptr; }
+        if (g_Long_class)    { env->DeleteGlobalRef(g_Long_class);    g_Long_class    = nullptr; }
+        if (g_HashMap_class) { env->DeleteGlobalRef(g_HashMap_class); g_HashMap_class = nullptr; }
+        g_Integer_init = nullptr;
+        g_Long_init    = nullptr;
+        g_HashMap_init = nullptr;
+        g_HashMap_put  = nullptr;
+        LOGE("JNI_OnLoad: failed to cache JNI refs");
+        return JNI_ERR;
+    };
+
     g_Integer_class = findAndRef("java/lang/Integer");
     g_Long_class    = findAndRef("java/lang/Long");
     g_HashMap_class = findAndRef("java/util/HashMap");
 
     if (!g_Integer_class || !g_Long_class || !g_HashMap_class) {
-        LOGE("JNI_OnLoad: FindClass failed");
-        return JNI_ERR;
+        return cleanupAndFail();
     }
 
     g_Integer_init = env->GetMethodID(g_Integer_class, "<init>", "(I)V");
@@ -87,6 +103,10 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_HashMap_init = env->GetMethodID(g_HashMap_class, "<init>", "()V");
     g_HashMap_put  = env->GetMethodID(g_HashMap_class, "put",
                                       "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+
+    if (!g_Integer_init || !g_Long_init || !g_HashMap_init || !g_HashMap_put) {
+        return cleanupAndFail();
+    }
 
     LOGI("JNI_OnLoad: global refs cached OK");
     return JNI_VERSION_1_6;
@@ -109,7 +129,12 @@ std::shared_ptr<AudioDecoder> g_decoder;
 std::shared_ptr<AudioOutput>  g_output;
 std::shared_ptr<AudioFilter>  g_filter;
 
-std::map<jlong, std::unique_ptr<AudioOutput>> usbOutputs;
+// USB-устройства, открытые через nativeOpenUsbDevice. Ключ — handle из Java.
+// shared_ptr (а не unique_ptr): nativeWriteUsbAudio/nativeSetUsbVolume берут
+// локальную копию под мьютексом и работают с ней без блокировки, пока
+// nativeCloseUsbDevice может параллельно удалить запись из map.
+std::map<jlong, std::shared_ptr<AudioOutput>> usbOutputs;
+static std::mutex g_usb_outputs_mutex;
 jlong nextUsbHandle = 1;
 std::atomic<bool> g_stop_requested{false};
 
@@ -153,7 +178,10 @@ static void apply_dsp_to_active_filter() {
 // а затем мы конвертируем S32→S24_3LE вручную перед записью в ring_buf.
 static std::atomic<bool> g_need_s24_3le_pack{false};
 
-// Live pipeline snapshot — updated in nativeInit, read by nativeGetPipelineInfo
+// Live pipeline snapshot — updated in nativeInit, read by nativeGetPipelineInfo.
+// Защищено отдельным мьютексом: nativeGetPipelineInfo читает снимок, не удерживая
+// g_native_mutex (иначе он бы блокировал остановку/инициализацию плеера).
+static std::mutex g_pipe_mutex;
 static int  g_pipe_file_rate     = 0;
 static int  g_pipe_file_bits     = 0;
 static int  g_pipe_file_channels = 0;
@@ -165,7 +193,9 @@ static char g_pipe_file_fmt[32]  = {};
 static char g_pipe_dac_fmt[64]   = {};
 static char g_pipe_dac_name[96]  = {};
 
-static int g_pendingUsbFd = -1;
+// FD «ожидающего» USB-устройства. Atomic, потому что nativeSetPendingUsbFd()
+// вызывается с Java-потока, а читается в nativeInit() под g_native_mutex.
+static std::atomic<int> g_pendingUsbFd{-1};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FIX #2: конвертация S32 (AV_SAMPLE_FMT_S32) → S24_3LE (USB wire format).
@@ -196,11 +226,29 @@ static void convert_s32_to_s24_3le(const std::vector<uint8_t>& src,
 // ─────────────────────────────────────────────────────────────────────────────
 // JNI helpers — используют кэшированные глобальные ссылки (FIX #7)
 // ─────────────────────────────────────────────────────────────────────────────
+
+// NewStringUTF() не принимает nullptr и бросает исключение на не-UTF8 тексте
+// (а теги из файлов далеко не всегда валидный UTF-8). Возвращаем nullptr и
+// снимаем исключение, чтобы не оставлять его висеть в JNI-окружении.
+static jstring jni_new_string_safe(JNIEnv* env, const char* str) {
+    if (!str) return nullptr;
+    jstring result = env->NewStringUTF(str);
+    if (!result && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    return result;
+}
+
 static void jni_put_string(JNIEnv* env, jobject map,
                            const char* key, const char* value) {
-    if (!value || value[0] == '\0') return;
-    jstring jKey   = env->NewStringUTF(key);
-    jstring jValue = env->NewStringUTF(value);
+    if (!map || !key || !value || value[0] == '\0') return;
+    jstring jKey = jni_new_string_safe(env, key);
+    if (!jKey) return;
+    jstring jValue = jni_new_string_safe(env, value);
+    if (!jValue) {
+        env->DeleteLocalRef(jKey);
+        return;
+    }
     env->CallObjectMethod(map, g_HashMap_put, jKey, jValue);
     env->DeleteLocalRef(jKey);
     env->DeleteLocalRef(jValue);
@@ -213,23 +261,42 @@ static void jni_put_string(JNIEnv* env, jobject map,
 }
 
 static void jni_put_int(JNIEnv* env, jobject map, const char* key, int value) {
-    jstring jKey   = env->NewStringUTF(key);
+    if (!map || !key || !g_Integer_class || !g_Integer_init || !g_HashMap_put) return;
+    jstring jKey   = jni_new_string_safe(env, key);
     jobject jValue = env->NewObject(g_Integer_class, g_Integer_init, (jint)value);
+    if (!jKey || !jValue) {
+        if (jKey)   env->DeleteLocalRef(jKey);
+        if (jValue) env->DeleteLocalRef(jValue);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
     env->CallObjectMethod(map, g_HashMap_put, jKey, jValue);
     env->DeleteLocalRef(jKey);
     env->DeleteLocalRef(jValue);
 }
 
 static void jni_put_long(JNIEnv* env, jobject map, const char* key, int64_t value) {
-    jstring jKey   = env->NewStringUTF(key);
+    if (!map || !key || !g_Long_class || !g_Long_init || !g_HashMap_put) return;
+    jstring jKey   = jni_new_string_safe(env, key);
     jobject jValue = env->NewObject(g_Long_class, g_Long_init, (jlong)value);
+    if (!jKey || !jValue) {
+        if (jKey)   env->DeleteLocalRef(jKey);
+        if (jValue) env->DeleteLocalRef(jValue);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
     env->CallObjectMethod(map, g_HashMap_put, jKey, jValue);
     env->DeleteLocalRef(jKey);
     env->DeleteLocalRef(jValue);
 }
 
 static jobject jni_new_hashmap(JNIEnv* env) {
-    return env->NewObject(g_HashMap_class, g_HashMap_init);
+    if (!g_HashMap_class || !g_HashMap_init) return nullptr;
+    jobject map = env->NewObject(g_HashMap_class, g_HashMap_init);
+    if (!map && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    return map;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -238,8 +305,8 @@ static jobject jni_new_hashmap(JNIEnv* env) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSetPendingUsbFd(
         JNIEnv* /*env*/, jclass /*clazz*/, jint fd) {
-    g_pendingUsbFd = (int)fd;
-    LOGD("nativeSetPendingUsbFd: fd=%d", g_pendingUsbFd);
+    g_pendingUsbFd.store((int)fd, std::memory_order_release);
+    LOGD("nativeSetPendingUsbFd: fd=%d", (int)fd);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -254,6 +321,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
 
     g_stop_requested.store(false, std::memory_order_relaxed);
     g_need_s24_3le_pack.store(false, std::memory_order_release);  // сбрасываем флаг конвертации
+    g_seek_requested.store(false, std::memory_order_relaxed);     // FIX: reset seek flag
 
     std::lock_guard<std::mutex> _lock(g_native_mutex);
 
@@ -589,6 +657,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
         g_seek_position_ms.store(positionMs, std::memory_order_relaxed);
         g_seek_requested.store(true, std::memory_order_release);
     } else {
+        g_seek_requested.store(true, std::memory_order_release);
         return decoder->seekTo(positionMs) ? JNI_TRUE : JNI_FALSE;
     }
 
@@ -631,6 +700,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
     std::lock_guard<std::mutex> _lock(g_native_mutex);
     LOGD("nativeStop: stopping ISO transfers");
     g_stop_requested.store(true, std::memory_order_relaxed);
+    g_seek_requested.store(false, std::memory_order_relaxed);  // FIX: reset seek flag
     if (g_output) {
         g_output->stopTransfers();
     }
@@ -643,6 +713,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
     LOGD("nativeCleanup: releasing all resources");
     g_stop_requested.store(false, std::memory_order_relaxed);
     g_need_s24_3le_pack.store(false, std::memory_order_release);
+    g_seek_requested.store(false, std::memory_order_relaxed);   // FIX: reset seek flag
+    g_pendingUsbFd.store(-1, std::memory_order_release);
     g_pipe_file_rate = g_pipe_file_bits = g_pipe_dac_rate = g_pipe_dac_bits = 0;
     g_pipe_swr_active = false;
     g_pipe_file_fmt[0] = g_pipe_dac_fmt[0] = g_pipe_dac_name[0] = '\0';

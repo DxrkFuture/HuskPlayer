@@ -15,9 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
 import java.util.*
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 class DebugModule private constructor() {
@@ -65,11 +63,17 @@ class DebugModule private constructor() {
     private var isInitialized = false
 
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+    // minSdk = 26 -> DateTimeFormatter полностью потокобезопасен
+    private val dateFormatter = java.time.format.DateTimeFormatter
+        .ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
     private val logTag = "Husk Player"
-    private val logQueue = ConcurrentLinkedQueue<String>()
+    private val logQueue = java.util.concurrent.ArrayBlockingQueue<String>(2000)
     private val isWriting = AtomicBoolean(false)
+    private val fileLock = Any()
     private var logFile: File? = null
+
+    private fun nowFormatted(): String =
+        java.time.LocalDateTime.now().format(dateFormatter)
 
     /**
      * Инициализация модуля отладки
@@ -209,7 +213,7 @@ class DebugModule private constructor() {
         }
     }
 
-    private fun getLogFile(): File? {
+    private fun getLogFile(): File? = synchronized(fileLock) {
         if (logFile == null || !logFile!!.exists()) {
             try {
                 appContext?.let { context ->
@@ -234,14 +238,14 @@ class DebugModule private constructor() {
                         }
                     }
 
-                    return logFile
+                    return@synchronized logFile
                 }
             } catch (e: Exception) {
                 Log.e(logTag, "[ERROR] Failed to create log file", e)
-                return null
+                return@synchronized null
             }
         }
-        return logFile
+        logFile
     }
 
     /**
@@ -291,10 +295,10 @@ class DebugModule private constructor() {
                 getLogFile()?.let { file ->
                     if (file.length() > 10 * 1024 * 1024) {
                         file.writeText("")
-                        queueLogEntry("[SYSTEM] Old log cleared at ${dateFormat.format(Date())}")
+                        queueLogEntry("[SYSTEM] Old log cleared at ${nowFormatted()}")
                     } else {
                         queueLogEntry("\n" + "=".repeat(80))
-                        queueLogEntry("[SYSTEM] Debug logging started at ${dateFormat.format(Date())}")
+                        queueLogEntry("[SYSTEM] Debug logging started at ${nowFormatted()}")
                         queueLogEntry("=".repeat(80))
                     }
                 }
@@ -316,7 +320,7 @@ class DebugModule private constructor() {
                         it.delete()
                     }
                     it.createNewFile()
-                    queueLogEntry("[SYSTEM] Log cleared at ${dateFormat.format(Date())}")
+                    queueLogEntry("[SYSTEM] Log cleared at ${nowFormatted()}")
                 }
             } catch (e: Exception) {
                 Log.e(logTag, "[ERROR] Failed to clear log file", e)
@@ -372,7 +376,7 @@ class DebugModule private constructor() {
             _isDebugEnabled.value = enabled // Обновляем StateFlow
 
             if (enabled) {
-                queueLogEntry("[DEBUG] Debug logging enabled programmatically at ${dateFormat.format(Date())}")
+                queueLogEntry("[DEBUG] Debug logging enabled programmatically at ${nowFormatted()}")
             }
 
             Log.d(logTag, "[DEBUG] Debug mode set to: $enabled")
@@ -421,7 +425,7 @@ class DebugModule private constructor() {
     // Основные методы логирования (используемые)
 
     fun info(message: String) {
-        val timestamp = dateFormat.format(Date())
+        val timestamp = nowFormatted()
         val logMessage = "[$timestamp] [INFO] $message"
 
         Log.i(logTag, logMessage)
@@ -432,7 +436,7 @@ class DebugModule private constructor() {
     }
 
     fun error(message: String, exception: Throwable? = null) {
-        val timestamp = dateFormat.format(Date())
+        val timestamp = nowFormatted()
         val logMessage = if (exception != null) {
             "[$timestamp] [ERROR] $message\n${exception.stackTraceToString()}"
         } else {
@@ -451,7 +455,7 @@ class DebugModule private constructor() {
     }
 
     fun warn(message: String) {
-        val timestamp = dateFormat.format(Date())
+        val timestamp = nowFormatted()
         val logMessage = "[$timestamp] [WARN] $message"
 
         Log.w(logTag, logMessage)
@@ -463,7 +467,7 @@ class DebugModule private constructor() {
 
     fun debug(message: String) {
         if (_isDebugEnabled.value) {
-            val timestamp = dateFormat.format(Date())
+            val timestamp = nowFormatted()
             val logMessage = "[$timestamp] [DEBUG] $message"
 
             Log.d(logTag, logMessage)

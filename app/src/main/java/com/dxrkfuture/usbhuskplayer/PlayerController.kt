@@ -558,13 +558,14 @@ object PlayerController {
             allTracks
         }
 
-        val savedPath = withContext(Dispatchers.IO) {
-            db.playbackStateDao().getState()?.currentFilePath
-        }
-        if (savedPath != null) {
-            val track = allTracks.find { it.path == savedPath }
-            _currentTrack.value = track
-            _currentIndex.value = _trackList.value.indexOfFirst { it.path == savedPath }
+        val activePath = _currentTrack.value?.path
+            ?: withContext(Dispatchers.IO) { db.playbackStateDao().getState()?.currentFilePath }
+        if (activePath != null) {
+            val track = allTracks.find { it.path == activePath }
+            if (track != null) {
+                _currentTrack.value = track
+                _currentIndex.value = _trackList.value.indexOfFirst { it.path == activePath }
+            }
         }
 
         refreshFavoritesAndPlaylists(context)

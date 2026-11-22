@@ -613,6 +613,7 @@ void AudioOutput::unmuteAAudio() {
 }
 
 void AudioOutput::drainAndMuteAAudio() {
+    std::lock_guard<std::mutex> lock(aaudioRingMutex_);
     if (!aaudioRunning_.load(std::memory_order_relaxed) || !aaudioRingBuf_) return;
     const size_t frameBytes = (size_t)std::max(1, aaudioFormat_.bytes_per_sample)
                               * (size_t)std::max(1, aaudioFormat_.channels);

@@ -1447,6 +1447,7 @@ void UsbAudioEnhancedDriver::unmute() {
     }
 
     if (ring_buf_) {
+        std::lock_guard<std::mutex> lock(ring_buf_mutex_);
         ring_buf_->reset();
     }
 
@@ -1624,7 +1625,7 @@ void UsbAudioEnhancedDriver::write_silence(uint8_t* buf, size_t len) {
 }
 
 void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
-    if (len == 0) return;
+    if (!buf || len == 0) return;
 
     const int ch    = std::max(1, current_format_.channels);
     const int bps   = std::max(1, current_format_.bytes_per_sample);

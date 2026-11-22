@@ -136,22 +136,38 @@ object CoverFileManager {
                 return@withContext null
             }
 
-            // Декодируем Bitmap
-            val bitmap = android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                ?: return@withContext null
-
-            // Масштабируем
-            val scaledBitmap = scaleBitmap(bitmap)
-
-            // Определяем формат для сохранения
-            val format = when {
-                mimeType?.contains("png") == true -> android.graphics.Bitmap.CompressFormat.PNG
-                mimeType?.contains("webp") == true -> android.graphics.Bitmap.CompressFormat.WEBP
-                else -> android.graphics.Bitmap.CompressFormat.JPEG
+            // 1. Сначала читаем только размеры без выделения памяти под пиксели
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return@withContext null
             }
 
-            // Сжимаем
-            val compressedBytes = compressBitmap(scaledBitmap, format)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(boundsOpts, MAX_COVER_WIDTH, MAX_COVER_HEIGHT)
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+
+            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOpts)
+                ?: return@withContext null
+
+            val scaledBitmap = scaleBitmap(bitmap)
+            val compressedBytes = try {
+                // Определяем формат для сохранения
+                val format = when {
+                    mimeType?.contains("png") == true -> android.graphics.Bitmap.CompressFormat.PNG
+                    mimeType?.contains("webp") == true -> android.graphics.Bitmap.CompressFormat.WEBP
+                    else -> android.graphics.Bitmap.CompressFormat.JPEG
+                }
+                compressBitmap(scaledBitmap, format)
+            } finally {
+                if (scaledBitmap !== bitmap && !scaledBitmap.isRecycled) {
+                    scaledBitmap.recycle()
+                }
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            }
 
             // Генерируем имя файла
             val fileName = generateCoverFileName(audioPath, mimeType)

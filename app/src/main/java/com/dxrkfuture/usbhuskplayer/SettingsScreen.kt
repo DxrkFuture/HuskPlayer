@@ -824,20 +824,18 @@ fun ContentSettings(onBack: () -> Unit) {
                             scanProgress = 0
                             scanTotal = 0
                             try {
-                                folders.forEach { folder ->
-                                    GlobalUtils.scanMusicLibraryOptimized(
-                                        folder,
-                                        onProgress = { cur, total ->
-                                            scanProgress = cur
-                                            scanTotal = total
-                                        },
-                                        onBatchProcessed = {}
-                                    )
-                                }
+                                GlobalUtils.scanMusicLibraries(
+                                    musicFolders = folders,
+                                    onProgress = { cur, total, _ ->
+                                        scanProgress = cur
+                                        scanTotal = total
+                                    }
+                                )
                                 val allValidPaths = withContext(Dispatchers.IO) {
                                     folders.flatMap { f -> GlobalUtils.getAudioFiles(f).map { it.path } }
                                 }
                                 GlobalUtils.cleanupOrphanedTracks(allValidPaths)
+                                GlobalUtils.cleanupOrphanedCovers()
                                 PlayerController.restoreFromDb(context, forceRefresh = true)
                             } finally {
                                 isScanning = false

@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import com.dxrkfuture.usbhuskplayer.R
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
+import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.MainActivity
 import android.content.Context
 import android.content.pm.PackageManager
@@ -103,17 +104,36 @@ class MediaScannerService : Service() {
 
                 updateNotification("Начинаем сканирование...", 0, totalFiles)
 
-                // Сканируем каждую папку
-                for ((index, folder) in folders.withIndex()) {
-                    currentFolderIndex = index + 1
-                    scanSingleFolder(folder, totalFiles)
-                }
+                // Сканируем все папки одним проходом с единым счётчиком прогресса
+                GlobalUtils.scanMusicLibraries(
+                    musicFolders = folders,
+                    onProgress = { current, total, folder ->
+                        processedFiles = current
+                        totalFiles = total
+                        val idx = folders.indexOf(folder)
+                        if (idx >= 0) currentFolderIndex = idx + 1
+                        val progress = if (total > 0) {
+                            (processedFiles * 100 / total).coerceIn(0, 100)
+                        } else {
+                            0
+                        }
+                        updateNotification(
+                            "Папка $currentFolderIndex/$totalFolders: ${File(folder).name}",
+                            progress,
+                            total
+                        )
+                    }
+                )
 
                 // Очистка БД от треков, которых больше нет ни в одной папке
                 val allValidPaths = folders.flatMap { f ->
                     GlobalUtils.getAudioFiles(f).map { it.path }
                 }
                 GlobalUtils.cleanupOrphanedTracks(allValidPaths)
+                GlobalUtils.cleanupOrphanedCovers()
+
+                // Обновляем библиотеку плеера после сканирования
+                PlayerController.restoreFromDb(applicationContext, forceRefresh = true)
 
                 // Завершение сканирования
                 updateNotification("Сканирование завершено", 100, totalFiles)
@@ -144,7 +164,7 @@ class MediaScannerService : Service() {
             folders.forEach { folderPath ->
                 val folder = File(folderPath)
                 if (folder.exists() && folder.isDirectory) {
-                    count += countFilesInDirectory(folder, supportedExtensions, 5)
+                    count += countFilesInDirectory(folder, supportedExtensions)
                 }
             }
         } catch (e: Exception) {
@@ -156,18 +176,15 @@ class MediaScannerService : Service() {
 
     private fun countFilesInDirectory(
         directory: File,
-        supportedExtensions: Set<String>,
-        maxDepth: Int
+        supportedExtensions: Set<String>
     ): Int {
         var count = 0
         try {
-            if (maxDepth <= 0) return 0
-
             val files = directory.listFiles() ?: return 0
 
             for (file in files) {
                 if (file.isDirectory) {
-                    count += countFilesInDirectory(file, supportedExtensions, maxDepth - 1)
+                    count += countFilesInDirectory(file, supportedExtensions)
                 } else {
                     val extension = file.extension.lowercase()
                     if (extension in supportedExtensions) {
@@ -179,40 +196,6 @@ class MediaScannerService : Service() {
             e.printStackTrace()
         }
         return count
-    }
-
-    private suspend fun scanSingleFolder(folder: String, totalFilesCount: Int) {
-        updateNotification(
-            "Папка $currentFolderIndex/$totalFolders: ${File(folder).name}",
-            0,
-            totalFilesCount
-        )
-
-        try {
-            GlobalUtils.scanMusicLibraryOptimized(
-                musicFolder = folder,
-                onProgress = { current, total ->
-                    // Обновляем прогресс
-                    processedFiles = current
-                    val progress = if (totalFilesCount > 0) {
-                        (processedFiles * 100 / totalFilesCount).coerceIn(0, 100)
-                    } else {
-                        0
-                    }
-
-                    updateNotification(
-                        "Папка $currentFolderIndex/$totalFolders: ${File(folder).name}",
-                        progress,
-                        totalFilesCount
-                    )
-                },
-                onBatchProcessed = { batch ->
-                    // Можно добавить обработку батча
-                }
-            )
-        } catch (e: Exception) {
-            throw e
-        }
     }
 
     private fun createNotificationChannel() {

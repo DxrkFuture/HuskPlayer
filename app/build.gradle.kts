@@ -13,8 +13,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.8.3"
+        versionCode = 23
+        versionName = "1.8.4"
 
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -63,7 +63,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
 
             // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
-            buildConfigField("boolean", "IS_BETA", "true")
+            buildConfigField("boolean", "IS_BETA", "false")
         }
 
         create("beta") {
@@ -152,9 +152,11 @@ dependencies {
     // runtime navigation — ок, но не тяни compose 2.10
     implementation(libs.androidx.navigation.runtime.android)
     implementation(libs.androidx.appcompat)
-    implementation(libs.androidx.junit.ktx)
-    implementation(libs.androidx.monitor)
+    androidTestImplementation(libs.androidx.junit.ktx)
+    androidTestImplementation(libs.androidx.monitor)
     androidTestImplementation(libs.junit.junit)
+
+    testImplementation("junit:junit:4.13.2")
 
     debugImplementation(libs.androidx.ui.tooling)
 

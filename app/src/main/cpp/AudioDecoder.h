@@ -24,8 +24,6 @@ class AudioDecoder {
 public:
     AudioDecoder();
     ~AudioDecoder();
-
-    bool openFile(const std::string& filepath);
     void close();
 
     AudioStreamInfo getStreamInfo() const;
@@ -37,6 +35,7 @@ public:
     // When set, decodePacket() will resample each frame via libswresample so
     // the caller always receives PCM at the requested rate/format.
     // Must be called after openFile().
+    bool openFile(const std::string& filepath);
     bool setOutputFormat(int sampleRate, int channels, AVSampleFormat fmt);
 
     // Позиционирование

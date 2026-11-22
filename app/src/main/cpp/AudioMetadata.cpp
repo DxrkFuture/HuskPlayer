@@ -48,8 +48,8 @@ static std::string trim(const std::string& str) {
     size_t start = 0;
     size_t end = str.length();
 
-    while (start < end && std::isspace(str[start])) start++;
-    while (end > start && std::isspace(str[end - 1])) end--;
+    while (start < end && std::isspace(static_cast<unsigned char>(str[start]))) start++;
+    while (end > start && std::isspace(static_cast<unsigned char>(str[end - 1]))) end--;
 
     return str.substr(start, end - start);
 }
@@ -217,11 +217,12 @@ AudioMetadataNative AudioMetadataScanner::scanFile(const std::string& filepath) 
         }
     }
 
-    // Если обложка не найдена через TagLib, пробуем через FFmpeg
+    // Если обложка не найдена через TagLib, пробуем через FFmpeg.
+    // extractCoverFromTags() намеренно не используется: она трактует
+    // бинарные данные тега как C-строку (strlen), что обрезает обложку
+    // по первому нулевому байту и может читать за пределами буфера.
     if (metadata.coverData.empty()) {
-        if (!extractCoverFromStream(fmtCtx, metadata)) {
-            extractCoverFromTags(fmtCtx, metadata);
-        }
+        extractCoverFromStream(fmtCtx, metadata);
     }
 
     // Закрываем контекст
@@ -568,8 +569,13 @@ std::vector<uint8_t> AudioMetadataScanner::extractCoverWithTagLib(const std::str
             }
         }
 
-        // Освобождаем stream вручную, так как TagLib не всегда делает это
-        delete stream.release();
+        // Не доверяем размеру обложки из файла: слишком большие данные
+        // отбрасываем, чтобы не раздувать память и БД.
+        if (coverData.size() > AudioMetadataNative::MAX_COVER_SIZE) {
+            LOGW("Cover too large (%zu bytes), ignoring: %s",
+                 coverData.size(), filepath.c_str());
+            coverData.clear();
+        }
 
     } catch (const std::exception& e) {
         LOGE("TagLib exception for %s: %s", filepath.c_str(), e.what());

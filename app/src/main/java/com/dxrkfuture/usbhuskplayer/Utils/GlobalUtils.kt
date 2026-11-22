@@ -8,11 +8,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +26,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import android.widget.Toast
 import kotlinx.coroutines.Job
 import android.os.SystemClock
@@ -96,9 +103,15 @@ object GlobalUtils {
     private val playbackDispatcher = playbackThread.asCoroutineDispatcher()
     private val playbackScope = CoroutineScope(SupervisorJob() + playbackDispatcher)
 
+    // Один общий IO/Main scope на весь объект вместо создания нового
+    // CoroutineScope(...) при каждом изменении громкости/буфера/позиции.
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     @Volatile private var nativePlayer: NativeAudioPlayer? = null
 
-    private const val SCAN_BATCH_SIZE = 100
+    private const val DB_INSERT_BATCH_SIZE = 32
+    private const val PROGRESS_THROTTLE_MS = 35L // ~28 обновлений/сек — плавно в реальном времени
     const val SYSTEM_AUDIO_DEVICE_ID = "android_system"
 
     private var currentVolumePercent: Int = 80
@@ -106,18 +119,9 @@ object GlobalUtils {
     @Volatile private var playbackStartPositionMs: Long = 0L
     @Volatile private var playbackStartElapsedMs: Long  = 0L
 
-    // FIX #6: LRU кэш с корректно работающим removeEldestEntry.
-    // Старый код: LinkedHashMap().apply { object : LinkedHashMap() {...} }
-    // создавал и немедленно выбрасывал анонимный класс — removeEldestEntry
-    // никогда не вызывался, кэш рос без ограничений → GC pressure во время
-    // воспроизведения. Правильный вариант: object expression на самом поле.
-    private val metadataCache = object : LinkedHashMap<String, AudioMetadataEntity>(
-        128, 0.75f, true /* accessOrder = LRU */
-    ) {
-        override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, AudioMetadataEntity>
-        ): Boolean = size > 100
-    }
+    // android.util.LruCache синхронизирован внутри — безопасен при доступе
+    // из UI, IO и AudioPlaybackService одновременно (в отличие от LinkedHashMap).
+    private val metadataCache = android.util.LruCache<String, AudioMetadataEntity>(100)
 
     fun initDatabase(context: Context) {
         appContext = context.applicationContext
@@ -155,6 +159,7 @@ object GlobalUtils {
 
     fun getAudioDevices(): List<AudioDevice> = runBlocking {
         withContext(Dispatchers.IO) {
+            if (!::appContext.isInitialized) return@withContext emptyList()
             val devices = mutableListOf<AudioDevice>()
             try {
                 val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -307,53 +312,146 @@ object GlobalUtils {
         onProgress: (current: Int, total: Int) -> Unit,
         onBatchProcessed: (List<AudioFile>) -> Unit,
         coroutineScope: CoroutineScope? = null
+    ) = scanMusicLibraries(
+        musicFolders = listOf(musicFolder),
+        onProgress = { cur, total, _ -> onProgress(cur, total) },
+        onBatchProcessed = onBatchProcessed,
+        coroutineScope = coroutineScope
+    )
+
+    /**
+     * Многопоточное сканирование списка папок с единым счётчиком прогресса,
+     * пакетной записью в БД и обновлением прогресса в реальном времени.
+     */
+    suspend fun scanMusicLibraries(
+        musicFolders: List<String>,
+        onProgress: (current: Int, total: Int, currentFolder: String) -> Unit,
+        onBatchProcessed: (List<AudioFile>) -> Unit = {},
+        coroutineScope: CoroutineScope? = null
     ) = withContext(Dispatchers.IO) {
         try {
-            logDebug("Сканирование папки: $musicFolder")
-            val audioFiles = getAudioFiles(musicFolder)
-            logDebug("Найдено аудиофайлов в $musicFolder: ${audioFiles.size}")
-            if (audioFiles.isEmpty()) { onProgress(0, 0); return@withContext }
+            val allFilesWithFolder = mutableListOf<Pair<String, AudioFile>>()
+            for (folder in musicFolders) {
+                if (!isActive || coroutineScope?.isActive == false) throw CancellationException()
+                val files = getAudioFiles(folder)
+                files.forEach { allFilesWithFolder.add(folder to it) }
+            }
 
-            val totalFiles = audioFiles.size
-            onProgress(0, totalFiles)
-
-            val scope = coroutineScope ?: this@withContext
-            var processedCount = 0
-            var lastProgressUpdateCount = 0
-
-            audioFiles.forEachIndexed { index, audioFile ->
-                if (!scope.isActive) {
-                    logDebug("Сканирование папки $musicFolder отменено")
-                    return@forEachIndexed
+            val totalFiles = allFilesWithFolder.size
+            if (totalFiles == 0) {
+                withContext(Dispatchers.Main) {
+                    onProgress(0, 0, musicFolders.firstOrNull().orEmpty())
                 }
-                try {
-                    if (isFileCorrupted(audioFile.path)) {
-                        logWarn("Пропуск поврежденного файла: ${audioFile.name}")
-                        return@forEachIndexed
-                    }
-                    val metadata = getOrCreateMetadata(audioFile)
-                    database.audioMetadataDao().insert(metadata)
-                    processedCount++
+                return@withContext
+            }
 
-                    if (processedCount - lastProgressUpdateCount >= SCAN_BATCH_SIZE || index == audioFiles.size - 1) {
-                        onProgress(processedCount, totalFiles)
-                        lastProgressUpdateCount = processedCount
-                        if (processedCount % SCAN_BATCH_SIZE == 0) {
-                            delay(10)
-                        }
+            withContext(Dispatchers.Main) {
+                onProgress(0, totalFiles, allFilesWithFolder.first().first)
+            }
+
+            // 1 запрос к БД вместо N запросов: получаем уже актуальные треки
+            val existingTimestamps = database.audioMetadataDao()
+                .getAllPathAndLastModified()
+                .associate { it.path to it.lastModified }
+
+            val processedCount = AtomicInteger(0)
+            val lastEmitTimeMs = AtomicLong(0L)
+
+            val pendingBatch = mutableListOf<AudioMetadataEntity>()
+            val pendingFiles = mutableListOf<AudioFile>()
+            val batchMutex = Mutex()
+
+            // Ограничиваем параллелизм (2..6 потоков), чтобы не упереться в RAM/I/O
+            val concurrency = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+            val semaphore = Semaphore(concurrency)
+
+            suspend fun reportProgress(folder: String, force: Boolean = false) {
+                val cur = processedCount.get()
+                val now = SystemClock.elapsedRealtime()
+                val prev = lastEmitTimeMs.get()
+                if (force || cur == totalFiles ||
+                    (now - prev >= PROGRESS_THROTTLE_MS && lastEmitTimeMs.compareAndSet(prev, now))
+                ) {
+                    withContext(Dispatchers.Main) {
+                        onProgress(cur, totalFiles, folder)
                     }
-                    // FIX #11: убран System.gc() каждые 50 файлов.
-                    // stop-the-world пауза GC во время сканирования не нужна —
-                    // JVM сам управляет памятью. Принудительный вызов только добавляет паузы UI.
-                } catch (e: Exception) {
-                    logError("Ошибка обработки файла: ${audioFile.name}", e)
                 }
             }
 
-            onProgress(totalFiles, totalFiles)
-            logDebug("Сканирование $musicFolder завершено. Обработано: $totalFiles файлов")
+            kotlinx.coroutines.coroutineScope {
+                allFilesWithFolder.map { (folder, audioFile) ->
+                    async(Dispatchers.IO) {
+                        if (!isActive || coroutineScope?.isActive == false) return@async
+                        semaphore.withPermit {
+                            if (!isActive || coroutineScope?.isActive == false) return@withPermit
+                            try {
+                                val file = File(audioFile.path)
+                                if (!file.exists() || !file.isFile || !file.canRead() || file.length() == 0L) {
+                                    return@withPermit
+                                }
+
+                                val lastModified = file.lastModified()
+                                // Быстрый пропуск неизменившихся файлов без обращения к C++/SQLite
+                                if (existingTimestamps[audioFile.path] == lastModified) {
+                                    return@withPermit
+                                }
+
+                                val metadata = extractMetadataForFile(audioFile, file, lastModified)
+
+                                var toInsert: List<AudioMetadataEntity>? = null
+                                var batchFiles: List<AudioFile>? = null
+                                batchMutex.withLock {
+                                    pendingBatch.add(metadata)
+                                    pendingFiles.add(audioFile)
+                                    if (pendingBatch.size >= DB_INSERT_BATCH_SIZE) {
+                                        toInsert = pendingBatch.toList()
+                                        batchFiles = pendingFiles.toList()
+                                        pendingBatch.clear()
+                                        pendingFiles.clear()
+                                    }
+                                }
+
+                                toInsert?.let { entities ->
+                                    database.audioMetadataDao().insertAll(entities)
+                                    batchFiles?.let(onBatchProcessed)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logError("Ошибка обработки файла: ${audioFile.name}", e)
+                            } finally {
+                                processedCount.incrementAndGet()
+                                reportProgress(folder)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            // Финальный сброс оставшегося батча в БД
+            val remainingEntities = batchMutex.withLock {
+                val copy = pendingBatch.toList()
+                pendingBatch.clear()
+                copy
+            }
+            val remainingFiles = batchMutex.withLock {
+                val copy = pendingFiles.toList()
+                pendingFiles.clear()
+                copy
+            }
+            if (remainingEntities.isNotEmpty()) {
+                database.audioMetadataDao().insertAll(remainingEntities)
+                onBatchProcessed(remainingFiles)
+            }
+
+            withContext(Dispatchers.Main) {
+                onProgress(totalFiles, totalFiles, musicFolders.lastOrNull().orEmpty())
+            }
+            logDebug("Сканирование завершено. Обработано: $totalFiles файлов (потоков: $concurrency)")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            logError("Ошибка в сканировании $musicFolder", e)
+            logError("Ошибка в сканировании", e)
             throw e
         }
     }
@@ -407,6 +505,79 @@ object GlobalUtils {
         }
     }
 
+    private suspend fun extractMetadataForFile(
+        audioFile: AudioFile,
+        file: File,
+        lastModified: Long
+    ): AudioMetadataEntity {
+        val nativeMetadata = getAudioMetadataNative(audioFile.path)
+
+        val title = (nativeMetadata?.get("title") as? String)?.takeIf { it.isNotBlank() }
+            ?: file.nameWithoutExtension
+        val artist = (nativeMetadata?.get("artist") as? String)?.takeIf { it.isNotBlank() }
+            ?: "Unknown Artist"
+        val album = (nativeMetadata?.get("album") as? String)?.takeIf { it.isNotBlank() }
+            ?: "Unknown Album"
+        val genre = nativeMetadata?.get("genre") as? String ?: ""
+        val year = (nativeMetadata?.get("year") as? String)?.take(4)?.toIntOrNull() ?: 0
+        val track = (nativeMetadata?.get("track") as? String)?.substringBefore('/')?.toIntOrNull() ?: 0
+        val disc = (nativeMetadata?.get("disc") as? String)?.substringBefore('/')?.toIntOrNull() ?: 0
+        val comment = nativeMetadata?.get("comment") as? String ?: ""
+        val composer = nativeMetadata?.get("composer") as? String ?: ""
+        val albumArtist = nativeMetadata?.get("album_artist") as? String ?: ""
+        val isrc = nativeMetadata?.get("isrc") as? String ?: ""
+        val encoder = nativeMetadata?.get("encoder") as? String ?: ""
+        val mood = nativeMetadata?.get("mood") as? String ?: ""
+        val lyrics = nativeMetadata?.get("lyrics") as? String ?: ""
+
+        val sampleRate = (nativeMetadata?.get("sampleRate") as? Long)?.toInt() ?: 44100
+        val channels = (nativeMetadata?.get("channels") as? Long)?.toInt() ?: 2
+        val bitDepth = (nativeMetadata?.get("bitDepth") as? Long)?.toInt() ?: 16
+        val duration = (nativeMetadata?.get("durationMs") as? Long) ?: 0L
+        val bitRate = (nativeMetadata?.get("bitRate") as? Long) ?: 0L
+        val codec = nativeMetadata?.get("codec") as? String ?: "Unknown"
+        val format = nativeMetadata?.get("format") as? String ?: "S16_LE"
+        val fileSize = (nativeMetadata?.get("fileSize") as? Long) ?: file.length()
+
+        var coverPath: String? = null
+        var coverMimeType: String? = null
+        var coverWidth = 0
+        var coverHeight = 0
+
+        // scanFile() в C++ уже проверил TagLib и FFmpeg — повторно открывать файл не нужно
+        val coverData = nativeMetadata?.get("coverData") as? ByteArray
+        if (coverData != null && coverData.isNotEmpty()) {
+            coverPath = CoverFileManager.saveCoverFromBytes(
+                context = appContext,
+                audioPath = audioFile.path,
+                imageBytes = coverData,
+                mimeType = nativeMetadata["coverMimeType"] as? String
+            )
+            coverMimeType = nativeMetadata["coverMimeType"] as? String ?: "image/jpeg"
+            coverWidth = (nativeMetadata["coverWidth"] as? Long)?.toInt() ?: 0
+            coverHeight = (nativeMetadata["coverHeight"] as? Long)?.toInt() ?: 0
+        }
+
+        val safeSampleRate = if (sampleRate in 1..384000) sampleRate else 44100
+        val safeChannels = if (channels in 1..8) channels else 2
+        val safeBitDepth = if (bitDepth in 1..32) bitDepth else 16
+
+        return AudioMetadataEntity(
+            path = audioFile.path,
+            title = title, artist = artist, album = album,
+            genre = genre, year = year, track = track, disc = disc,
+            composer = composer, comment = comment,
+            albumArtist = albumArtist, isrc = isrc, encoder = encoder,
+            mood = mood, lyrics = lyrics,
+            sampleRate = safeSampleRate, channels = safeChannels,
+            bitsPerSample = safeBitDepth, format = format,
+            duration = duration, bitRate = bitRate, codec = codec,
+            lastModified = lastModified, fileSize = fileSize,
+            coverPath = coverPath, coverMimeType = coverMimeType,
+            coverWidth = coverWidth, coverHeight = coverHeight
+        )
+    }
+
     private suspend fun getOrCreateMetadata(audioFile: AudioFile): AudioMetadataEntity {
         return withContext(Dispatchers.IO) {
             val file = File(audioFile.path)
@@ -416,85 +587,9 @@ object GlobalUtils {
                 it.lastModified == lastModified
             } ?: run {
                 logDebug("Getting metadata for: ${audioFile.name}")
-                val nativeMetadata = getAudioMetadataNative(audioFile.path)
-
-                val title = nativeMetadata?.get("title") as? String ?: file.nameWithoutExtension()
-                val artist = nativeMetadata?.get("artist") as? String ?: "Unknown Artist"
-                val album = nativeMetadata?.get("album") as? String ?: "Unknown Album"
-                val genre = nativeMetadata?.get("genre") as? String ?: ""
-                val year = (nativeMetadata?.get("year") as? String)?.toIntOrNull() ?: 0
-                val track = (nativeMetadata?.get("track") as? String)?.toIntOrNull() ?: 0
-                val disc = (nativeMetadata?.get("disc") as? String)?.toIntOrNull() ?: 0
-                val comment = nativeMetadata?.get("comment") as? String ?: ""
-                val composer = nativeMetadata?.get("composer") as? String ?: ""
-                val albumArtist = nativeMetadata?.get("album_artist") as? String ?: ""
-                val isrc = nativeMetadata?.get("isrc") as? String ?: ""
-                val encoder = nativeMetadata?.get("encoder") as? String ?: ""
-                val mood = nativeMetadata?.get("mood") as? String ?: ""
-                val lyrics = nativeMetadata?.get("lyrics") as? String ?: ""
-
-                val sampleRate = (nativeMetadata?.get("sampleRate") as? Long)?.toInt() ?: 44100
-                val channels = (nativeMetadata?.get("channels") as? Long)?.toInt() ?: 2
-                val bitDepth = (nativeMetadata?.get("bitDepth") as? Long)?.toInt() ?: 16
-                val duration = (nativeMetadata?.get("durationMs") as? Long) ?: 0
-                val bitRate = (nativeMetadata?.get("bitRate") as? Long) ?: 0
-                val codec = nativeMetadata?.get("codec") as? String ?: "Unknown"
-                val format = nativeMetadata?.get("format") as? String ?: "S16_LE"
-                val fileSize = (nativeMetadata?.get("fileSize") as? Long) ?: file.length()
-
-                var coverPath: String? = null
-                var coverMimeType: String? = null
-                var coverWidth = 0
-                var coverHeight = 0
-
-                val coverData = nativeMetadata?.get("coverData") as? ByteArray
-                if (coverData != null && coverData.isNotEmpty()) {
-                    coverPath = CoverFileManager.saveCoverFromBytes(
-                        context = appContext,
-                        audioPath = audioFile.path,
-                        imageBytes = coverData,
-                        mimeType = nativeMetadata?.get("coverMimeType") as? String
-                    )
-                    coverMimeType = nativeMetadata?.get("coverMimeType") as? String ?: "image/jpeg"
-                    coverWidth = (nativeMetadata?.get("coverWidth") as? Long)?.toInt() ?: 0
-                    coverHeight = (nativeMetadata?.get("coverHeight") as? Long)?.toInt() ?: 0
-                } else {
-                    try {
-                        val separateCover = NativeAudioPlayer.nativeGetCoverArt(audioFile.path)
-                        if (separateCover != null && separateCover.isNotEmpty()) {
-                            coverPath = CoverFileManager.saveCoverFromBytes(
-                                context = appContext,
-                                audioPath = audioFile.path,
-                                imageBytes = separateCover,
-                                mimeType = "image/jpeg"
-                            )
-                            coverMimeType = "image/jpeg"
-                        }
-                    } catch (e: Exception) {
-                        logError("Error getting separate cover art for ${audioFile.name}", e)
-                    }
-                }
-
-                val safeSampleRate = if (sampleRate <= 0 || sampleRate > 384000) 44100 else sampleRate
-                val safeChannels = if (channels <= 0 || channels > 8) 2 else channels
-                val safeBitDepth = if (bitDepth <= 0 || bitDepth > 32) 16 else bitDepth
-
-                val newMetadata = AudioMetadataEntity(
-                    path = audioFile.path,
-                    title = title, artist = artist, album = album,
-                    genre = genre, year = year, track = track, disc = disc,
-                    composer = composer, comment = comment,
-                    albumArtist = albumArtist, isrc = isrc, encoder = encoder,
-                    mood = mood, lyrics = lyrics,
-                    sampleRate = safeSampleRate, channels = safeChannels,
-                    bitsPerSample = safeBitDepth, format = format,
-                    duration = duration, bitRate = bitRate, codec = codec,
-                    lastModified = lastModified, fileSize = fileSize,
-                    coverPath = coverPath, coverMimeType = coverMimeType,
-                    coverWidth = coverWidth, coverHeight = coverHeight
-                )
-                database.audioMetadataDao().insert(newMetadata)
-                newMetadata
+                val metadata = extractMetadataForFile(audioFile, file, lastModified)
+                database.audioMetadataDao().insert(metadata)
+                metadata
             }
         }
     }
@@ -507,24 +602,6 @@ object GlobalUtils {
             logDebug("Cleaned up $deletedCount orphaned cover files")
         } catch (e: Exception) {
             logError("Error cleaning up orphaned covers", e)
-        }
-    }
-
-    private fun isFileCorrupted(filePath: String): Boolean {
-        return try {
-            val file = File(filePath)
-            if (!file.exists() || file.length() == 0L) return true
-            val extension = file.extension.lowercase()
-            val supportedExtensions = setOf("mp3", "wav", "dsf", "flac", "ogg", "m4a", "aac")
-            if (extension !in supportedExtensions) return true
-            file.inputStream().use { stream ->
-                val buffer = ByteArray(1024)
-                val bytesRead = stream.read(buffer)
-                bytesRead <= 0
-            }
-        } catch (e: Exception) {
-            logError("Error checking file $filePath", e)
-            true
         }
     }
 
@@ -602,8 +679,9 @@ object GlobalUtils {
                 stopPlaybackInternal()
             }
 
-            var actualStartPosition = startPositionMs
-            if (currentPlaybackState?.currentFilePath != audioFile.path) {
+            var actualStartPosition = startPositionMs.coerceAtLeast(0L)
+            val prevPath = currentPlaybackState?.currentFilePath
+            if (prevPath != null && prevPath != audioFile.path) {
                 actualStartPosition = 0L
                 logDebug("New track detected, forcing startPositionMs=0")
             }
@@ -614,7 +692,7 @@ object GlobalUtils {
             _isPlaying.value = false
 
             val metadata = getOrCreateMetadata(audioFile)
-            metadataCache[audioFile.path] = metadata
+            metadataCache.put(audioFile.path, metadata)
 
             val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
             var targetDeviceId = when {
@@ -753,7 +831,7 @@ object GlobalUtils {
                     withContext(NonCancellable) { setPlayingState(false) }
                     if (completedNaturally) {
                         playbackJob = null
-                        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                        mainScope.launch {
                             onPlaybackCompleted?.invoke()
                         }
                     }
@@ -943,7 +1021,7 @@ object GlobalUtils {
     fun savePlaybackState(filePath: String, position: Long, isPlaying: Boolean) {
         try {
             currentPlaybackState = PlaybackState(filePath, position, isPlaying)
-            CoroutineScope(Dispatchers.IO).launch {
+            ioScope.launch {
                 savePlaybackStateToDatabase(filePath, position, isPlaying)
             }
         } catch (e: Exception) {
@@ -970,12 +1048,12 @@ object GlobalUtils {
 
     fun getCurrentTrackDurationMs(): Long {
         val path = currentPlaybackState?.currentFilePath ?: return 0L
-        return metadataCache[path]?.duration ?: 0L
+        return metadataCache.get(path)?.duration ?: 0L
     }
 
     fun getCurrentPositionMs(): Long {
-        if (!isPlaying.value) return playbackStartPositionMs
-        val elapsed = SystemClock.elapsedRealtime() - playbackStartElapsedMs
+        if (!isPlaying.value || playbackStartElapsedMs <= 0L) return playbackStartPositionMs
+        val elapsed = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
         return (playbackStartPositionMs + elapsed)
             .coerceAtMost(getCurrentTrackDurationMs().takeIf { it > 0 } ?: Long.MAX_VALUE)
     }
@@ -984,7 +1062,7 @@ object GlobalUtils {
         val clamped = volumePercent.coerceIn(0, 200)
         currentVolumePercent = clamped
         if (::database.isInitialized) {
-            CoroutineScope(Dispatchers.IO).launch {
+            ioScope.launch {
                 try {
                     database.SettingsDao().setInt(SettingsDao.KEY_VOLUME, clamped)
                 } catch (e: Exception) {
@@ -1056,7 +1134,7 @@ object GlobalUtils {
     fun setBufferMs(ms: Int) {
         val clamped = ms.coerceIn(50, 2000)
         NativeAudioPlayer.nativeSetBufferMs(clamped)
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             try {
                 database.appSettingsDao().updateBufferSize(clamped)
             } catch (e: Exception) {
@@ -1070,6 +1148,6 @@ object GlobalUtils {
 
     fun getCurrentArtist(): String {
         val path = currentPlaybackState?.currentFilePath ?: return "USB DAC"
-        return metadataCache[path]?.artist ?: "Неизвестный"
+        return metadataCache.get(path)?.artist ?: "Неизвестный"
     }
 }

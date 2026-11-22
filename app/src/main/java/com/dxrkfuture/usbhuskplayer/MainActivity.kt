@@ -2,6 +2,7 @@ package com.dxrkfuture.usbhuskplayer
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Context.RECEIVER_EXPORTED
@@ -283,7 +284,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        unregisterReceiver(usbReceiver)
+        try {
+            unregisterReceiver(usbReceiver)
+        } catch (_: IllegalArgumentException) {
+            // Receiver не был зарегистрирован (или уже отменён)
+        }
     }
 
     private fun checkPermissions() {
@@ -291,7 +296,18 @@ class MainActivity : ComponentActivity() {
             if (!Environment.isExternalStorageManager()) {
                 val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                     .apply { data = Uri.parse("package:$packageName") }
-                requestManageStorageLauncher.launch(intent)
+                try {
+                    requestManageStorageLauncher.launch(intent)
+                } catch (_: ActivityNotFoundException) {
+                    // Некоторые прошивки не поддерживают app-specific экран — открываем общий
+                    try {
+                        requestManageStorageLauncher.launch(
+                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        )
+                    } catch (_: Exception) {
+                        // Нет подходящей activity — оставляем пользователю настройки системы
+                    }
+                }
             }
         } else {
             requestPermissionLauncher.launch(PermissionUtils.getRequiredPermissions())

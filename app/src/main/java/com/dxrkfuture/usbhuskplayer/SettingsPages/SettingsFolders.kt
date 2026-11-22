@@ -26,10 +26,10 @@ import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AppSettings
 import com.dxrkfuture.usbhuskplayer.Utils.MusicFolder
 import com.dxrkfuture.usbhuskplayer.Utils.PermissionUtils
+import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
 import kotlinx.coroutines.*
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,45 +70,6 @@ fun SettingsFolders(
         }
     }
 
-    // Функция для подсчета файлов (быстрая версия)
-    suspend fun countAudioFilesFast(folder: String): Int = withContext(Dispatchers.IO) {
-        return@withContext try {
-            val supportedExtensions = setOf("mp3", "wav", "dsf", "flac", "ogg", "m4a", "aac")
-            val folderFile = File(folder)
-
-            if (!folderFile.exists() || !folderFile.isDirectory) {
-                return@withContext 0
-            }
-
-            var count = 0
-            // Используем более быстрый рекурсивный обход
-            fun scanDirectory(dir: File) {
-                if (!isActive) return
-
-                val files = dir.listFiles() ?: return
-
-                for (file in files) {
-                    if (!isActive) return
-
-                    if (file.isDirectory) {
-                        scanDirectory(file)
-                    } else {
-                        val ext = file.extension.lowercase()
-                        if (ext in supportedExtensions) {
-                            count++
-                        }
-                    }
-                }
-            }
-
-            scanDirectory(folderFile)
-            count
-        } catch (e: Exception) {
-            logError("Ошибка подсчета файлов в $folder", e)
-            0
-        }
-    }
-
     // НОВАЯ функция для быстрого сканирования
     fun startScanning() {
         scanJob?.cancel()
@@ -134,21 +95,24 @@ fun SettingsFolders(
                     }
                 }
 
-                // Шаг 2: Подсчет общего количества файлов (быстрый подсчет)
-                val folderStats = mutableListOf<Pair<String, Int>>()
-                for (folder in musicFolders) {
-                    currentScanningFolder = folder
-                    val count = countAudioFilesFast(folder)
-                    folderStats.add(folder to count)
-                    totalFiles += count
+                // Шаг 2: Сканируем все папки одним проходом с единым счётчиком прогресса
+                GlobalUtils.scanMusicLibraries(
+                    musicFolders = musicFolders,
+                    onProgress = { cur, total, folder ->
+                        processedFiles = cur
+                        totalFiles = total
+                        currentScanningFolder = folder
+                        scanProgress = if (total > 0) {
+                            (cur.toFloat() / total).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                    },
+                    onBatchProcessed = {},
+                    coroutineScope = this
+                )
 
-                    // Небольшая пауза между папками, чтобы UI мог обновиться
-                    if (isActive) {
-                        delay(50)
-                    }
-                }
-
-                logDebug("Найдено файлов: $totalFiles в ${musicFolders.size} папках")
+                logDebug("Сканирование завершено. Найдено файлов: $totalFiles в ${musicFolders.size} папках")
 
                 if (totalFiles == 0) {
                     withContext(Dispatchers.Main) {
@@ -158,60 +122,7 @@ fun SettingsFolders(
                     return@launch
                 }
 
-                // Шаг 3: Создаем общий счетчик обработанных файлов
-                var globalProcessedCount = 0
-
-                // Обрабатываем каждую папку
-                for ((folderPath, folderFileCount) in folderStats) {
-                    if (!isActive) break
-
-                    currentScanningFolder = folderPath
-
-                    // Создаем mutable state для отслеживания прогресса внутри папки
-                    var folderProcessedCount by mutableStateOf(0)
-
-                    // Используем оптимизированное сканирование из AlsaUtils
-                    // Передаем обновленный колбэк, который вызывается при обработке каждого файла
-                    GlobalUtils.scanMusicLibraryOptimized(
-                        musicFolder = folderPath,
-                        onProgress = { currentInFolder, totalInFolder ->
-                            // Обновляем прогресс внутри папки
-                            folderProcessedCount = currentInFolder
-
-                            // Рассчитываем глобальный прогресс
-                            val previouslyProcessed = globalProcessedCount
-                            processedFiles = previouslyProcessed + currentInFolder
-
-                            // Обновляем прогресс-бар (максимум 1.0)
-                            val progress = if (totalFiles > 0) {
-                                processedFiles.toFloat() / totalFiles
-                            } else {
-                                0f
-                            }
-                            scanProgress = progress.coerceIn(0f, 1f)
-                        },
-                        onBatchProcessed = { batch ->
-                            // После обработки батча ничего не делаем - прогресс уже обновлен через onProgress
-                        },
-                        coroutineScope = this
-                    )
-
-                    // После завершения папки обновляем глобальный счетчик
-                    globalProcessedCount += folderFileCount
-                    processedFiles = globalProcessedCount
-
-                    // Обновляем прогресс после завершения папки
-                    val progress = if (totalFiles > 0) {
-                        globalProcessedCount.toFloat() / totalFiles
-                    } else {
-                        0f
-                    }
-                    scanProgress = progress.coerceIn(0f, 1f)
-
-                    logDebug("Папка $folderPath завершена. Обработано: $folderFileCount файлов")
-                }
-
-                // Шаг 4: Очистка БД от треков, которых больше нет ни в одной папке.
+                // Шаг 3: Очистка БД от треков, которых больше нет ни в одной папке.
                 // Делаем это ОДИН раз после сканирования всех папок, иначе треки
                 // первой папки удаляются при сканировании второй.
                 val allValidPaths = withContext(Dispatchers.IO) {
@@ -220,6 +131,10 @@ fun SettingsFolders(
                     }
                 }
                 GlobalUtils.cleanupOrphanedTracks(allValidPaths)
+                GlobalUtils.cleanupOrphanedCovers()
+
+                // Обновляем библиотеку плеера после сканирования
+                PlayerController.restoreFromDb(context, forceRefresh = true)
 
                 // Завершение
                 scanProgress = 1f

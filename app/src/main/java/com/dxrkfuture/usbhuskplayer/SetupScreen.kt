@@ -56,8 +56,10 @@ fun SetupScreen(onComplete: () -> Unit) {
 
     LaunchedEffect(Unit) {
         try {
-            // getAudioDevices() внутри делает runBlocking — на Main это блокировало UI.
-            audioDevices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
+            val devices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
+            audioDevices = devices
+            // Автовыбор первого подключённого USB ЦАП, если он есть
+            selectedDevice = devices.firstOrNull { it.id.startsWith("usb_") }
         } catch (e: Exception) {
             error = "Ошибка загрузки устройств: ${e.message}"
         } finally {
@@ -156,7 +158,11 @@ fun SetupScreen(onComplete: () -> Unit) {
                     onRefresh = {
                         scope.launch {
                             isLoadingDevices = true
-                            audioDevices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
+                            val devices = withContext(Dispatchers.IO) { GlobalUtils.getAudioDevices() }
+                            audioDevices = devices
+                            if (selectedDevice == null || devices.none { it.id == selectedDevice?.id }) {
+                                selectedDevice = devices.firstOrNull { it.id.startsWith("usb_") }
+                            }
                             isLoadingDevices = false
                         }
                     }
@@ -190,130 +196,147 @@ fun SetupScreen(onComplete: () -> Unit) {
                 .padding(24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (step == 0) {
+            if (step > 0 && !isScanning) {
                 OutlinedButton(
-                    onClick = { showNormalModeDialog = true },
+                    onClick = { step--; error = null },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Мне только посмотреть")
-                }
-                Button(
-                    onClick = {
-                        if (selectedDevice != null) step = 1
-                        else error = "Выберите аудиоустройство"
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = selectedDevice != null,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Далее")
-                }
-            } else {
-                if (step > 0 && !isScanning) {
-                    OutlinedButton(
-                        onClick = { step-- },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) { Text("Назад") }
-                }
+                ) { Text("Назад") }
+            }
 
-                Button(
-                    onClick = {
-                        when (step) {
-                            1 -> {
-                                step = 2
-                                isScanning = true
-                                scanDone = false
-                                scope.launch {
-                                    try {
-                                        val deviceId = selectedDevice?.id ?: "default"
-                                        val settings = AppSettings(
-                                            id = 0,
-                                            deviceId = deviceId,
-                                            musicFolder = musicFolder,
-                                            lastPlayedFile = "",
-                                            debug = false
-                                        )
-                                        withContext(Dispatchers.IO) {
-                                            db.appSettingsDao().saveSettings(settings)
-                                            db.musicFolderDao().deleteAll()
-                                            db.musicFolderDao().insert(MusicFolder(musicFolder))
-                                        }
-                                        GlobalUtils.scanMusicLibraryOptimized(
-                                            musicFolder = musicFolder,
-                                            onProgress = { cur, total ->
-                                                scanProgress = cur
-                                                scanTotal = total
-                                            },
-                                            onBatchProcessed = {}
-                                        )
-                                        scanDone = true
-                                        isScanning = false
-                                    } catch (e: Exception) {
-                                        logError("Scan error", e)
-                                        isScanning = false
-                                        error = "Ошибка сканирования: ${e.message}"
-                                    }
+            Button(
+                onClick = {
+                    when (step) {
+                        0 -> {
+                            val hasConnectedUsbDac = audioDevices.any { it.id.startsWith("usb_") }
+                            val selectedIsUsbDac = selectedDevice?.id?.startsWith("usb_") == true
+
+                            when {
+                                // ЦАП реально подключён и выбран — переходим сразу на шаг папки
+                                hasConnectedUsbDac && selectedIsUsbDac -> {
+                                    error = null
+                                    step = 1
+                                }
+                                // ЦАП не подключён ИЛИ выбран системный вывод — показываем предупреждение
+                                !hasConnectedUsbDac ||
+                                    selectedDevice == null ||
+                                    selectedDevice?.id == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID -> {
+                                    error = null
+                                    showNormalModeDialog = true
+                                }
+                                else -> {
+                                    error = "Выберите аудиоустройство"
                                 }
                             }
-                            2 -> {
-                                if (scanDone || !isScanning) onComplete()
+                        }
+                        1 -> {
+                            val trimmedFolder = musicFolder.trim()
+                            val dir = java.io.File(trimmedFolder)
+                            if (trimmedFolder.isEmpty() || !dir.exists() || !dir.isDirectory) {
+                                error = "Указанная папка не существует"
+                                return@Button
                             }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = !isScanning,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        when {
-                            step == 2 && isScanning -> "Сканирование..."
-                            step == 2 -> "Готово"
-                            step == 1 -> "Далее"
-                            else -> "Далее"
-                        }
-                    )
-                }
-
-                if (showNormalModeDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showNormalModeDialog = false },
-                        icon = {
-                            Icon(Icons.Default.Speaker, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        title = { Text("Обычный режим вывода") },
-                        text = {
-                            Text(
-                                "Без подключённого USB ЦАП включится обычный режим — звук пойдёт через динамики телефона или Bluetooth.\n\n" +
-                                        "Как только вы подключите USB ЦАП, плеер автоматически перейдёт на ядро USB Husk Audio Core."
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                showNormalModeDialog = false
-                                selectedDevice = audioDevices.firstOrNull { it.id == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID }
-                                    ?: AudioDevice(
-                                        name = "Динамики / Bluetooth",
-                                        id = GlobalUtils.SYSTEM_AUDIO_DEVICE_ID,
-                                        description = "Обычный режим",
-                                        isAudioDevice = false
+                            if (!com.dxrkfuture.usbhuskplayer.Utils.PermissionUtils.checkReadStoragePermissions(context)) {
+                                error = "Нет разрешения на доступ к файлам. Выдайте его в настройках системы."
+                                return@Button
+                            }
+                            error = null
+                            step = 2
+                            isScanning = true
+                            scanDone = false
+                            scope.launch {
+                                try {
+                                    val deviceId = selectedDevice?.id ?: GlobalUtils.SYSTEM_AUDIO_DEVICE_ID
+                                    val settings = AppSettings(
+                                        id = 0,
+                                        deviceId = deviceId,
+                                        musicFolder = trimmedFolder,
+                                        lastPlayedFile = "",
+                                        debug = false
                                     )
-                                error = null
-                                step = 1
-                            }) {
-                                Text("Понятно, продолжить")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showNormalModeDialog = false }) {
-                                Text("Отмена")
+                                    withContext(Dispatchers.IO) {
+                                        db.appSettingsDao().saveSettings(settings)
+                                        db.musicFolderDao().deleteAll()
+                                        db.musicFolderDao().insert(MusicFolder(trimmedFolder))
+                                    }
+                                    GlobalUtils.scanMusicLibraryOptimized(
+                                        musicFolder = trimmedFolder,
+                                        onProgress = { cur, total ->
+                                            scanProgress = cur
+                                            scanTotal = total
+                                        },
+                                        onBatchProcessed = {}
+                                    )
+                                    scanDone = true
+                                } catch (e: Exception) {
+                                    logError("Scan error", e)
+                                    error = "Ошибка сканирования: ${e.message}"
+                                } finally {
+                                    isScanning = false
+                                }
                             }
                         }
-                    )
-                }
+                        2 -> {
+                            if (scanDone || !isScanning) onComplete()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                enabled = !isScanning && !(step == 0 && isLoadingDevices),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    when {
+                        step == 2 && isScanning -> "Сканирование..."
+                        step == 2 -> "Готово"
+                        else -> "Далее"
+                    }
+                )
             }
         }
+    }
+
+    // Диалог вынесен на верхний уровень — корректно отображается на step == 0
+    if (showNormalModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showNormalModeDialog = false },
+            icon = {
+                Icon(
+                    Icons.Default.Speaker,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("USB ЦАП не подключён") },
+            text = {
+                Text(
+                    "Сейчас будет использоваться только вывод на динамики или Bluetooth. " +
+                        "Ядро USB Husk Audio Core не активировано, пока не подключён USB ЦАП.\n\n" +
+                        "Как только вы подключите ЦАП, плеер автоматически переключится на Husk Audio Core."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNormalModeDialog = false
+                    selectedDevice = audioDevices.firstOrNull { it.id == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID }
+                        ?: AudioDevice(
+                            name = "Динамики / Bluetooth",
+                            id = GlobalUtils.SYSTEM_AUDIO_DEVICE_ID,
+                            description = "Обычный режим",
+                            isAudioDevice = false
+                        )
+                    error = null
+                    step = 1
+                }) {
+                    Text("Понятно, продолжить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNormalModeDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }
 
