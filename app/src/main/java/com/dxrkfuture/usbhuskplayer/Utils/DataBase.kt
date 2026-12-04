@@ -216,6 +216,24 @@ data class PlaylistTrackEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "stream_sources")
+data class StreamSourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val type: String, // "RADIO", "OPENSUBSONIC", "WEBDAV", "FTP"
+    val name: String,
+    val url: String,
+    val port: Int = 21,
+    val path: String = "/",
+    val username: String = "",
+    val password: String = "",
+    val faviconUrl: String? = null,
+    val codec: String = "",
+    val bitrate: Int = 0,
+    val country: String = "",
+    val stationUuid: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 class Converters {
     @TypeConverter
     fun fromStringMap(map: Map<String, String>): String = Gson().toJson(map)
@@ -266,6 +284,12 @@ interface AudioMetadataDao {
     @Query("DELETE FROM audio_metadata WHERE path NOT IN (:paths)")
     suspend fun cleanupOrphanedEntries(paths: List<String>)
 
+    @Query("SELECT * FROM audio_metadata")
+    suspend fun getAll(): List<AudioMetadataEntity>
+
+    @Query("DELETE FROM audio_metadata")
+    suspend fun deleteAll()
+
     @Query("""
         SELECT * FROM audio_metadata 
         WHERE title LIKE '%' || :query || '%' 
@@ -288,6 +312,9 @@ interface LibraryStateDao {
 interface MusicFolderDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(folder: MusicFolder)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(folders: List<MusicFolder>)
 
     @Query("SELECT * FROM music_folders")
     suspend fun getAll(): List<MusicFolder>
@@ -349,6 +376,12 @@ interface SearchHistoryDao {
     @Query("DELETE FROM search_history WHERE `query` = :query")
     suspend fun delete(query: String)
 
+    @Query("SELECT * FROM search_history")
+    suspend fun getAll(): List<SearchHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<SearchHistoryEntity>)
+
     @Query("DELETE FROM search_history")
     suspend fun clearAll()
 }
@@ -358,8 +391,14 @@ interface FavoriteTrackDao {
     @Query("SELECT path FROM favorite_tracks ORDER BY addedAt DESC")
     suspend fun getAllPaths(): List<String>
 
+    @Query("SELECT * FROM favorite_tracks")
+    suspend fun getAll(): List<FavoriteTrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: FavoriteTrackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<FavoriteTrackEntity>)
 
     @Query("DELETE FROM favorite_tracks WHERE path = :path")
     suspend fun delete(path: String)
@@ -370,8 +409,17 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     suspend fun getAllPlaylists(): List<PlaylistEntity>
 
+    @Query("SELECT * FROM playlist_tracks")
+    suspend fun getAllPlaylistTracks(): List<PlaylistTrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylists(playlists: List<PlaylistEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylistTracks(tracks: List<PlaylistTrackEntity>)
 
     @Query("UPDATE playlists SET name = :name WHERE id = :id")
     suspend fun renamePlaylist(id: Long, name: String)
@@ -409,6 +457,9 @@ interface EqProfileDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(profile: EqProfileEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(profiles: List<EqProfileEntity>)
+
     @Query("DELETE FROM eq_profiles WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
@@ -433,6 +484,9 @@ interface DspChainDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveRouteChain(entity: RouteDspChainEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRouteChains(chains: List<RouteDspChainEntity>)
+
     @Query("SELECT * FROM dsp_chain_presets ORDER BY isBuiltIn DESC, updatedAt DESC")
     suspend fun getAllPresets(): List<DspChainPresetEntity>
 
@@ -444,6 +498,9 @@ interface DspChainDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPreset(preset: DspChainPresetEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPresets(presets: List<DspChainPresetEntity>)
 
     @Query("DELETE FROM dsp_chain_presets WHERE id = :id")
     suspend fun deletePresetById(id: Long)
@@ -479,6 +536,12 @@ interface AutoEqDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveCache(cache: AutoEqCacheEntity)
+
+    @Query("SELECT * FROM autoeq_cache")
+    suspend fun getAllCache(): List<AutoEqCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCacheAll(entries: List<AutoEqCacheEntity>)
 }
 
 @Dao
@@ -499,6 +562,9 @@ interface SettingsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun set(entity: SettingsEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<SettingsEntity>)
+
     @Query("SELECT * FROM settings ORDER BY `key`")
     suspend fun getAll(): List<SettingsEntity>
 
@@ -516,6 +582,30 @@ interface SettingsDao {
 
     suspend fun setInt(key: String, value: Int) =
         set(SettingsEntity(key = key, value = value.toString()))
+}
+
+@Dao
+interface StreamSourceDao {
+    @Query("SELECT * FROM stream_sources ORDER BY createdAt DESC")
+    suspend fun getAll(): List<StreamSourceEntity>
+
+    @Query("SELECT * FROM stream_sources WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): StreamSourceEntity?
+
+    @Query("SELECT * FROM stream_sources WHERE stationUuid = :uuid LIMIT 1")
+    suspend fun getByStationUuid(uuid: String): StreamSourceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: StreamSourceEntity): Long
+
+    @Update
+    suspend fun update(entity: StreamSourceEntity)
+
+    @Query("DELETE FROM stream_sources WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM stream_sources WHERE stationUuid = :uuid")
+    suspend fun deleteByStationUuid(uuid: String)
 }
 
 @Database(
@@ -536,9 +626,10 @@ interface SettingsDao {
         AutoEqEntryEntity::class,
         AutoEqCacheEntity::class,
         RouteDspChainEntity::class,
-        DspChainPresetEntity::class
+        DspChainPresetEntity::class,
+        StreamSourceEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -557,6 +648,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dspSettingsDao(): DspSettingsDao
     abstract fun autoEqDao(): AutoEqDao
     abstract fun dspChainDao(): DspChainDao
+    abstract fun streamSourceDao(): StreamSourceDao
 
     companion object {
         @Volatile
@@ -660,6 +752,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stream_sources` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `port` INTEGER NOT NULL,
+                        `path` TEXT NOT NULL,
+                        `username` TEXT NOT NULL,
+                        `password` TEXT NOT NULL,
+                        `faviconUrl` TEXT,
+                        `codec` TEXT NOT NULL,
+                        `bitrate` INTEGER NOT NULL,
+                        `country` TEXT NOT NULL,
+                        `stationUuid` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -667,7 +784,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "alsa_player_db"
                 )
-                    .addMigrations(MIGRATION_14_15, MIGRATION_15_16)
+                    .addMigrations(MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { INSTANCE = it }

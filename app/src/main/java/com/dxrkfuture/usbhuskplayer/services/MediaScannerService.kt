@@ -8,6 +8,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import com.dxrkfuture.usbhuskplayer.R
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.MainActivity
@@ -19,6 +20,10 @@ import androidx.core.app.NotificationManagerCompat
 import java.io.File
 
 class MediaScannerService : Service() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageManager.localizedContext(newBase))
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var isRunning = false
     private var currentFolderIndex = 0
@@ -72,7 +77,11 @@ class MediaScannerService : Service() {
         createNotificationChannel()
 
         // Показываем уведомление
-        val initialNotification = createNotification("Подготовка к сканированию...", 0, totalFiles)
+        val initialNotification = createNotification(
+            AppLanguageManager.getString(this, R.string.service_scanner_preparing),
+            0,
+            totalFiles
+        )
 
         // Запускаем сервис как foreground service с правильным типом
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -92,7 +101,14 @@ class MediaScannerService : Service() {
                 totalFolders = folders.size
 
                 if (folders.isEmpty()) {
-                    updateNotification("Нет папок для сканирования", 100, -1)
+                    updateNotification(
+                        AppLanguageManager.getString(
+                            this@MediaScannerService,
+                            R.string.service_scanner_no_folders
+                        ),
+                        100,
+                        -1
+                    )
                     delay(2000)
                     return@launch
                 }
@@ -102,7 +118,14 @@ class MediaScannerService : Service() {
                     totalFiles = countTotalFiles(folders)
                 }
 
-                updateNotification("Начинаем сканирование...", 0, totalFiles)
+                updateNotification(
+                    AppLanguageManager.getString(
+                        this@MediaScannerService,
+                        R.string.service_scanner_starting
+                    ),
+                    0,
+                    totalFiles
+                )
 
                 // Сканируем все папки одним проходом с единым счётчиком прогресса
                 GlobalUtils.scanMusicLibraries(
@@ -118,7 +141,13 @@ class MediaScannerService : Service() {
                             0
                         }
                         updateNotification(
-                            "Папка $currentFolderIndex/$totalFolders: ${File(folder).name}",
+                            AppLanguageManager.getString(
+                                this@MediaScannerService,
+                                R.string.service_scanner_folder_progress,
+                                currentFolderIndex,
+                                totalFolders,
+                                File(folder).name
+                            ),
                             progress,
                             total
                         )
@@ -136,15 +165,37 @@ class MediaScannerService : Service() {
                 PlayerController.restoreFromDb(applicationContext, forceRefresh = true)
 
                 // Завершение сканирования
-                updateNotification("Сканирование завершено", 100, totalFiles)
+                updateNotification(
+                    AppLanguageManager.getString(
+                        this@MediaScannerService,
+                        R.string.service_scanner_completed
+                    ),
+                    100,
+                    totalFiles
+                )
                 delay(3000) // Даем время увидеть завершение
 
             } catch (e: CancellationException) {
                 // Сканирование было отменено
-                updateNotification("Сканирование отменено", -1, totalFiles)
+                updateNotification(
+                    AppLanguageManager.getString(
+                        this@MediaScannerService,
+                        R.string.service_scanner_cancelled
+                    ),
+                    -1,
+                    totalFiles
+                )
                 delay(2000)
             } catch (e: Exception) {
-                updateNotification("Ошибка: ${e.message}", -1, totalFiles)
+                updateNotification(
+                    AppLanguageManager.getString(
+                        this@MediaScannerService,
+                        R.string.common_error_with_reason,
+                        e.message.orEmpty()
+                    ),
+                    -1,
+                    totalFiles
+                )
                 e.printStackTrace()
                 delay(2000)
             } finally {
@@ -200,12 +251,13 @@ class MediaScannerService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val locCtx = AppLanguageManager.localizedContext(this)
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "Сканирование медиатеки",
+                locCtx.getString(R.string.service_scanner_channel_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Уведомление о процессе сканирования медиатеки"
+                description = locCtx.getString(R.string.service_scanner_channel_desc)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -216,6 +268,7 @@ class MediaScannerService : Service() {
     }
 
     private fun createNotification(text: String, progress: Int, totalFiles: Int): Notification {
+        val locCtx = AppLanguageManager.localizedContext(this)
         // Intent для возврата в приложение при нажатии на уведомление
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -229,7 +282,7 @@ class MediaScannerService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("Сканирование медиатеки")
+            .setContentTitle(locCtx.getString(R.string.service_scanner_channel_name))
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_music_note)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -241,7 +294,9 @@ class MediaScannerService : Service() {
 
         // Добавляем информацию о прогрессе
         if (totalFiles > 0) {
-            builder.setSubText("Файлов: $processedFiles/$totalFiles")
+            builder.setSubText(
+                locCtx.getString(R.string.service_scanner_files_subtext, processedFiles, totalFiles)
+            )
         }
 
         // Если есть прогресс, показываем его

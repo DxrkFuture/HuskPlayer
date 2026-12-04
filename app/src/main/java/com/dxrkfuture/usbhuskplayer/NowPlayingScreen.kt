@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,10 +81,10 @@ fun NowPlayingScreen(deviceId: String) {
                 resampleSummary = when {
                     targetSr == null && targetBits == null && targetFmt == null -> null
                     else -> buildString {
-                        targetSr?.let { append("$it Гц") }
+                        targetSr?.let { append(context.getString(R.string.audio_hz_value, it)) }
                         targetBits?.let {
                             if (isNotEmpty()) append(" / ")
-                            append("$it бит")
+                            append(context.getString(R.string.track_info_bits_value, it))
                         }
                         targetFmt?.let {
                             if (isNotEmpty()) append(" / ")
@@ -110,7 +111,7 @@ fun NowPlayingScreen(deviceId: String) {
             LandscapePlayer(
                 cover = cover,
                 title = track.name,
-                artist = track.metadata["artist"] ?: "Неизвестный",
+                artist = displayArtist(track.metadata["artist"]),
                 isPlaying = isPlaying,
                 onPrev = {
                     scope.launch {
@@ -138,7 +139,7 @@ fun NowPlayingScreen(deviceId: String) {
             PortraitPlayer(
                 cover = cover,
                 title = track.name,
-                artist = track.metadata["artist"] ?: "Неизвестный",
+                artist = displayArtist(track.metadata["artist"]),
                 isPlaying = isPlaying,
                 onPrev = {
                     scope.launch {
@@ -167,7 +168,7 @@ fun NowPlayingScreen(deviceId: String) {
 
     if (showSpecs) {
         InfoSheetDialog(
-            title = "Характеристики трека",
+            title = stringResource(R.string.track_info_specs_title),
             icon = Icons.Default.Info,
             onDismiss = { showSpecs = false }
         ) {
@@ -186,16 +187,25 @@ fun NowPlayingScreen(deviceId: String) {
                 ?: track?.metadata?.get("duration")?.toLongOrNull()
                 ?: 0L
 
-            SpecRow("Частота", formatSampleRate(sr))
-            SpecRow("Битность", if (bits > 0) "$bits бит" else "—")
-            SpecRow("Каналы", if (channels > 0) "$channels" else "—")
-            SpecRow("Кодек", codec)
-            SpecRow("Формат", format)
-            SpecRow("Битрейт", bitRate?.let { "${it / 1000} кбит/с" } ?: "—")
-            SpecRow("Длительность", if (duration > 0) formatDuration(duration) else "—")
-            meta?.album?.let { SpecRow("Альбом", it) }
-            meta?.year?.takeIf { it > 0 }?.let { SpecRow("Год", "$it") }
-            SpecRow("Путь", track?.path ?: "—")
+            SpecRow(stringResource(R.string.track_info_field_sample_rate), formatSampleRate(sr))
+            SpecRow(
+                stringResource(R.string.track_info_field_bit_depth),
+                if (bits > 0) stringResource(R.string.track_info_bits_value, bits) else "—"
+            )
+            SpecRow(stringResource(R.string.track_info_field_channels), if (channels > 0) "$channels" else "—")
+            SpecRow(stringResource(R.string.track_info_field_codec), codec)
+            SpecRow(stringResource(R.string.track_info_field_format), format)
+            SpecRow(
+                stringResource(R.string.track_info_field_bitrate),
+                bitRate?.let { stringResource(R.string.track_info_bitrate_value, (it / 1000).toInt()) } ?: "—"
+            )
+            SpecRow(
+                stringResource(R.string.track_info_field_duration),
+                if (duration > 0) formatDuration(duration) else "—"
+            )
+            meta?.album?.let { SpecRow(stringResource(R.string.track_info_field_album), displayAlbum(it)) }
+            meta?.year?.takeIf { it > 0 }?.let { SpecRow(stringResource(R.string.track_info_field_year), "$it") }
+            SpecRow(stringResource(R.string.track_info_field_path), track?.path ?: "—")
         }
     }
 
@@ -211,12 +221,12 @@ fun NowPlayingScreen(deviceId: String) {
 
     if (showLyrics) {
         InfoSheetDialog(
-            title = "Текст",
+            title = stringResource(R.string.player_lyrics_title),
             icon = Icons.Default.Description,
             onDismiss = { showLyrics = false }
         ) {
             Text(
-                "Текст песни пока не доступен",
+                stringResource(R.string.player_lyrics_unavailable),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -425,7 +435,7 @@ private fun TransportControls(
         ) {
             Icon(
                 Icons.Default.SkipPrevious,
-                "Предыдущий",
+                stringResource(R.string.player_previous),
                 Modifier.size(icon),
                 tint = if (PlayerController.hasPrev())
                     MaterialTheme.colorScheme.onSurface
@@ -444,7 +454,7 @@ private fun TransportControls(
         ) {
             Icon(
                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                if (isPlaying) "Пауза" else "Play",
+                stringResource(if (isPlaying) R.string.player_pause else R.string.player_play),
                 Modifier.size(playIcon)
             )
         }
@@ -456,7 +466,7 @@ private fun TransportControls(
         ) {
             Icon(
                 Icons.Default.SkipNext,
-                "Следующий",
+                stringResource(R.string.player_next),
                 Modifier.size(icon),
                 tint = if (PlayerController.hasNext())
                     MaterialTheme.colorScheme.onSurface
@@ -480,21 +490,21 @@ private fun InfoActionRow(
         IconButton(onClick = onLyrics) {
             Icon(
                 Icons.Default.Description,
-                contentDescription = "Текст",
+                contentDescription = stringResource(R.string.player_lyrics_title),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         IconButton(onClick = onSpecs) {
             Icon(
                 Icons.Default.Info,
-                contentDescription = "Характеристики",
+                contentDescription = stringResource(R.string.player_specs_cd),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         IconButton(onClick = onPath) {
             Icon(
                 Icons.Default.Tune,
-                contentDescription = "Обработка",
+                contentDescription = stringResource(R.string.player_processing_cd),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -513,12 +523,12 @@ private fun EmptyPlayerState() {
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                "Ничего не играет",
+                stringResource(R.string.player_empty_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
             )
             Text(
-                "Выбери трек в библиотеке",
+                stringResource(R.string.player_empty_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                 modifier = Modifier.padding(top = 4.dp)

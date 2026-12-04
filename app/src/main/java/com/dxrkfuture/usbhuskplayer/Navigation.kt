@@ -14,6 +14,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
+import com.dxrkfuture.usbhuskplayer.SettingsPages.BackupSettingsScreen
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 
 /**
@@ -31,8 +32,10 @@ object Routes {
     const val SETTINGS = "settings"
     const val SETTINGS_PLAYER = "settings/player"
     const val SETTINGS_CONTENT = "settings/content"
+    const val SETTINGS_PERSONALIZATION = "settings/personalization"
     const val SETTINGS_ABOUT = "settings/about"
     const val SETTINGS_DEBUG = "settings/debug"
+    const val SETTINGS_BACKUP = "settings/backup"
     const val PROCESSING_GRAPH = "processing_graph"
     const val PROCESSING = "processing"
     const val PROCESSING_AUTOEQ = "processing/autoeq"
@@ -102,9 +105,20 @@ fun AppNavHost(
                     SettingsScreen(
                         onNavigatePlayer = { navController.navigate(Routes.SETTINGS_PLAYER) },
                         onNavigateContent = { navController.navigate(Routes.SETTINGS_CONTENT) },
+                        onNavigatePersonalization = { navController.navigate(Routes.SETTINGS_PERSONALIZATION) },
                         onNavigateAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
-                        onNavigateDebug = { navController.navigate(Routes.SETTINGS_DEBUG) }
+                        onNavigateDebug = { navController.navigate(Routes.SETTINGS_DEBUG) },
+                        onNavigateBackup = { navController.navigate(Routes.SETTINGS_BACKUP) }
                     )
+                }
+                composable(
+                    route = Routes.SETTINGS_PERSONALIZATION,
+                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
+                    exitTransition = { fadeOut(tween(150)) },
+                    popEnterTransition = { fadeIn(tween(180)) },
+                    popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                ) {
+                    PersonalizationSettings(onBack = { navController.popBackStack() })
                 }
                 composable(
                     route = Routes.SETTINGS_PLAYER,
@@ -141,6 +155,15 @@ fun AppNavHost(
                     popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
                 ) {
                     DebugSettings(onBack = { navController.popBackStack() })
+                }
+                composable(
+                    route = Routes.SETTINGS_BACKUP,
+                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
+                    exitTransition = { fadeOut(tween(150)) },
+                    popEnterTransition = { fadeIn(tween(180)) },
+                    popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                ) {
+                    BackupSettingsScreen(onBack = { navController.popBackStack() })
                 }
             }
         }

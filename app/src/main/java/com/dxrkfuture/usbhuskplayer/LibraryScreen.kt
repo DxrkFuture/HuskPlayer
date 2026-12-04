@@ -2,12 +2,12 @@ package com.dxrkfuture.usbhuskplayer
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -37,26 +40,36 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.AudioMetadataEntity
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.PlaylistSummary
+import com.dxrkfuture.usbhuskplayer.streaming.StreamingTabContent
+import com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskPill
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskScreenHeader
 import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberDark
 import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberLight
+import com.dxrkfuture.usbhuskplayer.ui.theme.LocalDynamicAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -67,13 +80,38 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
-private enum class LibrarySort(val label: String) {
-    NAME("По имени"),
-    DATE("По дате"),
-    QUALITY("По качеству")
+@Composable
+internal fun displayArtist(raw: String?): String = when {
+    raw.isNullOrBlank() ||
+        raw.equals("Unknown Artist", ignoreCase = true) ||
+        raw.equals("Неизвестный", ignoreCase = true) ||
+        raw.equals("Неизвестный исполнитель", ignoreCase = true) ->
+        stringResource(R.string.common_unknown_artist)
+    else -> raw
 }
 
-private val libraryTabs = listOf("Треки", "Избранное", "Плейлисты")
+@Composable
+internal fun displayAlbum(raw: String?): String = when {
+    raw.isNullOrBlank() ||
+        raw.equals("Unknown Album", ignoreCase = true) ||
+        raw.equals("Неизвестный альбом", ignoreCase = true) ->
+        stringResource(R.string.common_unknown_album)
+    else -> raw
+}
+
+private enum class LibrarySort(@StringRes val labelRes: Int) {
+    NAME(R.string.library_sort_name),
+    DATE(R.string.library_sort_date),
+    QUALITY(R.string.library_sort_quality)
+}
+
+private val libraryCategories = listOf(
+    R.string.library_tab_tracks,
+    R.string.library_tab_favorites,
+    R.string.library_tab_playlists,
+    R.string.library_tab_folders,
+    R.string.library_tab_streaming
+)
 
 /**
  * Remembers the Tracks tab scroll position so leaving the tab/screen and
@@ -97,36 +135,30 @@ fun LibraryScreen(
     onPlayFromQueue: (AudioFile, List<AudioFile>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0) { libraryTabs.size }
+    val pagerState = rememberPagerState(initialPage = 0) { libraryCategories.size }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        TabRow(
-            selectedTabIndex = pagerState.currentPage,
-            containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.primary,
-            divider = {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-            }
+        HuskScreenHeader(title = stringResource(R.string.library_title))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            libraryTabs.forEachIndexed { index, title ->
-                Tab(
+            itemsIndexed(libraryCategories) { index, titleRes ->
+                HuskPill(
                     selected = pagerState.currentPage == index,
-                    onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
-                    text = {
-                        Text(
-                            title,
-                            fontWeight = if (pagerState.currentPage == index) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    }
+                    label = stringResource(titleRes),
+                    onClick = { scope.launch { pagerState.animateScrollToPage(index) } }
                 )
             }
         }
+
+        Spacer(Modifier.height(6.dp))
 
         HorizontalPager(
             state = pagerState,
@@ -144,6 +176,14 @@ fun LibraryScreen(
                     onPlayFromQueue = onPlayFromQueue
                 )
                 2 -> PlaylistsTabContent(
+                    deviceId = deviceId,
+                    onPlayFromQueue = onPlayFromQueue
+                )
+                3 -> FoldersTabContent(
+                    deviceId = deviceId,
+                    onPlayFromQueue = onPlayFromQueue
+                )
+                4 -> StreamingTabContent(
                     deviceId = deviceId,
                     onPlayFromQueue = onPlayFromQueue
                 )
@@ -191,9 +231,9 @@ private fun TracksTabContent(
         val filtered = allTracks.filter { track ->
             val sr = track.metadata["sampleRate"]?.toIntOrNull() ?: 0
             val bits = track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
-            val passHiRes = !onlyHiRes || (sr > 48000 || bits > 16)
+            val passHiRes = !onlyHiRes || isHiResTrack(sr, bits, track.extension)
             val passFormat = selectedFormat == null ||
-                    track.extension.equals(selectedFormat, ignoreCase = true)
+                track.extension.equals(selectedFormat, ignoreCase = true)
             passHiRes && passFormat
         }
         when (sortMode) {
@@ -232,30 +272,30 @@ private fun TracksTabContent(
     Column(Modifier.fillMaxSize()) {
         if (allTracks.isNotEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 item {
                     Box {
-                        FilterChip(
+                        CompactFilterChip(
                             selected = sortMode != LibrarySort.NAME,
-                            onClick = { sortMenuExpanded = true },
-                            label = { Text(sortMode.label) },
+                            label = stringResource(sortMode.labelRes),
                             leadingIcon = {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Sort,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             },
                             trailingIcon = {
                                 Icon(
-                                    Icons.Default.ArrowDropDown,
+                                    Icons.Default.KeyboardArrowDown,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
-                            }
+                            },
+                            onClick = { sortMenuExpanded = true }
                         )
                         DropdownMenu(
                             expanded = sortMenuExpanded,
@@ -264,7 +304,7 @@ private fun TracksTabContent(
                         ) {
                             LibrarySort.entries.forEach { option ->
                                 DropdownMenuItem(
-                                    text = { Text(option.label) },
+                                    text = { Text(stringResource(option.labelRes)) },
                                     trailingIcon = if (option == sortMode) {
                                         {
                                             Icon(
@@ -287,31 +327,26 @@ private fun TracksTabContent(
                 }
 
                 item {
-                    FilterChip(
+                    CompactFilterChip(
                         selected = onlyHiRes,
-                        onClick = { onlyHiRes = !onlyHiRes },
-                        label = { Text("Hi-Res") },
-                        leadingIcon = if (onlyHiRes) {
-                            { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
-                        } else null
+                        label = stringResource(R.string.library_filter_hires),
+                        onClick = { onlyHiRes = !onlyHiRes }
                     )
                 }
 
                 item {
                     Box {
-                        FilterChip(
+                        CompactFilterChip(
                             selected = selectedFormat != null,
-                            onClick = { formatMenuExpanded = true },
-                            label = {
-                                Text(selectedFormat?.let { "Формат: $it" } ?: "Все форматы")
-                            },
+                            label = selectedFormat ?: stringResource(R.string.library_filter_format),
                             trailingIcon = {
                                 Icon(
-                                    Icons.Default.ArrowDropDown,
+                                    Icons.Default.KeyboardArrowDown,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
-                            }
+                            },
+                            onClick = { formatMenuExpanded = true }
                         )
                         DropdownMenu(
                             expanded = formatMenuExpanded,
@@ -319,7 +354,7 @@ private fun TracksTabContent(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Все форматы") },
+                                text = { Text(stringResource(R.string.library_filter_all_formats)) },
                                 trailingIcon = if (selectedFormat == null) {
                                     {
                                         Icon(
@@ -366,19 +401,19 @@ private fun TracksTabContent(
                     Icon(
                         Icons.Default.MusicNote,
                         null,
-                        Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                        Modifier.size(44.dp),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "Нет треков",
+                        stringResource(R.string.library_empty_tracks_title),
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                     )
                     Text(
-                        "Добавьте папку в настройках",
+                        stringResource(R.string.library_empty_tracks_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f),
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -392,7 +427,7 @@ private fun TracksTabContent(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "Нет треков по выбранным фильтрам",
+                        stringResource(R.string.library_empty_filtered),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -401,32 +436,31 @@ private fun TracksTabContent(
                         onlyHiRes = false
                         selectedFormat = null
                     }) {
-                        Text("Сбросить фильтры")
+                        Text(stringResource(R.string.library_reset_filters))
                     }
                 }
             }
 
             else -> {
-                // FastScroller sits OVER the list on the right without shifting track items
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(
-                            start = 12.dp,
-                            top = 2.dp,
-                            end = 12.dp,
+                            top = 4.dp,
                             bottom = bottomPadding
                         ),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        itemsIndexed(displayedTracks, key = { _, t -> t.path }) { _, track ->
+                        itemsIndexed(displayedTracks, key = { _, t -> t.path }) { index, track ->
                             LotusTrackRow(
                                 track = track,
                                 isActive = currentTrack?.path == track.path,
                                 deviceId = deviceId,
                                 onClick = { onPlayFromQueue(track, displayedTracks) }
                             )
+                            if (index < displayedTracks.lastIndex) {
+                                HairlineDivider(startIndent = 84.dp, endIndent = 20.dp)
+                            }
                         }
                     }
 
@@ -459,16 +493,62 @@ private fun TracksTabContent(
                                             listState.animateScrollToItem(currentIndex)
                                         }
                                     }
-                                }
+                                },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface
                             ) {
                                 Icon(
                                     Icons.Default.MyLocation,
-                                    contentDescription = "К текущему треку"
+                                    contentDescription = stringResource(R.string.library_scroll_to_current)
                                 )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactFilterChip(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null
+) {
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        Color.Transparent
+    }
+    val textColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = bgColor
+    ) {
+        CompositionLocalProvider(LocalContentColor provides textColor) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (leadingIcon != null) leadingIcon()
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1
+                )
+                if (trailingIcon != null) trailingIcon()
             }
         }
     }
@@ -499,17 +579,17 @@ private fun FavoritesTabContent(
                 Icon(
                     Icons.Default.FavoriteBorder,
                     null,
-                    Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                    Modifier.size(44.dp),
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Нет избранных треков",
+                    stringResource(R.string.library_empty_favorites_title),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                 )
                 Text(
-                    "Добавляй треки через меню ⋮ или экран плеера",
+                    stringResource(R.string.library_empty_favorites_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
                     modifier = Modifier.padding(top = 4.dp)
@@ -519,21 +599,21 @@ private fun FavoritesTabContent(
     } else {
         LazyColumn(
             contentPadding = PaddingValues(
-                start = 12.dp,
-                top = 6.dp,
-                end = 12.dp,
+                top = 4.dp,
                 bottom = bottomPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            itemsIndexed(favoriteTracks, key = { _, t -> t.path }) { _, track ->
+            itemsIndexed(favoriteTracks, key = { _, t -> t.path }) { index, track ->
                 LotusTrackRow(
                     track = track,
                     isActive = currentTrack?.path == track.path,
                     deviceId = deviceId,
                     onClick = { onPlayFromQueue(track, favoriteTracks) }
                 )
+                if (index < favoriteTracks.lastIndex) {
+                    HairlineDivider(startIndent = 84.dp, endIndent = 20.dp)
+                }
             }
         }
     }
@@ -581,20 +661,22 @@ private fun PlaylistsTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { openedPlaylist = null }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "К плейлистам")
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        stringResource(R.string.library_back_to_playlists)
+                    )
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
                         activePlaylist.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "${playlistTracks.size} треков",
+                        stringResource(R.string.common_tracks_count, playlistTracks.size),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
                 if (playlistTracks.isNotEmpty()) {
@@ -603,13 +685,13 @@ private fun PlaylistsTabContent(
                     }) {
                         Icon(
                             Icons.Default.PlayArrow,
-                            "Воспроизвести всё",
+                            stringResource(R.string.library_play_all),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            HairlineDivider()
 
             if (playlistTracks.isEmpty()) {
                 Box(
@@ -619,7 +701,7 @@ private fun PlaylistsTabContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "В плейлисте пока пусто",
+                        stringResource(R.string.library_playlist_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -627,15 +709,12 @@ private fun PlaylistsTabContent(
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
-                        start = 12.dp,
                         top = 4.dp,
-                        end = 12.dp,
                         bottom = bottomPadding
                     ),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(playlistTracks, key = { _, t -> t.path }) { _, track ->
+                    itemsIndexed(playlistTracks, key = { _, t -> t.path }) { index, track ->
                         LotusTrackRow(
                             track = track,
                             isActive = currentTrack?.path == track.path,
@@ -648,6 +727,9 @@ private fun PlaylistsTabContent(
                             },
                             onClick = { onPlayFromQueue(track, playlistTracks) }
                         )
+                        if (index < playlistTracks.lastIndex) {
+                            HairlineDivider(startIndent = 84.dp, endIndent = 20.dp)
+                        }
                     }
                 }
             }
@@ -655,23 +737,42 @@ private fun PlaylistsTabContent(
     } else {
         LazyColumn(
             contentPadding = PaddingValues(
-                start = 16.dp,
-                top = 12.dp,
-                end = 16.dp,
+                top = 4.dp,
                 bottom = bottomPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             item {
-                OutlinedButton(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showCreateDialog = true }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Создать плейлист")
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        stringResource(R.string.library_new_playlist),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (playlists.isNotEmpty()) {
+                    HairlineDivider(startIndent = 82.dp, endIndent = 20.dp)
                 }
             }
 
@@ -685,14 +786,14 @@ private fun PlaylistsTabContent(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                Icons.Default.QueueMusic,
+                                Icons.AutoMirrored.Filled.QueueMusic,
                                 null,
                                 Modifier.size(44.dp),
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Плейлистов пока нет",
+                                stringResource(R.string.library_no_playlists),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -700,80 +801,92 @@ private fun PlaylistsTabContent(
                     }
                 }
             } else {
-                items(playlists, key = { it.id }) { pl ->
+                itemsIndexed(playlists, key = { _, pl -> pl.id }) { index, pl ->
                     var plMenu by remember { mutableStateOf(false) }
-                    Card(
-                        onClick = { openedPlaylist = pl },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        elevation = CardDefaults.cardElevation(0.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openedPlaylist = pl }
+                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
+                            Icon(
+                                Icons.AutoMirrored.Filled.QueueMusic,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pl.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                stringResource(R.string.common_tracks_count, pl.trackCount),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { plMenu = true },
                                 modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
-                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Default.QueueMusic,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    Icons.Default.MoreVert,
+                                    stringResource(R.string.library_playlist_menu),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    pl.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            DropdownMenu(
+                                expanded = plMenu,
+                                onDismissRequest = { plMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.library_rename)) },
+                                    leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                    onClick = {
+                                        plMenu = false
+                                        playlistToRename = pl
+                                    }
                                 )
-                                Text(
-                                    "${pl.trackCount} треков",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(R.string.common_delete),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        plMenu = false
+                                        scope.launch {
+                                            PlayerController.deletePlaylist(pl.id, context)
+                                        }
+                                    }
                                 )
-                            }
-                            Box {
-                                IconButton(onClick = { plMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, "Меню плейлиста")
-                                }
-                                DropdownMenu(
-                                    expanded = plMenu,
-                                    onDismissRequest = { plMenu = false },
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Переименовать") },
-                                        leadingIcon = { Icon(Icons.Default.Edit, null) },
-                                        onClick = {
-                                            plMenu = false
-                                            playlistToRename = pl
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
-                                        },
-                                        onClick = {
-                                            plMenu = false
-                                            scope.launch {
-                                                PlayerController.deletePlaylist(pl.id, context)
-                                            }
-                                        }
-                                    )
-                                }
                             }
                         }
+                    }
+                    if (index < playlists.lastIndex) {
+                        HairlineDivider(startIndent = 82.dp, endIndent = 20.dp)
                     }
                 }
             }
@@ -782,9 +895,9 @@ private fun PlaylistsTabContent(
 
     if (showCreateDialog) {
         PlaylistNameDialog(
-            title = "Новый плейлист",
+            title = stringResource(R.string.library_new_playlist),
             initialName = "",
-            confirmLabel = "Создать",
+            confirmLabel = stringResource(R.string.common_create),
             onDismiss = { showCreateDialog = false },
             onConfirm = { name ->
                 showCreateDialog = false
@@ -797,9 +910,9 @@ private fun PlaylistsTabContent(
 
     playlistToRename?.let { target ->
         PlaylistNameDialog(
-            title = "Переименовать плейлист",
+            title = stringResource(R.string.library_rename_playlist_title),
             initialName = target.name,
-            confirmLabel = "Сохранить",
+            confirmLabel = stringResource(R.string.common_save),
             onDismiss = { playlistToRename = null },
             onConfirm = { name ->
                 playlistToRename = null
@@ -808,6 +921,183 @@ private fun PlaylistsTabContent(
                 }
             }
         )
+    }
+}
+
+private data class FolderGroup(
+    val path: String,
+    val name: String,
+    val tracks: List<AudioFile>
+)
+
+@Composable
+private fun FoldersTabContent(
+    deviceId: String,
+    onPlayFromQueue: (AudioFile, List<AudioFile>) -> Unit
+) {
+    val allTracks by PlayerController.libraryTracks.collectAsState()
+    val currentTrack by PlayerController.currentTrack.collectAsState()
+    val bottomPadding = LocalBottomContentPadding.current
+    val rootLabel = stringResource(R.string.library_root_folder)
+
+    val folders = remember(allTracks, rootLabel) {
+        allTracks
+            .groupBy { File(it.path).parent ?: "" }
+            .entries
+            .sortedBy { it.key.lowercase() }
+            .map { (dirPath, tracks) ->
+                val folderName = dirPath.substringAfterLast('/').ifBlank { dirPath.ifBlank { rootLabel } }
+                FolderGroup(
+                    path = dirPath,
+                    name = folderName,
+                    tracks = tracks.sortedBy { it.name.lowercase() }
+                )
+            }
+    }
+
+    var openedFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeFolder = remember(folders, openedFolderPath) {
+        openedFolderPath?.let { path -> folders.firstOrNull { it.path == path } }
+    }
+
+    if (activeFolder != null) {
+        BackHandler { openedFolderPath = null }
+
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { openedFolderPath = null }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        stringResource(R.string.library_back_to_folders)
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        activeFolder.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        stringResource(R.string.common_tracks_count, activeFolder.tracks.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                if (activeFolder.tracks.isNotEmpty()) {
+                    IconButton(onClick = {
+                        onPlayFromQueue(activeFolder.tracks.first(), activeFolder.tracks)
+                    }) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            stringResource(R.string.library_play_all),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+            HairlineDivider()
+
+            LazyColumn(
+                contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(activeFolder.tracks, key = { _, t -> t.path }) { index, track ->
+                    LotusTrackRow(
+                        track = track,
+                        isActive = currentTrack?.path == track.path,
+                        deviceId = deviceId,
+                        onClick = { onPlayFromQueue(track, activeFolder.tracks) }
+                    )
+                    if (index < activeFolder.tracks.lastIndex) {
+                        HairlineDivider(startIndent = 84.dp, endIndent = 20.dp)
+                    }
+                }
+            }
+        }
+    } else if (folders.isEmpty()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(bottom = bottomPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    null,
+                    Modifier.size(44.dp),
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.library_no_folders),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(folders, key = { _, f -> f.path }) { index, folder ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { openedFolderPath = folder.path }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Folder,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            folder.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            stringResource(R.string.library_folder_subtitle, folder.tracks.size, folder.path),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (index < folders.lastIndex) {
+                    HairlineDivider(startIndent = 82.dp, endIndent = 20.dp)
+                }
+            }
+        }
     }
 }
 
@@ -827,7 +1117,7 @@ private fun PlaylistNameDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Название") },
+                label = { Text(stringResource(R.string.library_playlist_name_label)) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -842,7 +1132,7 @@ private fun PlaylistNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }
@@ -860,7 +1150,7 @@ fun AddToPlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Добавить в плейлист") },
+        title = { Text(stringResource(R.string.library_add_to_playlist_title)) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -870,7 +1160,7 @@ fun AddToPlaylistDialog(
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Название плейлиста") },
+                        label = { Text(stringResource(R.string.library_playlist_field_label)) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -879,7 +1169,9 @@ fun AddToPlaylistDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = { showNewInput = false }) { Text("Назад") }
+                        TextButton(onClick = { showNewInput = false }) {
+                            Text(stringResource(R.string.common_back))
+                        }
                         TextButton(
                             enabled = newName.isNotBlank(),
                             onClick = {
@@ -888,12 +1180,20 @@ fun AddToPlaylistDialog(
                                     val newId = PlayerController.createPlaylist(targetName, context)
                                     if (newId > 0) {
                                         PlayerController.addTrackToPlaylist(newId, track.path, context)
-                                        Toast.makeText(context, "Добавлено в «$targetName»", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            AppLanguageManager.getString(
+                                                context,
+                                                R.string.library_added_to_playlist,
+                                                targetName
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                     onDismiss()
                                 }
                             }
-                        ) { Text("Создать и добавить") }
+                        ) { Text(stringResource(R.string.library_create_and_add)) }
                     }
                 } else {
                     TextButton(
@@ -902,11 +1202,11 @@ fun AddToPlaylistDialog(
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Новый плейлист")
+                        Text(stringResource(R.string.library_new_playlist))
                     }
                     if (playlists.isNotEmpty()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HairlineDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             playlists.forEach { pl ->
                                 Row(
                                     modifier = Modifier
@@ -915,7 +1215,15 @@ fun AddToPlaylistDialog(
                                         .clickable {
                                             scope.launch {
                                                 PlayerController.addTrackToPlaylist(pl.id, track.path, context)
-                                                Toast.makeText(context, "Добавлено в «${pl.name}»", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(
+                                                    context,
+                                                    AppLanguageManager.getString(
+                                                        context,
+                                                        R.string.library_added_to_playlist,
+                                                        pl.name
+                                                    ),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
                                                 onDismiss()
                                             }
                                         }
@@ -923,7 +1231,7 @@ fun AddToPlaylistDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        Icons.Default.QueueMusic,
+                                        Icons.AutoMirrored.Filled.QueueMusic,
                                         null,
                                         Modifier.size(18.dp),
                                         tint = MaterialTheme.colorScheme.primary
@@ -949,7 +1257,7 @@ fun AddToPlaylistDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
         }
     )
 }
@@ -969,7 +1277,7 @@ private fun LibraryFastScroller(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var activeIndex by remember { mutableIntStateOf(0) }
 
-    val thumbHeightDp = 44.dp
+    val thumbHeightDp = 40.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val bottomPadPx = with(density) { bottomPadding.toPx() }
 
@@ -1011,7 +1319,7 @@ private fun LibraryFastScroller(
 
     Box(
         modifier = modifier
-            .width(30.dp)
+            .width(28.dp)
             .onSizeChanged { trackHeightPx = it.height }
             .pointerInput(tracks.size) {
                 detectTapGestures { offset ->
@@ -1037,12 +1345,12 @@ private fun LibraryFastScroller(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .offset { IntOffset(x = with(density) { (-3).dp.roundToPx() }, y = thumbOffsetPx) }
-                .width(5.dp)
+                .width(4.dp)
                 .height(thumbHeightDp)
                 .clip(RoundedCornerShape(50))
                 .background(
                     if (isDragging) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
                 )
         )
 
@@ -1061,21 +1369,56 @@ private fun LibraryFastScroller(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 shadowElevation = 4.dp,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(46.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         bubbleLabel,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
         }
     }
+}
+
+internal fun isHiResTrack(sampleRate: Int, bitDepth: Int, extension: String = ""): Boolean {
+    val ext = extension.trim().uppercase()
+    if (ext == "DSF" || ext == "DFF") return true
+    return bitDepth >= 24 && sampleRate >= 48000
+}
+
+internal fun formatTrackQualityMicroText(
+    sampleRate: Int,
+    bitDepth: Int,
+    extension: String
+): String? {
+    val ext = extension.trim().uppercase()
+    if (ext == "DSF" || ext == "DFF") return "DSD"
+    // Do not clutter standard <= 16bit / 44.1kHz tracks
+    if (bitDepth <= 16 && sampleRate <= 44100) return null
+    val rateStr = when {
+        sampleRate >= 352800 -> "352.8"
+        sampleRate >= 192000 -> "192"
+        sampleRate >= 176400 -> "176.4"
+        sampleRate >= 96000 -> "96"
+        sampleRate >= 88200 -> "88.2"
+        sampleRate >= 48000 -> "48"
+        sampleRate > 0 -> "44.1"
+        else -> ""
+    }
+    val spec = buildString {
+        if (bitDepth > 0 && rateStr.isNotEmpty()) append("$bitDepth/$rateStr")
+        else if (bitDepth > 0) append("${bitDepth}bit")
+        else if (rateStr.isNotEmpty()) append("${rateStr}k")
+    }
+    val fmt = ext.takeIf { it in setOf("FLAC", "WAV", "ALAC", "AIFF", "WV", "APE") }
+    return listOfNotNull(spec.takeIf { it.isNotEmpty() }, fmt).joinToString(" ")
+        .ifEmpty { null }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1109,24 +1452,35 @@ fun LotusTrackRow(
     val sampleRate = track.metadata["sampleRate"]?.toIntOrNull() ?: 0
     val bitDepth = track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
     val durationMs = track.metadata["duration"]?.toLongOrNull() ?: 0L
+    val qualityLabel = remember(sampleRate, bitDepth, track.extension) {
+        formatTrackQualityMicroText(sampleRate, bitDepth, track.extension)
+    }
+    val isTrueHiRes = remember(sampleRate, bitDepth, track.extension) {
+        isHiResTrack(sampleRate, bitDepth, track.extension)
+    }
+
+    val isDark = isSystemInDarkTheme()
+    val hiResColor = if (isDark) HiResAmberDark else HiResAmberLight
+    val activeAccent = LocalDynamicAccent.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (isActive) MaterialTheme.colorScheme.surfaceContainerLow
-                else MaterialTheme.colorScheme.surface
-            )
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 8.dp),
+            .padding(
+                start = 20.dp,
+                end = if (showMenu) 8.dp else 20.dp,
+                top = 11.dp,
+                bottom = 11.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Left column: Album art (50dp, 9dp corner radius)
         Box(
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                .size(50.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
             if (cover != null) {
@@ -1140,171 +1494,224 @@ fun LotusTrackRow(
                 Icon(
                     Icons.Default.MusicNote,
                     null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.size(24.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                    modifier = Modifier.size(22.dp)
                 )
+            }
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.50f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = activeAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
 
+        // Center column: Title + Artist (+ subtle Hi-Res micro-badge if Hi-Res)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = track.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .weight(1f)
-                        .basicMarquee()
-                )
-                if (durationMs > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = formatDuration(durationMs),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                    )
-                }
-            }
+            Text(
+                text = track.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (isActive) activeAccent
+                else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .basicMarquee()
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = track.metadata["artist"] ?: "Неизвестный",
+                    text = displayArtist(track.metadata["artist"]),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                if (sampleRate > 0 || bitDepth > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    QualityChip(sampleRate, bitDepth)
+                if (qualityLabel != null) {
+                    Text(
+                        text = " · $qualityLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = if (isTrueHiRes) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isTrueHiRes) hiResColor
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                        maxLines = 1
+                    )
                 }
             }
         }
 
-        if (showMenu) {
-            Box(Modifier.padding(start = 2.dp)) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        "Меню",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Воспроизвести") },
-                        leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onClick()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Играть следующим") },
-                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) },
-                        onClick = {
-                            menuExpanded = false
-                            PlayerController.playNextInQueue(track)
-                            Toast.makeText(context, "Будет воспроизведён следующим", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("В очередь") },
-                        leadingIcon = { Icon(Icons.Default.QueueMusic, null) },
-                        onClick = {
-                            menuExpanded = false
-                            PlayerController.addToQueue(track)
-                            Toast.makeText(context, "Добавлено в конец очереди", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (isFavorite) "Убрать из избранного" else "В избранное") },
-                        leadingIcon = {
-                            Icon(
-                                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                null,
-                                tint = if (isFavorite) MaterialTheme.colorScheme.error
-                                else LocalContentColor.current
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            scope.launch {
-                                val added = PlayerController.toggleFavorite(track.path, context)
+        Spacer(Modifier.width(10.dp))
+
+        // Right column: Muted duration + context menu
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (durationMs > 0) {
+                Text(
+                    text = formatDuration(durationMs),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                )
+            }
+
+            if (showMenu) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .size(44.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            stringResource(R.string.common_menu),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_menu_play)) },
+                            leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_menu_play_next)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                            onClick = {
+                                menuExpanded = false
+                                PlayerController.playNextInQueue(track)
                                 Toast.makeText(
                                     context,
-                                    if (added) "Добавлено в избранное" else "Убрано из избранного",
+                                    AppLanguageManager.getString(context, R.string.library_toast_play_next),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Добавить в плейлист") },
-                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
-                        onClick = {
-                            menuExpanded = false
-                            showPlaylistDialog = true
-                        }
-                    )
-                    if (playlistId != null) {
+                        )
                         DropdownMenuItem(
-                            text = { Text("Убрать из плейлиста") },
-                            leadingIcon = { Icon(Icons.Default.PlaylistRemove, null) },
+                            text = { Text(stringResource(R.string.library_menu_add_to_queue)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                            onClick = {
+                                menuExpanded = false
+                                PlayerController.addToQueue(track)
+                                Toast.makeText(
+                                    context,
+                                    AppLanguageManager.getString(context, R.string.library_toast_added_to_queue),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (isFavorite) R.string.library_menu_remove_favorite
+                                        else R.string.library_menu_add_favorite
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    null,
+                                    tint = if (isFavorite) MaterialTheme.colorScheme.error
+                                    else LocalContentColor.current
+                                )
+                            },
                             onClick = {
                                 menuExpanded = false
                                 scope.launch {
-                                    PlayerController.removeTrackFromPlaylist(playlistId, track.path, context)
-                                    onRemovedFromPlaylist?.invoke()
+                                    val added = PlayerController.toggleFavorite(track.path, context)
+                                    Toast.makeText(
+                                        context,
+                                        AppLanguageManager.getString(
+                                            context,
+                                            if (added) R.string.library_toast_added_favorite
+                                            else R.string.library_toast_removed_favorite
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_add_to_playlist_title)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                            onClick = {
+                                menuExpanded = false
+                                showPlaylistDialog = true
+                            }
+                        )
+                        if (playlistId != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_menu_remove_from_playlist)) },
+                                leadingIcon = { Icon(Icons.Default.PlaylistRemove, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    scope.launch {
+                                        PlayerController.removeTrackFromPlaylist(playlistId, track.path, context)
+                                        onRemovedFromPlaylist?.invoke()
+                                    }
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_menu_file_info)) },
+                            leadingIcon = { Icon(Icons.Default.Info, null) },
+                            onClick = {
+                                menuExpanded = false
+                                showInfoDialog = true
+                            }
+                        )
+                        HairlineDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.common_delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                showDeleteDialog = true
+                            }
+                        )
                     }
-                    DropdownMenuItem(
-                        text = { Text("Информация о файле") },
-                        leadingIcon = { Icon(Icons.Default.Info, null) },
-                        onClick = {
-                            menuExpanded = false
-                            showInfoDialog = true
-                        }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            showDeleteDialog = true
-                        }
-                    )
                 }
             }
         }
@@ -1334,7 +1741,11 @@ fun LotusTrackRow(
                     )
                     Toast.makeText(
                         context,
-                        if (deleteFile) "Файл удалён" else "Удалено из библиотеки",
+                        AppLanguageManager.getString(
+                            context,
+                            if (deleteFile) R.string.library_toast_file_deleted
+                            else R.string.library_toast_removed_from_library
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1351,39 +1762,79 @@ fun TrackFileInfoDialog(track: AudioFile, onDismiss: () -> Unit) {
 
     LaunchedEffect(track.path) {
         withContext(Dispatchers.IO) {
-            meta = AppDatabase.getDatabase(context).audioMetadataDao().getMetadata(track.path)
-            val f = File(track.path)
-            fileSizeBytes = meta?.fileSize?.takeIf { it > 0 }
-                ?: if (f.exists()) f.length() else 0L
+            if (isNetworkStreamUrl(track.path)) {
+                meta = null
+                fileSizeBytes = track.metadata["fileSize"]?.toLongOrNull() ?: 0L
+            } else {
+                meta = AppDatabase.getDatabase(context).audioMetadataDao().getMetadata(track.path)
+                val f = File(track.path)
+                fileSizeBytes = meta?.fileSize?.takeIf { it > 0 }
+                    ?: if (f.exists()) f.length() else 0L
+            }
         }
     }
 
     InfoSheetDialog(
-        title = "Информация о файле",
+        title = stringResource(R.string.track_info_title),
         icon = Icons.Default.Info,
         onDismiss = onDismiss
     ) {
         val m = meta
-        SpecRow("Название", m?.title?.ifBlank { track.name } ?: track.name)
-        SpecRow("Исполнитель", m?.artist?.ifBlank { null } ?: track.metadata["artist"] ?: "—")
-        m?.album?.takeIf { it.isNotBlank() }?.let { SpecRow("Альбом", it) }
-        m?.genre?.takeIf { it.isNotBlank() }?.let { SpecRow("Жанр", it) }
-        m?.year?.takeIf { it > 0 }?.let { SpecRow("Год", it.toString()) }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        SpecRow("Частота", formatSampleRate(m?.sampleRate ?: track.metadata["sampleRate"]?.toIntOrNull() ?: 0))
+        SpecRow(
+            stringResource(R.string.track_info_field_title),
+            m?.title?.ifBlank { track.name } ?: track.name
+        )
+        val rawArtist = m?.artist?.ifBlank { null } ?: track.metadata["artist"]
+        SpecRow(
+            stringResource(R.string.track_info_field_artist),
+            if (rawArtist.isNullOrBlank()) "—" else displayArtist(rawArtist)
+        )
+        (m?.album?.takeIf { it.isNotBlank() } ?: track.metadata["album"]?.takeIf { it.isNotBlank() })?.let {
+            SpecRow(stringResource(R.string.track_info_field_album), displayAlbum(it))
+        }
+        m?.genre?.takeIf { it.isNotBlank() }?.let {
+            SpecRow(stringResource(R.string.track_info_field_genre), it)
+        }
+        m?.year?.takeIf { it > 0 }?.let {
+            SpecRow(stringResource(R.string.track_info_field_year), it.toString())
+        }
+        SpecRow(
+            stringResource(R.string.track_info_field_sample_rate),
+            formatSampleRate(m?.sampleRate ?: track.metadata["sampleRate"]?.toIntOrNull() ?: 0)
+        )
         val bits = m?.bitsPerSample ?: track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
-        SpecRow("Битность", if (bits > 0) "$bits бит" else "—")
-        SpecRow("Каналы", formatChannels(m?.channels ?: 0))
-        m?.codec?.takeIf { it.isNotBlank() }?.let { SpecRow("Кодек", it.uppercase()) }
-        m?.format?.takeIf { it.isNotBlank() }?.let { SpecRow("Формат сэмплов", it) }
-        m?.bitRate?.takeIf { it > 0 }?.let { SpecRow("Битрейт", "${it / 1000} кбит/с") }
+        SpecRow(
+            stringResource(R.string.track_info_field_bit_depth),
+            if (bits > 0) stringResource(R.string.track_info_bits_value, bits) else "—"
+        )
+        SpecRow(
+            stringResource(R.string.track_info_field_channels),
+            formatChannels(m?.channels ?: track.metadata["channels"]?.toIntOrNull() ?: 0)
+        )
+        (m?.codec?.takeIf { it.isNotBlank() } ?: track.metadata["codec"]?.takeIf { it.isNotBlank() })?.let {
+            SpecRow(stringResource(R.string.track_info_field_codec), it.uppercase())
+        }
+        m?.format?.takeIf { it.isNotBlank() }?.let {
+            SpecRow(stringResource(R.string.track_info_field_sample_format), it)
+        }
+        (m?.bitRate?.takeIf { it > 0 } ?: track.metadata["bitRate"]?.toLongOrNull()?.takeIf { it > 0 })?.let {
+            SpecRow(
+                stringResource(R.string.track_info_field_bitrate),
+                stringResource(R.string.track_info_bitrate_value, (it / 1000).toInt())
+            )
+        }
         val dur = m?.duration ?: track.metadata["duration"]?.toLongOrNull() ?: 0L
-        if (dur > 0) SpecRow("Длительность", formatDuration(dur))
+        if (dur > 0) {
+            SpecRow(stringResource(R.string.track_info_field_duration), formatDuration(dur))
+        }
         if (fileSizeBytes > 0) {
             val mb = fileSizeBytes / (1024.0 * 1024.0)
-            SpecRow("Размер", String.format(java.util.Locale.US, "%.2f МБ", mb))
+            SpecRow(
+                stringResource(R.string.track_info_field_size),
+                stringResource(R.string.common_size_mb_decimal2, mb)
+            )
         }
-        SpecRow("Путь", track.path)
+        SpecRow(stringResource(R.string.track_info_field_path), track.path, showDivider = false)
     }
 }
 
@@ -1397,11 +1848,11 @@ fun DeleteTrackDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Удалить трек?") },
+        title = { Text(stringResource(R.string.library_delete_track_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "«${track.name}» будет убран из библиотеки плеера.",
+                    stringResource(R.string.library_delete_track_message, track.name),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Row(
@@ -1418,7 +1869,7 @@ fun DeleteTrackDialog(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "Также удалить файл с устройства",
+                        stringResource(R.string.library_delete_from_disk),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
@@ -1429,56 +1880,31 @@ fun DeleteTrackDialog(
                 onClick = { onConfirm(deleteFromDisk) },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
             ) {
-                Text("Удалить")
+                Text(stringResource(R.string.common_delete))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }
 
 @Composable
 fun QualityChip(sampleRate: Int, bitDepth: Int) {
-    if (sampleRate == 0 && bitDepth == 0) return
+    val label = formatTrackQualityMicroText(sampleRate, bitDepth, "") ?: return
+    val isTrueHiRes = isHiResTrack(sampleRate, bitDepth)
     val isDark = isSystemInDarkTheme()
-    val hiRes = sampleRate > 48000 || bitDepth > 16
-    val label = buildString {
-        if (bitDepth > 0) append("${bitDepth}bit")
-        if (sampleRate > 0) {
-            if (isNotEmpty()) append("/")
-            append(
-                when {
-                    sampleRate >= 352800 -> "352.8"
-                    sampleRate >= 192000 -> "192"
-                    sampleRate >= 176400 -> "176.4"
-                    sampleRate >= 96000 -> "96"
-                    sampleRate >= 88200 -> "88.2"
-                    sampleRate >= 48000 -> "48"
-                    else -> "44.1"
-                }
-            )
-        }
-    }
-
     val hiResColor = if (isDark) HiResAmberDark else HiResAmberLight
-    Surface(
-        shape = RoundedCornerShape(5.dp),
-        color = if (hiRes) hiResColor.copy(alpha = 0.14f)
-        else MaterialTheme.colorScheme.surfaceContainerHighest,
-        border = if (hiRes) BorderStroke(0.5.dp, hiResColor.copy(alpha = 0.35f)) else null
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFeatureSettings = "tnum"
-            ),
-            fontWeight = if (hiRes) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (hiRes) hiResColor
-            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 11.sp,
+            fontFeatureSettings = "tnum"
+        ),
+        fontWeight = if (isTrueHiRes) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (isTrueHiRes) hiResColor
+        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+    )
 }
 
 fun formatDuration(ms: Long): String {

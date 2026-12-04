@@ -7,6 +7,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import androidx.annotation.Keep
+import androidx.annotation.StringRes
+import com.dxrkfuture.usbhuskplayer.R
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
@@ -20,11 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
-enum class AudioRouteType(val key: String, val label: String) {
-    USB_DAC("usb_dac", "USB ЦАП"),
-    SPEAKER("speaker", "Динамики"),
-    BLUETOOTH("bluetooth", "Bluetooth"),
-    WIRED("wired", "Проводные")
+enum class AudioRouteType(val key: String, @StringRes val labelRes: Int) {
+    USB_DAC("usb_dac", R.string.dsp_route_usb_dac),
+    SPEAKER("speaker", R.string.dsp_route_speaker),
+    BLUETOOTH("bluetooth", R.string.dsp_route_bluetooth),
+    WIRED("wired", R.string.dsp_route_wired)
 }
 
 object DspNodeTypeId {
@@ -88,7 +90,7 @@ object DspChainManager {
 
     fun createDefaultNode(type: Int): DspNodeDto = when (type) {
         DspNodeTypeId.PREAMP          -> DspNodeDto(nextNodeId(), type, p0 = 0f)
-        DspNodeTypeId.PARAMETRIC_EQ   -> DspNodeDto(nextNodeId(), type, eqProfileId = -1L, label = "Выбрать профиль EQ")
+        DspNodeTypeId.PARAMETRIC_EQ   -> DspNodeDto(nextNodeId(), type, eqProfileId = -1L, label = "")
         DspNodeTypeId.SUBSONIC_HPF    -> DspNodeDto(nextNodeId(), type, p0 = 115f, p1 = 1f)
         DspNodeTypeId.HARMONIC_BASS   -> DspNodeDto(nextNodeId(), type, p0 = 0.45f, p1 = 115f, p2 = 0.35f)
         DspNodeTypeId.SPEAKER_CLARITY -> DspNodeDto(nextNodeId(), type, p0 = 0.40f, p1 = 0.40f)
@@ -114,7 +116,8 @@ object DspChainManager {
 
     // ── Дефолтные пресеты для быстрого старта ────────────────────────────────
 
-    private fun buildFactoryPresets(): List<DspChainPresetEntity> {
+    private fun buildFactoryPresets(context: Context): List<DspChainPresetEntity> {
+        val ctx = AppLanguageManager.localizedContext(context)
         val speakerPro = listOf(
             DspNodeDto(101, DspNodeTypeId.HARMONIC_BASS, true, p0 = 0.50f, p1 = 115f, p2 = 0.35f),
             DspNodeDto(102, DspNodeTypeId.SUBSONIC_HPF, true, p0 = 115f, p1 = 1f),
@@ -144,48 +147,74 @@ object DspChainManager {
         )
         return listOf(
             DspChainPresetEntity(
-                name = "Динамики Pro",
-                description = "Гармоники баса, срез <115 Гц, чёткость, объём и мягкий лимитер",
+                name = ctx.getString(R.string.dsp_preset_speakers_pro_name),
+                description = ctx.getString(R.string.dsp_preset_speakers_pro_desc),
                 targetRouteKey = AudioRouteType.SPEAKER.key,
                 nodesJson = nodesToJson(speakerPro),
                 isBuiltIn = true
             ),
             DspChainPresetEntity(
-                name = "Динамики (Мягкий)",
-                description = "Деликатная разгрузка динамиков и аккуратный бас",
+                name = ctx.getString(R.string.dsp_preset_speakers_soft_name),
+                description = ctx.getString(R.string.dsp_preset_speakers_soft_desc),
                 targetRouteKey = AudioRouteType.SPEAKER.key,
                 nodesJson = nodesToJson(speakerSoft),
                 isBuiltIn = true
             ),
             DspChainPresetEntity(
-                name = "Bit-Perfect (Чистый)",
-                description = "Пустая цепочка — 100% байпас без обработки",
+                name = ctx.getString(R.string.dsp_preset_bit_perfect_name),
+                description = ctx.getString(R.string.dsp_preset_bit_perfect_desc),
                 targetRouteKey = AudioRouteType.USB_DAC.key,
                 nodesJson = "[]",
                 isBuiltIn = true
             ),
             DspChainPresetEntity(
-                name = "Наушники (Студия)",
-                description = "Естественная сцена Crossfeed + защита от пиков",
+                name = ctx.getString(R.string.dsp_preset_headphones_studio_name),
+                description = ctx.getString(R.string.dsp_preset_headphones_studio_desc),
                 targetRouteKey = AudioRouteType.BLUETOOTH.key,
                 nodesJson = nodesToJson(studioHeadphones),
                 isBuiltIn = true
             ),
             DspChainPresetEntity(
-                name = "Тёплый аналог",
-                description = "Мягкое ламповое насыщение и лёгкое расширение сцены",
+                name = ctx.getString(R.string.dsp_preset_warm_analog_name),
+                description = ctx.getString(R.string.dsp_preset_warm_analog_desc),
                 targetRouteKey = "",
                 nodesJson = nodesToJson(warmAnalog),
                 isBuiltIn = true
             ),
             DspChainPresetEntity(
-                name = "Концертный зал",
-                description = "Объёмная реверберация и расширенная стереобаза",
+                name = ctx.getString(R.string.dsp_preset_concert_hall_name),
+                description = ctx.getString(R.string.dsp_preset_concert_hall_desc),
                 targetRouteKey = "",
                 nodesJson = nodesToJson(concertHall),
                 isBuiltIn = true
             )
         )
+    }
+
+    fun localizedPresetName(context: Context, preset: DspChainPresetEntity): String {
+        if (!preset.isBuiltIn) return preset.name
+        return when (preset.name) {
+            "Динамики Pro", "Speakers Pro" -> context.getString(R.string.dsp_preset_speakers_pro_name)
+            "Динамики (Мягкий)", "Speakers (Soft)" -> context.getString(R.string.dsp_preset_speakers_soft_name)
+            "Bit-Perfect (Чистый)", "Bit-Perfect (Pure)" -> context.getString(R.string.dsp_preset_bit_perfect_name)
+            "Наушники (Студия)", "Headphones (Studio)" -> context.getString(R.string.dsp_preset_headphones_studio_name)
+            "Тёплый аналог", "Warm Analog" -> context.getString(R.string.dsp_preset_warm_analog_name)
+            "Концертный зал", "Concert Hall" -> context.getString(R.string.dsp_preset_concert_hall_name)
+            else -> preset.name
+        }
+    }
+
+    fun localizedPresetDescription(context: Context, preset: DspChainPresetEntity): String {
+        if (!preset.isBuiltIn) return preset.description
+        return when (preset.name) {
+            "Динамики Pro", "Speakers Pro" -> context.getString(R.string.dsp_preset_speakers_pro_desc)
+            "Динамики (Мягкий)", "Speakers (Soft)" -> context.getString(R.string.dsp_preset_speakers_soft_desc)
+            "Bit-Perfect (Чистый)", "Bit-Perfect (Pure)" -> context.getString(R.string.dsp_preset_bit_perfect_desc)
+            "Наушники (Студия)", "Headphones (Studio)" -> context.getString(R.string.dsp_preset_headphones_studio_desc)
+            "Тёплый аналог", "Warm Analog" -> context.getString(R.string.dsp_preset_warm_analog_desc)
+            "Концертный зал", "Concert Hall" -> context.getString(R.string.dsp_preset_concert_hall_desc)
+            else -> preset.description
+        }
     }
 
     // ── Инициализация и мониторинг устройств ─────────────────────────────────
@@ -214,7 +243,7 @@ object DspChainManager {
     private suspend fun ensureSeeded(context: Context) = withContext(Dispatchers.IO) {
         val dao = AppDatabase.getDatabase(context).dspChainDao()
         if (dao.countBuiltInPresets() == 0) {
-            buildFactoryPresets().forEach { dao.upsertPreset(it) }
+            buildFactoryPresets(context).forEach { dao.upsertPreset(it) }
         }
         val allPresets = dao.getAllPresets()
         _presets.value = allPresets
@@ -297,6 +326,41 @@ object DspChainManager {
             _chainState.value = state
         }
         pushChainToNative(context, state)
+    }
+
+    /** Полностью перезагружает цепочки и пресеты из БД (после импорта бэкапа или завершения настройки). */
+    suspend fun reloadFromDb(context: Context) = withContext(Dispatchers.IO) {
+        ensureSeeded(context)
+        val route = detectRoute(context, GlobalUtils.getCurrentDeviceId())
+        _activeRoute.value = route
+        _selectedRoute.value = route
+        val entity = loadOrCreateRouteEntity(context, route)
+        val state = RouteChainState(
+            route = route,
+            masterEnabled = entity.masterEnabled,
+            activePresetId = entity.activePresetId,
+            nodes = jsonToNodes(entity.nodesJson)
+        )
+        _chainState.value = state
+        pushChainToNative(context, state)
+    }
+
+    /** Сбрасывает состояние DSP цепочки в памяти и нативном слое при полном сбросе настроек. */
+    fun resetState() {
+        val clean = RouteChainState(AudioRouteType.SPEAKER)
+        _activeRoute.value = AudioRouteType.SPEAKER
+        _selectedRoute.value = AudioRouteType.SPEAKER
+        _chainState.value = clean
+        _presets.value = emptyList()
+        try {
+            NativeAudioPlayer.nativeSetDspChain(
+                masterEnabled = true,
+                ids = LongArray(0),
+                types = IntArray(0),
+                enabled = BooleanArray(0),
+                params = FloatArray(0)
+            )
+        } catch (_: Exception) {}
     }
 
     /** Переключить просматриваемый/редактируемый профиль устройства в UI */
@@ -492,7 +556,7 @@ object DspChainManager {
     suspend fun restoreDefaultPresets(context: Context) = withContext(Dispatchers.IO) {
         val dao = AppDatabase.getDatabase(context).dspChainDao()
         dao.deleteBuiltInPresets()
-        buildFactoryPresets().forEach { dao.upsertPreset(it) }
+        buildFactoryPresets(context).forEach { dao.upsertPreset(it) }
         _presets.value = dao.getAllPresets()
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 #include <memory>
 #include <vector>
@@ -25,8 +26,13 @@ public:
     AudioDecoder();
     ~AudioDecoder();
     void close();
+    void abortStream();
+
+    static bool isNetworkUrl(const std::string& filepath);
 
     AudioStreamInfo getStreamInfo() const;
+    bool isNetworkStream() const { return isNetworkStream_; }
+    bool isLiveStream() const { return isLiveStream_; }
 
     // Декодирование одного пакета
     bool decodePacket(std::vector<uint8_t>& outputBuffer);
@@ -46,13 +52,20 @@ public:
 
 private:
     AVFormatContext* formatCtx_ = nullptr;
+    AVIOContext* avioCtx_ = nullptr;
     AVCodecContext* codecCtx_ = nullptr;
     int audioStreamIndex_ = -1;
     AVPacket* packet_ = nullptr;
     AVFrame* frame_ = nullptr;
     SwrContext* swrCtx_ = nullptr;
 
-    AudioStreamInfo streamInfo_;
+    std::atomic<int64_t> streamHandle_{-1};
+    bool isNetworkStream_ = false;
+    bool isLiveStream_ = false;
+    std::string lastMetaTitle_;
+    std::string lastMetaArtist_;
+
+    AudioStreamInfo streamInfo_{};
     int64_t currentPts_ = 0;
 
     // FIX: tracks whether we've sent the EOF flush packet (avcodec_send_packet with
@@ -67,5 +80,8 @@ private:
     AVSampleFormat outputFormat_     = AV_SAMPLE_FMT_NONE;
 
     bool initSwrContext();
-    bool decodeFrame(AVFrame** outputFrame);
+    void checkAndEmitStreamMetadata();
+
+    static int avioReadPacket(void* opaque, uint8_t* buf, int bufSize);
+    static int64_t avioSeek(void* opaque, int64_t offset, int whence);
 };

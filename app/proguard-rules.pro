@@ -39,6 +39,9 @@
 -keep class com.dxrkfuture.usbhuskplayer.Utils.NativeAudioPlayer {
     *;
 }
+-keep class com.dxrkfuture.usbhuskplayer.streaming.NetworkStreamBridge {
+    *;
+}
 
 # Сохраняем стандартные вызовы загрузки библиотек
 -keepclassmembers class * {
@@ -74,6 +77,9 @@
 -keep class com.dxrkfuture.usbhuskplayer.Utils.AutoEqCacheEntity { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.EqBandDto { *; }
 -keep class com.dxrkfuture.usbhuskplayer.Utils.FreqPointDto { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.HuskBackupPayload { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.BackupSummary { *; }
+-keep class com.dxrkfuture.usbhuskplayer.Utils.StreamSourceEntity { *; }
 # Сохраняем DAO интерфейсы (Room нужны их оригинальные имена для генерации кода)
 -keep interface com.dxrkfuture.usbhuskplayer.Utils.*Dao {
     *;

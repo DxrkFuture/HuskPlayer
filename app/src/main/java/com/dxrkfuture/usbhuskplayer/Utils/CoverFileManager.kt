@@ -114,12 +114,21 @@ object CoverFileManager {
     // Получение директории для обложек
     // filesDir, а не cacheDir: cache может быть очищен системой в любой момент,
     // после чего обложки пропадают из библиотеки до повторного сканирования.
-    private fun getCoversDir(context: Context): File {
+    fun getCoversDir(context: Context): File {
         val coversDir = File(context.filesDir, COVERS_DIR)
         if (!coversDir.exists()) {
             coversDir.mkdirs()
         }
         return coversDir
+    }
+
+    suspend fun clearAllCovers(context: Context) = withContext(Dispatchers.IO) {
+        try {
+            val coversDir = getCoversDir(context)
+            coversDir.listFiles()?.forEach { it.delete() }
+        } catch (e: Exception) {
+            logError("Error clearing all covers", e)
+        }
     }
 
 

@@ -1320,7 +1320,7 @@ void UsbAudioEnhancedDriver::start() {
     fade_out_remaining_.store(0, std::memory_order_relaxed);
     fade_out_total_.store(0, std::memory_order_relaxed);
 
-    arm_prebuffer(40);
+    arm_prebuffer(prebuffer_ms_);
     underrun_episode_ = false;
     audible_.store(false, std::memory_order_relaxed);
     active_transfers_.store(0, std::memory_order_relaxed);
@@ -1464,7 +1464,7 @@ void UsbAudioEnhancedDriver::unmute() {
     fade_in_remaining_.store(fade_samples, std::memory_order_relaxed);
     fade_in_total_.store(fade_samples, std::memory_order_relaxed);
 
-    arm_prebuffer(20);
+    arm_prebuffer(std::max(20, prebuffer_ms_ > 40 ? prebuffer_ms_ : 20));
 
     LOGI("unmute: ready for new audio, ISO pipeline active");
 }

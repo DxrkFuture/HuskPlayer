@@ -1,6 +1,7 @@
 package com.dxrkfuture.usbhuskplayer.Utils
 
 import android.content.Context
+import com.dxrkfuture.usbhuskplayer.R
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +65,68 @@ object PlayerController {
     private var hasRestoredFromDb = false
 
     private val mutex = Mutex()
+
+    init {
+        com.dxrkfuture.usbhuskplayer.streaming.StreamPlaybackRegistry.onLiveMetadata = { url, title, artist ->
+            updateLiveStreamMetadata(url, title, artist)
+        }
+    }
+
+    fun updateLiveStreamMetadata(streamUrl: String?, title: String, artist: String) {
+        val cur = _currentTrack.value ?: return
+        if (streamUrl != null && cur.path != streamUrl) return
+        if (!com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(cur.path)) return
+
+        val stationName = cur.metadata["stationName"]?.takeIf { it.isNotBlank() } ?: cur.name
+        val resolvedTitle = title.trim().ifBlank { stationName }
+        val resolvedArtist = artist.trim().ifBlank {
+            if (resolvedTitle != stationName) stationName
+            else cur.metadata["artist"].orEmpty().ifBlank {
+                GlobalUtils.getLocalizedString(R.string.streaming_internet_radio) ?: "Internet Radio"
+            }
+        }
+
+        if (cur.name == resolvedTitle && cur.metadata["artist"] == resolvedArtist) return
+
+        val updatedMeta = cur.metadata.toMutableMap().apply {
+            put("title", resolvedTitle)
+            put("artist", resolvedArtist)
+            if (!containsKey("stationName")) put("stationName", stationName)
+        }
+        val updated = cur.copy(name = resolvedTitle, metadata = updatedMeta)
+        _currentTrack.value = updated
+        val idx = _currentIndex.value
+        val list = _trackList.value
+        if (idx in list.indices && list[idx].path == cur.path) {
+            _trackList.value = list.toMutableList().apply { set(idx, updated) }
+        }
+    }
+
+    fun updateCurrentTrackAudioInfo(
+        path: String,
+        sampleRate: Int,
+        channels: Int,
+        bitDepth: Int,
+        durationMs: Long,
+        isLive: Boolean
+    ) {
+        val cur = _currentTrack.value ?: return
+        if (cur.path != path) return
+        val updatedMeta = cur.metadata.toMutableMap().apply {
+            if (sampleRate > 0) put("sampleRate", sampleRate.toString())
+            if (channels > 0) put("channels", channels.toString())
+            if (bitDepth > 0) put("bitsPerSample", bitDepth.toString())
+            if (durationMs > 0L) {
+                put("duration", durationMs.toString())
+                put("durationMs", durationMs.toString())
+                put("isLiveStream", "false")
+            } else if (isLive) {
+                put("duration", "0")
+                put("isLiveStream", "true")
+            }
+        }
+        _currentTrack.value = cur.copy(metadata = updatedMeta)
+    }
 
     fun setTrackList(tracks: List<AudioFile>) {
         originalQueueOrder = tracks
@@ -525,6 +588,21 @@ object PlayerController {
         }
     }
 
+    fun resetState() {
+        _libraryTracks.value = emptyList()
+        _currentTrack.value = null
+        _trackList.value = emptyList()
+        _currentIndex.value = -1
+        _isShuffleEnabled.value = false
+        _repeatMode.value = RepeatMode.OFF
+        _favoritePaths.value = emptySet()
+        _playlists.value = emptyList()
+        originalQueueOrder = emptyList()
+        pausedTrackPath = null
+        pausedPositionMs = 0L
+        hasRestoredFromDb = false
+    }
+
     suspend fun restoreFromDb(context: Context, forceRefresh: Boolean = false) {
         // Activity re-creation (rotation) must not re-read the whole library and
         // must not reset the current track/queue.
@@ -585,6 +663,17 @@ object PlayerController {
     }
 
     fun seekTo(positionMs: Long): Boolean {
+        val cur = _currentTrack.value
+        if (cur != null) {
+            val isLive = cur.metadata["isLiveStream"] == "true"
+            val dur = GlobalUtils.getCurrentTrackDurationMs()
+                .takeIf { it > 0 }
+                ?: cur.metadata["duration"]?.toLongOrNull()
+                ?: 0L
+            if (isLive || (com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(cur.path) && dur <= 0L)) {
+                return false
+            }
+        }
         pausedPositionMs = positionMs
         return GlobalUtils.seekTo(positionMs)
     }

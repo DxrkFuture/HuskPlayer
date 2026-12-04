@@ -1,33 +1,33 @@
 package com.dxrkfuture.usbhuskplayer.ui.theme
 
-import android.os.Build
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFFC4B5FD),
-    onPrimary = Color(0xFF281B52),
-    primaryContainer = Color(0xFF3E316A),
-    onPrimaryContainer = Color(0xFFE7DEFF),
-    secondary = Color(0xFFBDC2D6),
-    onSecondary = Color(0xFF272C3D),
-    secondaryContainer = Color(0xFF34394B),
-    onSecondaryContainer = Color(0xFFDDE2F6),
+    primary = HuskAccentDark,
+    onPrimary = HuskOnAccentDark,
+    primaryContainer = Color(0xFF252833),
+    onPrimaryContainer = Color(0xFFF4F5F8),
+    secondary = Color(0xFFB4B7C5),
+    onSecondary = Color(0xFF181A20),
+    secondaryContainer = Color(0xFF20222A),
+    onSecondaryContainer = Color(0xFFE2E4EC),
     tertiary = HiResAmberDark,
-    onTertiary = Color(0xFF422C00),
+    onTertiary = Color(0xFF3A2600),
     background = HuskDarkBg,
-    onBackground = Color(0xFFE6E6EC),
+    onBackground = HuskSoftWhite,
     surface = HuskDarkBg,
-    onSurface = Color(0xFFE6E6EC),
+    onSurface = HuskSoftWhite,
     surfaceVariant = HuskDarkContainerHigh,
-    onSurfaceVariant = Color(0xFFA0A3B1),
+    onSurfaceVariant = HuskMutedText,
     surfaceDim = HuskDarkSurfaceDim,
     surfaceBright = HuskDarkContainerHighest,
     surfaceContainerLowest = HuskDarkSurfaceDim,
@@ -36,44 +36,64 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainerHigh = HuskDarkContainerHigh,
     surfaceContainerHighest = HuskDarkContainerHighest,
     outline = HuskDarkOutline,
-    outlineVariant = HuskDarkOutlineVariant
+    outlineVariant = HuskDarkOutlineVariant,
+    error = Color(0xFFFF5C6C),
+    onError = Color(0xFF2B0007),
+    errorContainer = Color(0xFF3D141B),
+    onErrorContainer = Color(0xFFFFD9DD)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
+    primary = HuskAccentLight,
+    onPrimary = HuskOnAccentLight,
+    primaryContainer = Color(0xFFE6E8EF),
+    onPrimaryContainer = Color(0xFF14151A),
+    secondary = Color(0xFF5A5E6B),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFECEEF4),
+    onSecondaryContainer = Color(0xFF1A1C23),
+    tertiary = HiResAmberLight,
+    onTertiary = Color.White,
+    background = HuskLightBg,
+    onBackground = Color(0xFF111216),
+    surface = HuskLightBg,
+    onSurface = Color(0xFF111216),
+    surfaceVariant = HuskLightContainerHigh,
+    onSurfaceVariant = Color(0xFF686C7A),
+    surfaceDim = HuskLightSurfaceDim,
+    surfaceBright = HuskLightCard,
+    surfaceContainerLowest = HuskLightCard,
+    surfaceContainerLow = HuskLightContainer,
+    surfaceContainer = HuskLightContainer,
+    surfaceContainerHigh = HuskLightContainerHigh,
+    surfaceContainerHighest = HuskLightContainerHighest,
+    outline = HuskLightOutline,
+    outlineVariant = HuskLightOutlineVariant,
+    error = Color(0xFFD92D43),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFE5E8),
+    onErrorContainer = Color(0xFF4F0511)
 )
 
 @Composable
 fun AlsaPlayerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) {
-                // Keep Material You accents, enforce layered tinted dark surfaces
-                dynamicDarkColorScheme(context).copy(
-                    background = HuskDarkBg,
-                    surface = HuskDarkBg,
-                    surfaceDim = HuskDarkSurfaceDim,
-                    surfaceBright = HuskDarkContainerHighest,
-                    surfaceContainerLowest = HuskDarkSurfaceDim,
-                    surfaceContainerLow = HuskDarkCard,
-                    surfaceContainer = HuskDarkContainer,
-                    surfaceContainerHigh = HuskDarkContainerHigh,
-                    surfaceContainerHighest = HuskDarkContainerHighest,
-                    outlineVariant = HuskDarkOutlineVariant
-                )
-            } else {
-                dynamicLightColorScheme(context)
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
         }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
     }
 
     MaterialTheme(

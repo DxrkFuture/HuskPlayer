@@ -17,34 +17,46 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.annotation.StringRes
+import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -54,6 +66,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
@@ -62,22 +75,39 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
 import com.dxrkfuture.usbhuskplayer.Utils.AppSettings
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
+import com.dxrkfuture.usbhuskplayer.Utils.BackupManager
 import com.dxrkfuture.usbhuskplayer.Utils.DebugModule
+import com.dxrkfuture.usbhuskplayer.Utils.DspChainManager
+import com.dxrkfuture.usbhuskplayer.Utils.DspManager
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PermissionUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.UsbAudioManager
 import com.dxrkfuture.usbhuskplayer.Utils.logDebug
 import com.dxrkfuture.usbhuskplayer.Utils.logError
-import com.dxrkfuture.usbhuskplayer.Utils.DspChainManager
+import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
 import com.dxrkfuture.usbhuskplayer.ui.theme.AlsaPlayerTheme
+import com.dxrkfuture.usbhuskplayer.ui.theme.CoverPalette
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkCard
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkContainer
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkContainerHigh
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkContainerHighest
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskSoftWhite
+import com.dxrkfuture.usbhuskplayer.ui.theme.LocalDynamicAccent
+import com.dxrkfuture.usbhuskplayer.ui.theme.extractCoverPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageManager.wrapActivityBaseContext(newBase))
+    }
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -120,7 +150,10 @@ class MainActivity : ComponentActivity() {
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     applicationContext,
-                                    "USB ЦАП отключён — пауза",
+                                    AppLanguageManager.getString(
+                                        applicationContext,
+                                        R.string.usb_dac_disconnected_paused
+                                    ),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -180,7 +213,8 @@ class MainActivity : ComponentActivity() {
 
     private fun openUsbAndPrepareNative(device: UsbDevice, showToast: Boolean = true) {
         val deviceId = "usb_${device.vendorId.toString(16)}_${device.productId.toString(16)}"
-        val deviceName = "${device.manufacturerName ?: "Unknown"} ${device.productName ?: "USB Device"}".trim()
+        val locCtx = AppLanguageManager.localizedContext(applicationContext)
+        val deviceName = "${device.manufacturerName ?: locCtx.getString(R.string.device_usb_unknown)} ${device.productName ?: locCtx.getString(R.string.device_usb_generic)}".trim()
 
         val previousDeviceId = GlobalUtils.getCurrentDeviceId()
         val alreadyAnnounced = (announcedDeviceId == deviceId)
@@ -213,7 +247,11 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
                             applicationContext,
-                            "USB Husk Audio Core: $deviceName",
+                            AppLanguageManager.getString(
+                                applicationContext,
+                                R.string.usb_dac_connected_toast,
+                                deviceName
+                            ),
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -239,14 +277,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppLanguageManager.syncFromAppCompat(this)
         checkConnectedUsbDevices()
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLanguageManager.syncFromAppCompat(this)
         DebugModule.getInstance().initialize(applicationContext)
         GlobalUtils.initDatabase(applicationContext)
+        BackupManager.startAutoBackupObserver(applicationContext)
         DspChainManager.initialize(applicationContext)
         lifecycleScope.launch {
             GlobalUtils.loadSavedSettings()
@@ -317,13 +358,18 @@ class MainActivity : ComponentActivity() {
 
 // ─── Navigation items ─────────────────────────────────────────────────────────
 
-private data class NavItem(val tab: NavTab, val icon: ImageVector, val label: String)
+private data class NavItem(
+    val tab: NavTab,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    @StringRes val labelRes: Int
+)
 
 private val navItems = listOf(
-    NavItem(NavTab.LIBRARY, Icons.Default.LibraryMusic, "Библиотека"),
-    NavItem(NavTab.SEARCH, Icons.Default.Search, "Поиск"),
-    NavItem(NavTab.PROCESSING, Icons.Default.GraphicEq, "Обработка"),
-    NavItem(NavTab.SETTINGS, Icons.Default.Settings, "Настройки")
+    NavItem(NavTab.LIBRARY, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, R.string.nav_library),
+    NavItem(NavTab.SEARCH, Icons.Filled.Search, Icons.Outlined.Search, R.string.nav_search),
+    NavItem(NavTab.PROCESSING, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq, R.string.nav_processing),
+    NavItem(NavTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings, R.string.nav_settings)
 )
 
 // ─── Root composable ──────────────────────────────────────────────────────────
@@ -338,15 +384,36 @@ fun HuskPlayerApp() {
     var startDestination by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        if (startDestination != null) return@LaunchedEffect
         startDestination = try {
             val settings = withContext(Dispatchers.IO) { db.appSettingsDao().getSettings() }
             val hasTracks = withContext(Dispatchers.IO) {
                 db.audioMetadataDao().getAllAudioFilesByName().isNotEmpty()
             }
             if (settings == null || !hasTracks) {
-                Routes.SETUP
+                if (BackupManager.hasAutoBackup(context)) {
+                    val restored = BackupManager.restoreFromBackupFolder(context)
+                    if (restored.isSuccess) {
+                        val summary = restored.getOrNull()
+                        Toast.makeText(
+                            context,
+                            AppLanguageManager.getString(
+                                context,
+                                R.string.backup_auto_restored_toast,
+                                summary?.tracksCount ?: 0
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                        Routes.MAIN
+                    } else {
+                        Routes.SETUP
+                    }
+                } else {
+                    Routes.SETUP
+                }
             } else {
                 PlayerController.restoreFromDb(context)
+                BackupManager.scheduleAutoBackup(context)
                 Routes.MAIN
             }
         } catch (e: Exception) {
@@ -384,7 +451,7 @@ private fun MainScaffold(
     val currentRoute = backStackEntry?.destination?.route
     val activeTab = NavTab.fromRoute(currentRoute)
 
-    val showChrome = startDestination != null && currentRoute != Routes.SETUP
+    val showChrome = currentRoute != Routes.SETUP
 
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isLandscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
@@ -398,6 +465,7 @@ private fun MainScaffold(
     val expandProgress = remember { Animatable(savedExpandTarget) }
     var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
+    var miniPlayerBottomPx by remember { mutableFloatStateOf(0f) }
     val hasTrack = currentTrack != null
 
     LaunchedEffect(hasTrack) {
@@ -477,7 +545,25 @@ private fun MainScaffold(
             currentTrack != null &&
             !(isLandscape && isImeVisible && currentRoute == Routes.SEARCH)
 
-    val bottomPadding = if (showMiniPlayer) 88.dp else 16.dp
+    val bottomPadding = if (showMiniPlayer) 96.dp else 16.dp
+
+    var coverPalette by remember { mutableStateOf(CoverPalette()) }
+    LaunchedEffect(currentTrack?.path) {
+        val tr = currentTrack
+        coverPalette = if (tr == null) {
+            CoverPalette()
+        } else {
+            val thumb = withContext(Dispatchers.IO) {
+                ImageUtils.getCoverThumbnail(context, tr.path, tr.metadata["coverPath"])
+            }
+            extractCoverPalette(thumb)
+        }
+    }
+    val animatedAccent by animateColorAsState(
+        targetValue = coverPalette.accent,
+        animationSpec = tween(durationMillis = 500),
+        label = "globalDynamicAccent"
+    )
 
     fun navigateToTab(tab: NavTab) {
         if (activeTab == tab) {
@@ -516,7 +602,10 @@ private fun MainScaffold(
 
     fun onSetupComplete() {
         scope.launch {
-            PlayerController.restoreFromDb(context)
+            GlobalUtils.loadSavedSettings()
+            DspManager.loadAndApplySavedDsp(context)
+            DspChainManager.reloadFromDb(context)
+            PlayerController.restoreFromDb(context, forceRefresh = true)
             navController.navigate(Routes.MAIN) {
                 popUpTo(Routes.SETUP) { inclusive = true }
             }
@@ -536,27 +625,88 @@ private fun MainScaffold(
         }
     }
 
-    CompositionLocalProvider(LocalBottomContentPadding provides bottomPadding) {
+    val isSheetVisible by remember {
+        derivedStateOf { expandProgress.value > 0.001f || expandProgress.isRunning }
+    }
+    val isSheetBackEnabled by remember {
+        derivedStateOf { expandProgress.value > 0.05f }
+    }
+    val sheetCornerShape = remember { RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) }
+
+    val isDark = isSystemInDarkTheme()
+    val baseScheme = MaterialTheme.colorScheme
+    val amoledBase = Color(0xFF0A0B0E)
+    val tintedColorScheme = if (isDark && currentTrack != null) {
+        baseScheme.copy(
+            background = lerp(amoledBase, animatedAccent, 0.045f),
+            surface = lerp(amoledBase, animatedAccent, 0.045f),
+            surfaceContainerLowest = lerp(Color(0xFF07080B), animatedAccent, 0.04f),
+            surfaceContainerLow = lerp(HuskDarkCard, animatedAccent, 0.05f),
+            surfaceContainer = lerp(HuskDarkContainer, animatedAccent, 0.055f),
+            surfaceContainerHigh = lerp(HuskDarkContainerHigh, animatedAccent, 0.06f),
+            surfaceContainerHighest = lerp(HuskDarkContainerHighest, animatedAccent, 0.06f),
+            primaryContainer = lerp(Color(0xFF23252E), animatedAccent, 0.14f)
+        )
+    } else {
+        baseScheme
+    }
+    val navSelectedColor = if (isDark) {
+        lerp(HuskSoftWhite, animatedAccent, 0.45f)
+    } else {
+        baseScheme.onBackground
+    }
+
+    MaterialTheme(
+        colorScheme = tintedColorScheme,
+        typography = MaterialTheme.typography
+    ) {
+        CompositionLocalProvider(
+            LocalBottomContentPadding provides bottomPadding,
+            LocalDynamicAccent provides animatedAccent
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .onSizeChanged { containerHeightPx = it.height.toFloat() }
         ) {
             if (!showChrome) {
                 // Fullscreen routes: SETUP
                 navHostContent(deviceId)
             } else if (isLandscape) {
-                Row(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val s = 1f - expandProgress.value.coerceIn(0f, 1f) * 0.03f
+                            scaleX = s
+                            scaleY = s
+                        }
+                ) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = MaterialTheme.colorScheme.background
                     ) {
                         Spacer(Modifier.weight(1f))
                         navItems.forEach { item ->
+                            val isSelected = activeTab == item.tab
+                            val label = stringResource(item.labelRes)
                             NavigationRailItem(
-                                selected = activeTab == item.tab,
+                                selected = isSelected,
                                 onClick = { navigateToTab(item.tab) },
-                                icon = { Icon(item.icon, item.label) },
-                                label = { Text(item.label) }
+                                icon = {
+                                    Icon(
+                                        if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                        label
+                                    )
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    indicatorColor = Color.Transparent,
+                                    selectedIconColor = navSelectedColor,
+                                    selectedTextColor = navSelectedColor,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f)
+                                )
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -565,7 +715,10 @@ private fun MainScaffold(
                         deviceId = deviceId,
                         showMiniPlayer = showMiniPlayer,
                         onExpandPlayer = { expandPlayer() },
-                        onMiniPlayerPlaced = { miniPlayerTopPx = it },
+                        onMiniPlayerPlaced = { top, bottom ->
+                            miniPlayerTopPx = top
+                            miniPlayerBottomPx = bottom
+                        },
                         onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
                         onPlayerVerticalDragEnd = { onMiniPlayerVerticalDragEnd(it) },
                         modifier = Modifier
@@ -582,12 +735,23 @@ private fun MainScaffold(
                     }
                 }
             } else {
-                Column(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val s = 1f - expandProgress.value.coerceIn(0f, 1f) * 0.03f
+                            scaleX = s
+                            scaleY = s
+                        }
+                ) {
                     MainContentOverlay(
                         deviceId = deviceId,
                         showMiniPlayer = showMiniPlayer,
                         onExpandPlayer = { expandPlayer() },
-                        onMiniPlayerPlaced = { miniPlayerTopPx = it },
+                        onMiniPlayerPlaced = { top, bottom ->
+                            miniPlayerTopPx = top
+                            miniPlayerBottomPx = bottom
+                        },
                         onPlayerVerticalDrag = { onMiniPlayerVerticalDrag(it) },
                         onPlayerVerticalDragEnd = { onMiniPlayerVerticalDragEnd(it) },
                         modifier = Modifier
@@ -601,16 +765,37 @@ private fun MainScaffold(
                     ) {
                         navHostContent(deviceId)
                     }
+                    HairlineDivider()
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        containerColor = MaterialTheme.colorScheme.background,
                         tonalElevation = 0.dp
                     ) {
                         navItems.forEach { item ->
+                            val isSelected = activeTab == item.tab
+                            val label = stringResource(item.labelRes)
                             NavigationBarItem(
-                                selected = activeTab == item.tab,
+                                selected = isSelected,
                                 onClick = { navigateToTab(item.tab) },
-                                icon = { Icon(item.icon, item.label) },
-                                label = { Text(item.label) }
+                                icon = {
+                                    Icon(
+                                        if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                        label,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = Color.Transparent,
+                                    selectedIconColor = navSelectedColor,
+                                    selectedTextColor = navSelectedColor,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f)
+                                )
                             )
                         }
                     }
@@ -618,14 +803,8 @@ private fun MainScaffold(
             }
 
             // ── Interactive player sheet over the whole UI ────────────────────
-            if (hasTrack && (expandProgress.value > 0.001f || expandProgress.isRunning)) {
-                val progress = expandProgress.value.coerceIn(0f, 1f)
-                val collapsedY = playerDragRange()
-                val currentTranslationY = collapsedY * (1f - progress)
-                val sheetAlpha = (progress / 0.25f).coerceIn(0f, 1f)
-                val cornerDp = ((1f - progress) * 20f).dp
-
-                BackHandler(enabled = progress > 0.05f) {
+            if (hasTrack && isSheetVisible) {
+                BackHandler(enabled = isSheetBackEnabled) {
                     collapsePlayer()
                 }
 
@@ -633,53 +812,76 @@ private fun MainScaffold(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(10f)
-                        .graphicsLayer {
-                            translationY = currentTranslationY
-                            alpha = sheetAlpha
-                            shape = RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
-                            clip = true
-                        }
-                        .pointerInput(collapsedY) {
-                            val dragRange = collapsedY.coerceAtLeast(1f)
-                            val velocityTracker = VelocityTracker()
-                            var dragStartProgress = 1f
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    velocityTracker.resetTracking()
-                                    dragStartProgress = expandProgress.value
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val deltaProgress = -dragAmount / dragRange
-                                    scope.launch {
-                                        expandProgress.snapTo(
-                                            (expandProgress.value + deltaProgress).coerceIn(0f, 1f)
-                                        )
-                                    }
-                                },
-                                onDragEnd = {
-                                    settlePlayerSheet(
-                                        dragStartProgress,
-                                        velocityTracker.calculateVelocity().y,
-                                        dragRange
-                                    )
-                                },
-                                onDragCancel = {
-                                    settlePlayerSheet(dragStartProgress, 0f, dragRange)
+                        .drawWithContent {
+                            val progress = expandProgress.value.coerceIn(0f, 1f)
+                            val clipBottom = if (containerHeightPx > 0f && miniPlayerBottomPx > 0f && progress < 0.995f) {
+                                (miniPlayerBottomPx + (containerHeightPx - miniPlayerBottomPx) * progress)
+                                    .coerceIn(0f, size.height)
+                            } else {
+                                size.height
+                            }
+                            if (clipBottom < size.height) {
+                                clipRect(0f, 0f, size.width, clipBottom) {
+                                    this@drawWithContent.drawContent()
                                 }
-                            )
+                            } else {
+                                drawContent()
+                            }
                         }
                 ) {
-                    ExpandedPlayer(
-                        deviceId = deviceId,
-                        onDismiss = { collapsePlayer() },
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.systemBars)
-                    )
+                            .graphicsLayer {
+                                val progress = expandProgress.value.coerceIn(0f, 1f)
+                                translationY = playerDragRange() * (1f - progress)
+                                alpha = (progress / 0.16f).coerceIn(0f, 1f)
+                                shape = sheetCornerShape
+                                clip = progress < 0.995f
+                            }
+                            .pointerInput(Unit) {
+                                val velocityTracker = VelocityTracker()
+                                var dragStartProgress = 1f
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        velocityTracker.resetTracking()
+                                        dragStartProgress = expandProgress.value
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val deltaProgress = -dragAmount / playerDragRange()
+                                        scope.launch {
+                                            expandProgress.snapTo(
+                                                (expandProgress.value + deltaProgress).coerceIn(0f, 1f)
+                                            )
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        settlePlayerSheet(
+                                            dragStartProgress,
+                                            velocityTracker.calculateVelocity().y,
+                                            playerDragRange()
+                                        )
+                                    },
+                                    onDragCancel = {
+                                        settlePlayerSheet(dragStartProgress, 0f, playerDragRange())
+                                    }
+                                )
+                            }
+                    ) {
+                        ExpandedPlayer(
+                            deviceId = deviceId,
+                            onDismiss = { collapsePlayer() },
+                            contentAlphaProvider = {
+                                ((expandProgress.value.coerceIn(0f, 1f) - 0.18f) / 0.48f).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
+        }
         }
     }
 }
@@ -689,7 +891,7 @@ private fun MainContentOverlay(
     deviceId: String,
     showMiniPlayer: Boolean,
     onExpandPlayer: () -> Unit,
-    onMiniPlayerPlaced: (Float) -> Unit = {},
+    onMiniPlayerPlaced: (Float, Float) -> Unit = { _, _ -> },
     onPlayerVerticalDrag: (Float) -> Unit = {},
     onPlayerVerticalDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -704,14 +906,17 @@ private fun MainContentOverlay(
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Box(
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    onMiniPlayerPlaced(coords.positionInRoot().y)
-                }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val top = coords.positionInRoot().y
+                        onMiniPlayerPlaced(top, top + coords.size.height.toFloat())
+                    }
             ) {
                 MiniPlayer(
                     deviceId = deviceId,
                     onExpand = onExpandPlayer,
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    modifier = Modifier.padding(bottom = 2.dp),
                     onVerticalDrag = onPlayerVerticalDrag,
                     onVerticalDragEnd = onPlayerVerticalDragEnd
                 )

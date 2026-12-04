@@ -1,8 +1,14 @@
 package com.dxrkfuture.usbhuskplayer.Utils
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import com.dxrkfuture.usbhuskplayer.streaming.StreamHttpClients
+import com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
 
 object ImageUtils {
@@ -12,6 +18,8 @@ object ImageUtils {
     private const val PLAYER_SIZE = 400     // для плеера
     private const val DETAIL_SIZE = 800     // для детального просмотра
 
+    private val remoteCoverCache = LruCache<String, Bitmap>(64)
+
     // Функция для получения обложки с указанием размера
     suspend fun getCoverBitmap(
         context: Context,
@@ -19,8 +27,15 @@ object ImageUtils {
         coverPath: String?,
         coverMimeType: String? = null,
         targetSize: Int = PLAYER_SIZE  // По умолчанию размер для плеера
-    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    ): Bitmap? = withContext(Dispatchers.IO) {
         return@withContext try {
+            if (!coverPath.isNullOrBlank() &&
+                (coverPath.startsWith("http://", ignoreCase = true) ||
+                    coverPath.startsWith("https://", ignoreCase = true))
+            ) {
+                return@withContext loadRemoteCoverBitmap(coverPath, targetSize)
+            }
+
             // Пытаемся загрузить из файла с нужным размером
             coverPath?.let { path ->
                 val file = File(path)
@@ -31,17 +46,18 @@ object ImageUtils {
                     null
                 }
             } ?: run {
+                if (isNetworkStreamUrl(audioPath)) {
+                    return@run null
+                }
                 // Если нет файла, пытаемся получить из аудиофайла
                 val coverBytes = NativeAudioPlayer.nativeGetCoverArt(audioPath)
                 if (coverBytes != null && coverBytes.isNotEmpty()) {
-                    // Создаем Bitmap и сразу сжимаем
-                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(
+                    val bitmap = BitmapFactory.decodeByteArray(
                         coverBytes,
                         0,
                         coverBytes.size
                     )
                     if (bitmap != null) {
-                        // Масштабируем до нужного размера
                         scaleBitmapToSize(bitmap, targetSize)
                     } else {
                         null
@@ -51,6 +67,28 @@ object ImageUtils {
                 }
             }
         } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun loadRemoteCoverBitmap(url: String, targetSize: Int): Bitmap? {
+        val cacheKey = "$url#$targetSize"
+        remoteCoverCache.get(cacheKey)?.let { return it }
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "HuskPlayer/1.0")
+                .get()
+                .build()
+            StreamHttpClients.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bytes = resp.body?.bytes() ?: return null
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                val scaled = scaleBitmapToSize(bmp, targetSize)
+                remoteCoverCache.put(cacheKey, scaled)
+                scaled
+            }
+        } catch (_: Exception) {
             null
         }
     }

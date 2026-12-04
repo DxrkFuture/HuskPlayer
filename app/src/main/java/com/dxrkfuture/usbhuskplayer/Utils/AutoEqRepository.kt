@@ -1,6 +1,7 @@
 package com.dxrkfuture.usbhuskplayer.Utils
 
 import android.content.Context
+import com.dxrkfuture.usbhuskplayer.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -41,7 +42,7 @@ object AutoEqRepository {
         RegexOption.IGNORE_CASE
     )
 
-    private fun httpGetFromMirrors(relativePath: String): String {
+    private fun httpGetFromMirrors(context: Context, relativePath: String): String {
         val cleanRel = relativePath.trimStart('/').replace(" ", "%20")
         val urls = listOf("$RAW_BASE/$cleanRel", "$CDN_BASE/$cleanRel")
         var lastError: Exception? = null
@@ -59,7 +60,9 @@ object AutoEqRepository {
                     if (code in 200..299) {
                         return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }
-                    lastError = IllegalStateException("HTTP $code для $urlStr")
+                    lastError = IllegalStateException(
+                        AppLanguageManager.getString(context, R.string.autoeq_http_error, code, urlStr)
+                    )
                 } finally {
                     conn.disconnect()
                 }
@@ -67,7 +70,9 @@ object AutoEqRepository {
                 lastError = e
             }
         }
-        throw lastError ?: IllegalStateException("Не удалось загрузить $cleanRel")
+        throw lastError ?: IllegalStateException(
+            AppLanguageManager.getString(context, R.string.autoeq_download_error, cleanRel)
+        )
     }
 
     suspend fun ensureIndexLoaded(
@@ -80,7 +85,7 @@ object AutoEqRepository {
             return@withContext existingCount
         }
 
-        val md = httpGetFromMirrors("INDEX.md")
+        val md = httpGetFromMirrors(context, "INDEX.md")
         val parsed = ArrayList<AutoEqEntryEntity>(5000)
 
         md.lineSequence().forEach { line ->
@@ -102,7 +107,9 @@ object AutoEqRepository {
         }
 
         if (parsed.isEmpty()) {
-            throw IllegalStateException("Не удалось разобрать список моделей из INDEX.md (длина ${md.length})")
+            throw IllegalStateException(
+                AppLanguageManager.getString(context, R.string.autoeq_index_parse_error, md.length)
+            )
         }
 
         dao.clearIndex()
@@ -143,8 +150,8 @@ object AutoEqRepository {
             val csvRel = "${entry.path}/$modelSlug.csv"
             val eqRel = "${entry.path}/${modelSlug}%20ParametricEQ.txt"
 
-            csvText = cached?.csvData ?: httpGetFromMirrors(csvRel)
-            eqText = cached?.parametricEqText ?: runCatching { httpGetFromMirrors(eqRel) }.getOrDefault("")
+            csvText = cached?.csvData ?: httpGetFromMirrors(context, csvRel)
+            eqText = cached?.parametricEqText ?: runCatching { httpGetFromMirrors(context, eqRel) }.getOrDefault("")
 
             dao.saveCache(
                 AutoEqCacheEntity(

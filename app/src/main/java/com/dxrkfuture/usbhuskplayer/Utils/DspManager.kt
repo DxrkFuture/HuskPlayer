@@ -1,6 +1,7 @@
 package com.dxrkfuture.usbhuskplayer.Utils
 
 import android.content.Context
+import com.dxrkfuture.usbhuskplayer.R
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +83,12 @@ object DspManager {
 
     fun curveToJson(curve: List<FreqPointDto>): String = gson.toJson(curve)
 
+    fun resetState() {
+        val clean = DspUiState()
+        _state.value = clean
+        pushAllToNative(clean)
+    }
+
     suspend fun loadAndApplySavedDsp(context: Context) = withContext(Dispatchers.IO) {
         try {
             val db = AppDatabase.getDatabase(context)
@@ -116,7 +123,7 @@ object DspManager {
 
         NativeAudioPlayer.nativeSetEqualizer(
             enabled     = st.eqEnabled,
-            profileName = s.activeProfile?.name ?: "Ручной EQ",
+            profileName = s.activeProfile?.name ?: "Manual EQ",
             freqs       = freqs,
             gainsDb     = gains,
             qFactors    = qs,
@@ -196,7 +203,7 @@ object DspManager {
         val db = AppDatabase.getDatabase(context)
         val entity = EqProfileEntity(
             id = overwriteId ?: 0L,
-            name = name.trim().ifEmpty { "Мой профиль" },
+            name = name.trim().ifEmpty { AppLanguageManager.getString(context, R.string.autoeq_default_profile_name) },
             preampDb = preampDb,
             bandsJson = bandsToJson(bands),
             sourceHeadphone = sourceHeadphone,

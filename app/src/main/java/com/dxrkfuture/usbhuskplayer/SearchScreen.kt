@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -12,6 +13,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -36,15 +39,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.SearchHistoryEntity
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskScreenHeader
+import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberDark
+import com.dxrkfuture.usbhuskplayer.ui.theme.HiResAmberLight
+import com.dxrkfuture.usbhuskplayer.ui.theme.LocalDynamicAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,31 +121,46 @@ fun SearchScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        if (!compactLandscapeIme) {
+            HuskScreenHeader(title = stringResource(R.string.search_title))
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = 16.dp,
-                    vertical = if (compactLandscapeIme) 4.dp else 10.dp
+                    horizontal = 20.dp,
+                    vertical = if (compactLandscapeIme) 4.dp else 6.dp
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
+            TextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Поиск в библиотеке") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
+                placeholder = {
+                    Text(
+                        stringResource(R.string.search_placeholder),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Default.Clear, "Очистить")
+                            Icon(Icons.Default.Clear, stringResource(R.string.common_clear))
                         }
                     }
                 },
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(14.dp),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
@@ -144,11 +169,12 @@ fun SearchScreen(
                         keyboardController?.hide()
                     }
                 ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent
                 )
             )
         }
@@ -171,7 +197,7 @@ fun SearchScreen(
                     ) {
                         if (compactLandscapeIme && searchHistory.isNotEmpty()) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(searchHistory, key = { it.query }) { entry ->
@@ -189,12 +215,12 @@ fun SearchScreen(
                                 Icon(
                                     Icons.Default.Search,
                                     null,
-                                    Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
+                                    Modifier.size(44.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "Ищи по названию, исполнителю, альбому",
+                                    stringResource(R.string.search_empty_hint),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                                 )
@@ -205,13 +231,13 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Недавние запросы",
+                            stringResource(R.string.search_recent_title),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = {
@@ -220,34 +246,28 @@ fun SearchScreen(
                                 searchHistory = emptyList()
                             }
                         }) {
-                            Text("Очистить")
+                            Text(stringResource(R.string.common_clear))
                         }
                     }
                     LazyColumn(
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(bottom = bottomPadding),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(searchHistory, key = { it.query }) { entry ->
+                        itemsIndexed(searchHistory, key = { _, it -> it.query }) { index, entry ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { query = entry.query }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     Icons.Default.History,
                                     null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(14.dp))
                                 Text(
                                     entry.query,
                                     style = MaterialTheme.typography.bodyLarge,
@@ -266,11 +286,14 @@ fun SearchScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.Clear,
-                                        "Удалить из истории",
+                                        stringResource(R.string.search_delete_history),
                                         modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                     )
                                 }
+                            }
+                            if (index < searchHistory.lastIndex) {
+                                HairlineDivider(startIndent = 52.dp, endIndent = 20.dp)
                             }
                         }
                     }
@@ -285,7 +308,7 @@ fun SearchScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Ничего не найдено",
+                    stringResource(R.string.search_no_results),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                 )
@@ -299,13 +322,13 @@ fun SearchScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        "Найдено: ${results.size}",
+                        stringResource(R.string.search_found_count, results.size),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(results, key = { it.path }) { track ->
@@ -324,21 +347,15 @@ fun SearchScreen(
 
             isLandscape -> {
                 Text(
-                    "${results.size} треков",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    stringResource(R.string.common_tracks_count, results.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        top = 0.dp,
-                        end = 12.dp,
-                        bottom = bottomPadding
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(results, key = { it.path }) { track ->
                         LotusTrackRow(
@@ -353,28 +370,25 @@ fun SearchScreen(
 
             else -> {
                 Text(
-                    "${results.size} треков",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    stringResource(R.string.common_tracks_count, results.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        top = 0.dp,
-                        end = 12.dp,
-                        bottom = bottomPadding
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    contentPadding = PaddingValues(bottom = bottomPadding)
                 ) {
-                    items(results, key = { it.path }) { track ->
+                    itemsIndexed(results, key = { _, t -> t.path }) { index, track ->
                         LotusTrackRow(
                             track = track,
                             isActive = currentTrack?.path == track.path,
                             deviceId = deviceId,
                             onClick = { selectTrackFromSearch(track) }
                         )
+                        if (index < results.lastIndex) {
+                            HairlineDivider(startIndent = 84.dp, endIndent = 20.dp)
+                        }
                     }
                 }
             }
@@ -400,70 +414,79 @@ private fun CompactSearchCard(
 
     val sampleRate = track.metadata["sampleRate"]?.toIntOrNull() ?: 0
     val bitDepth = track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
+    val qualityLabel = remember(sampleRate, bitDepth, track.extension) {
+        formatTrackQualityMicroText(sampleRate, bitDepth, track.extension)
+    }
+    val isTrueHiRes = remember(sampleRate, bitDepth, track.extension) {
+        isHiResTrack(sampleRate, bitDepth, track.extension)
+    }
+    val hiResColor = if (isSystemInDarkTheme()) HiResAmberDark else HiResAmberLight
+    val activeAccent = LocalDynamicAccent.current
 
-    Surface(
+    Row(
         modifier = Modifier
             .width(236.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        else MaterialTheme.colorScheme.surfaceContainerLow
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                if (cover != null) {
-                    Image(
-                        bitmap = cover!!.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.MusicNote,
-                        null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    track.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee()
+            if (cover != null) {
+                Image(
+                    bitmap = cover!!.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
                 )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+            } else {
+                Icon(
+                    Icons.Default.MusicNote,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                track.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (isActive) activeAccent
+                else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.basicMarquee()
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    displayArtist(track.metadata["artist"]),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (qualityLabel != null) {
                     Text(
-                        track.metadata["artist"] ?: "Неизвестный",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        text = " · $qualityLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = if (isTrueHiRes) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isTrueHiRes) hiResColor
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                        maxLines = 1
                     )
-                    if (sampleRate > 0 || bitDepth > 0) {
-                        QualityChip(sampleRate, bitDepth)
-                    }
                 }
             }
         }

@@ -271,6 +271,7 @@ bool AudioOutput::openLibUsb() {
         if (pipe_is_running && same_format) {
             LOGI("openLibUsb: pipe already running, format unchanged (alt=%d, %d Hz)",
                  fmt->alt_setting, fmt->sample_rate);
+            usbDriver_->setPrebufferMs(config_.prebufferMs > 0 ? config_.prebufferMs : 40);
             usbDriver_->unmute();
             return true;
         }
@@ -316,6 +317,7 @@ bool AudioOutput::openLibUsb() {
     if (config_.bufferMs > 0) {
         usbDriver_->setBufferMs(config_.bufferMs);
     }
+    usbDriver_->setPrebufferMs(config_.prebufferMs > 0 ? config_.prebufferMs : 40);
 
     if (!usbDriver_->setup_transfers()) {
         LOGE("setup_transfers failed");
@@ -475,7 +477,7 @@ bool AudioOutput::openAAudio() {
         return false;
     }
 
-    int bufMs = (config_.bufferMs > 0) ? std::max(50, std::min(2000, config_.bufferMs)) : 500;
+    int bufMs = (config_.bufferMs > 0) ? std::max(50, std::min(4000, config_.bufferMs)) : 500;
     const size_t frameBytes = (size_t)aaudioFormat_.bytes_per_sample * (size_t)aaudioFormat_.channels;
     const size_t raw = (size_t)aaudioFormat_.sample_rate * frameBytes * (size_t)bufMs / 1000;
     const size_t block = frameBytes * 256;
@@ -494,8 +496,9 @@ bool AudioOutput::openAAudio() {
     aaudioFadeOutRemaining_.store(0, std::memory_order_relaxed);
     aaudioFadeOutTotal_.store(0, std::memory_order_relaxed);
 
+    int prebufMs = (config_.prebufferMs > 0) ? std::max(20, std::min(1500, config_.prebufferMs)) : 20;
     aaudioPrebufferBytes_.store(
-            (size_t)aaudioFormat_.sample_rate * frameBytes * 20 / 1000,
+            (size_t)aaudioFormat_.sample_rate * frameBytes * (size_t)prebufMs / 1000,
             std::memory_order_relaxed);
 
     aaudioRunning_.store(true, std::memory_order_release);

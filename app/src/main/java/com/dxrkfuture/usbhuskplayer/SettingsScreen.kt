@@ -3,13 +3,16 @@ package com.dxrkfuture.usbhuskplayer
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -40,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.dxrkfuture.usbhuskplayer.Utils.*
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskScreenHeader
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskSectionLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,86 +56,70 @@ import java.io.File
 fun SettingsScreen(
     onNavigatePlayer: () -> Unit,
     onNavigateContent: () -> Unit,
+    onNavigatePersonalization: () -> Unit,
     onNavigateAbout: () -> Unit,
-    onNavigateDebug: () -> Unit
+    onNavigateDebug: () -> Unit,
+    onNavigateBackup: () -> Unit
 ) {
     val bottomPadding = LocalBottomContentPadding.current
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Spacer(Modifier.height(8.dp))
-            SettingsGroup("Плеер") {
-                SettingsItem(
-                    icon = Icons.Default.Headset,
-                    title = "Плеер и аудио",
-                    subtitle = "Устройство, буфер, передискретизация",
-                    onClick = onNavigatePlayer
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-                SettingsItem(
-                    icon = Icons.Default.LibraryMusic,
-                    title = "Контент",
-                    subtitle = "Папки с музыкой",
-                    onClick = onNavigateContent
-                )
-            }
-            SettingsGroup("Приложение") {
-                SettingsItem(
-                    icon = Icons.Default.Info,
-                    title = "О приложении",
-                    subtitle = "Версия, разработчик, ссылки",
-                    onClick = onNavigateAbout
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-                SettingsItem(
-                    icon = Icons.Default.BugReport,
-                    title = "Отладка",
-                    subtitle = "Логирование, диагностика",
-                    onClick = onNavigateDebug
-                )
-            }
-            Spacer(Modifier.height(bottomPadding))
-        }
-    }
-}
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+    ) {
+        HuskScreenHeader(title = stringResource(R.string.settings_title))
 
-@Composable
-private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column {
-        Text(
-            title.uppercase(),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+        Spacer(Modifier.height(6.dp))
+
+        HuskSectionLabel(stringResource(R.string.settings_section_player))
+        SettingsItem(
+            icon = Icons.Default.Headset,
+            title = stringResource(R.string.settings_player_audio),
+            subtitle = stringResource(R.string.settings_player_audio_subtitle),
+            onClick = onNavigatePlayer
         )
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ),
-            elevation = CardDefaults.cardElevation(0.dp)
-        ) {
-            Column(content = content)
-        }
+        HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
+        SettingsItem(
+            icon = Icons.Default.LibraryMusic,
+            title = stringResource(R.string.settings_content),
+            subtitle = stringResource(R.string.settings_content_subtitle),
+            onClick = onNavigateContent
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        HuskSectionLabel(stringResource(R.string.settings_section_application))
+        SettingsItem(
+            icon = Icons.Default.Palette,
+            title = stringResource(R.string.settings_personalization),
+            subtitle = stringResource(R.string.settings_personalization_subtitle),
+            onClick = onNavigatePersonalization
+        )
+        HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
+        SettingsItem(
+            icon = Icons.Default.ImportExport,
+            title = stringResource(R.string.settings_backup),
+            subtitle = stringResource(R.string.settings_backup_subtitle),
+            onClick = onNavigateBackup
+        )
+        HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
+        SettingsItem(
+            icon = Icons.Default.Info,
+            title = stringResource(R.string.settings_about),
+            subtitle = stringResource(R.string.settings_about_subtitle),
+            onClick = onNavigateAbout
+        )
+        HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
+        SettingsItem(
+            icon = Icons.Default.BugReport,
+            title = stringResource(R.string.settings_debug),
+            subtitle = stringResource(R.string.settings_debug_subtitle),
+            onClick = onNavigateDebug
+        )
+
+        Spacer(Modifier.height(bottomPadding))
     }
 }
 
@@ -137,40 +128,189 @@ private fun SettingsItem(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                icon,
-                null,
-                Modifier.size(22.dp),
-                tint = iconTint
+        Icon(
+            icon,
+            null,
+            Modifier.size(22.dp),
+            tint = iconTint
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium
             )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowForwardIos,
-                null,
-                Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.padding(top = 1.dp)
             )
         }
+        Icon(
+            Icons.AutoMirrored.Filled.ArrowForwardIos,
+            null,
+            Modifier.size(13.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+        )
+    }
+}
+
+// ─── Personalization ──────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PersonalizationSettings(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val bottomPadding = LocalBottomContentPadding.current
+
+    val currentLanguage = remember(context) { AppLanguageManager.getCurrentLanguage(context) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+
+    val currentLanguageLabel = when (currentLanguage) {
+        AppLanguage.SYSTEM -> stringResource(R.string.language_system_default)
+        AppLanguage.ENGLISH -> stringResource(R.string.language_english_native)
+        AppLanguage.RUSSIAN -> stringResource(R.string.language_russian_native)
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = {
+                    Text(
+                        stringResource(R.string.settings_personalization),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Spacer(Modifier.height(4.dp))
+            HuskSectionLabel(stringResource(R.string.settings_language_section))
+
+            SettingsItem(
+                icon = Icons.Default.Language,
+                title = stringResource(R.string.settings_app_language),
+                subtitle = currentLanguageLabel,
+                onClick = { showLanguageDialog = true }
+            )
+
+            Spacer(Modifier.height(bottomPadding))
+        }
+    }
+
+    if (showLanguageDialog) {
+        val options = listOf(
+            Triple(
+                AppLanguage.SYSTEM,
+                stringResource(R.string.language_system_default),
+                stringResource(R.string.language_system_description)
+            ),
+            Triple(
+                AppLanguage.ENGLISH,
+                stringResource(R.string.language_english_native),
+                stringResource(R.string.language_english_description)
+            ),
+            Triple(
+                AppLanguage.RUSSIAN,
+                stringResource(R.string.language_russian_native),
+                stringResource(R.string.language_russian_description)
+            )
+        )
+
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            icon = {
+                Icon(
+                    Icons.Default.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(stringResource(R.string.settings_language_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    options.forEach { (language, title, subtitle) ->
+                        val selected = currentLanguage == language
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showLanguageDialog = false
+                                    if (language != currentLanguage) {
+                                        AppLanguageManager.setLanguage(context, language)
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    showLanguageDialog = false
+                                    if (language != currentLanguage) {
+                                        AppLanguageManager.setLanguage(context, language)
+                                    }
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showLanguageDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
     }
 }
 
@@ -227,7 +367,11 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
             }
             PlayerController.switchOutputDevice(device.id, context)
         }
-        val modeHint = if (device.id.startsWith("usb_")) "USB Husk Audio Core" else "Обычный режим"
+        val modeHint = if (device.id.startsWith("usb_")) {
+            AppLanguageManager.getString(context, R.string.settings_mode_usb_core)
+        } else {
+            AppLanguageManager.getString(context, R.string.device_system_short_desc)
+        }
         Toast.makeText(context, "$modeHint: ${device.name}", Toast.LENGTH_SHORT).show()
     }
 
@@ -239,7 +383,11 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
             savedBufferSize = clamped
             GlobalUtils.setBufferMs(clamped)
             if (showToast) {
-                Toast.makeText(context, "Буфер: $clamped мс", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    AppLanguageManager.getString(context, R.string.settings_buffer_toast, clamped),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -281,10 +429,18 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("Плеер и аудио") },
+                title = {
+                    Text(
+                        stringResource(R.string.settings_player_audio),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -298,301 +454,287 @@ fun PlayerAudioSettings(onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState())
         ) {
-            Spacer(Modifier.height(4.dp))
-
-            SectionTitle("Аудиоустройство")
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Text(
+                    stringResource(R.string.settings_audio_device),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { loadDevices() },
+                    enabled = !isLoadingDevices,
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    // Static card header — no duplicated DAC name
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isLoadingDevices) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
                         Icon(
-                            Icons.Default.Usb,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            Icons.Default.Refresh,
+                            stringResource(R.string.common_refresh),
+                            Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Выбор устройства",
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        IconButton(onClick = { loadDevices() }, enabled = !isLoadingDevices) {
-                            if (isLoadingDevices) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Refresh, "Обновить", Modifier.size(20.dp))
-                            }
-                        }
-                    }
-
-                    if (audioDevices.isEmpty() && !isLoadingDevices) {
-                        Text(
-                            "USB-устройства не найдены. Подключите ЦАП и нажмите обновить.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    audioDevices.forEach { device ->
-                        val isSelected = selectedDeviceId == device.id
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { selectDevice(device) }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { selectDevice(device) }
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    device.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    device.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
                 }
             }
 
-            SectionTitle("Буфер воспроизведения")
-            val bufferDirty = bufferInput.toIntOrNull()?.coerceIn(50, 2000) != savedBufferSize ||
-                    bufferInput != savedBufferSize.toString()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = bufferInput,
-                    onValueChange = { newVal ->
-                        if (newVal.all { it.isDigit() } && newVal.length <= 4) {
-                            bufferInput = newVal
-                        }
-                    },
-                    label = { Text("Размер буфера (мс, 50–2000)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            applyBuffer(showToast = true)
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                        }
-                    ),
-                    trailingIcon = {
-                        if (bufferDirty) {
-                            IconButton(
-                                onClick = {
-                                    applyBuffer(showToast = true)
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = "Применить",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged { state ->
-                            if (bufferHasFocus && !state.isFocused) {
-                                applyBuffer(showToast = false)
-                            }
-                            bufferHasFocus = state.isFocused
-                        },
-                    shape = RoundedCornerShape(12.dp)
+            if (audioDevices.isEmpty() && !isLoadingDevices) {
+                Text(
+                    stringResource(R.string.settings_no_usb_devices),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
             }
 
-            SectionTitle("Передискретизация")
-            Card(
-                onClick = { resamplingExpanded = !resamplingExpanded },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
-            ) {
+            audioDevices.forEachIndexed { index, device ->
+                val isSelected = selectedDeviceId == device.id
                 Row(
-                    Modifier.padding(16.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { selectDevice(device) }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Default.Tune,
-                        null,
-                        Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = if (device.id.startsWith("usb_")) Icons.Default.Usb else Icons.Default.Speaker,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Text("Настройки передискретизации", Modifier.weight(1f))
-                    Icon(
-                        if (resamplingExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        null
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            device.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            device.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = { selectDevice(device) }
                     )
+                }
+                if (index < audioDevices.lastIndex) {
+                    HairlineDivider(startIndent = 54.dp, endIndent = 20.dp)
                 }
             }
 
-            if (resamplingExpanded) {
-                val rateOptions = remember {
-                    listOf(
-                        0 to "Оригинал",
-                        44100 to "44.1 кГц",
-                        48000 to "48 кГц",
-                        88200 to "88.2 кГц",
-                        96000 to "96 кГц",
-                        176400 to "176.4 кГц",
-                        192000 to "192 кГц",
-                        352800 to "352.8 кГц",
-                        384000 to "384 кГц"
-                    )
-                }
-                val bitOptions = remember {
-                    listOf(
-                        0 to "Оригинал",
-                        16 to "16 бит",
-                        24 to "24 бита",
-                        32 to "32 бита"
-                    )
-                }
-                val formatOptions = remember {
-                    listOf("Оригинал", "S16_LE", "S24_LE", "S24_3LE", "S32_LE")
-                }
+            Spacer(Modifier.height(16.dp))
+            HuskSectionLabel(stringResource(R.string.settings_buffer_section))
 
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(0.dp)
+            val bufferDirty = bufferInput.toIntOrNull()?.coerceIn(50, 2000) != savedBufferSize ||
+                bufferInput != savedBufferSize.toString()
+
+            TextField(
+                value = bufferInput,
+                onValueChange = { newVal ->
+                    if (newVal.all { it.isDigit() } && newVal.length <= 4) {
+                        bufferInput = newVal
+                    }
+                },
+                label = { Text(stringResource(R.string.settings_buffer_label)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        applyBuffer(showToast = true)
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
+                ),
+                trailingIcon = {
+                    if (bufferDirty) {
+                        IconButton(
+                            onClick = {
+                                applyBuffer(showToast = true)
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = stringResource(R.string.common_apply),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .onFocusChanged { state ->
+                        if (bufferHasFocus && !state.isFocused) {
+                            applyBuffer(showToast = false)
+                        }
+                        bufferHasFocus = state.isFocused
+                    },
+                shape = RoundedCornerShape(12.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                )
+            )
+
+            Spacer(Modifier.height(18.dp))
+            HuskSectionLabel(stringResource(R.string.settings_resampling_section))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { resamplingExpanded = !resamplingExpanded }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Tune,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    stringResource(R.string.settings_resampling_expand),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    if (resamplingExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
+
+            AnimatedVisibility(visible = resamplingExpanded) {
+                val originalStr = stringResource(R.string.resample_original)
+                val rateOptions = listOf(
+                    0 to originalStr,
+                    44100 to stringResource(R.string.resample_441),
+                    48000 to stringResource(R.string.resample_48),
+                    88200 to stringResource(R.string.resample_882),
+                    96000 to stringResource(R.string.resample_96),
+                    176400 to stringResource(R.string.resample_1764),
+                    192000 to stringResource(R.string.resample_192),
+                    352800 to stringResource(R.string.resample_3528),
+                    384000 to stringResource(R.string.resample_384)
+                )
+                val bitOptions = listOf(
+                    0 to originalStr,
+                    16 to stringResource(R.string.bitdepth_16),
+                    24 to stringResource(R.string.bitdepth_24),
+                    32 to stringResource(R.string.bitdepth_32)
+                )
+                val formatOptions = listOf(originalStr, "S16_LE", "S24_LE", "S24_3LE", "S32_LE")
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "Частоты дискретизации",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        resampleSettings.sampleRateMap.entries.forEach { (label, value) ->
-                            val currentLabel = rateOptions.firstOrNull { it.first == value }?.second
-                                ?: "$value Гц"
-                            ResampleDropdownRow(
-                                label = label,
-                                currentDisplay = currentLabel,
-                                options = rateOptions.map { it.second },
-                                onSelectIndex = { idx ->
-                                    val newRate = rateOptions[idx].first
-                                    saveResample(
-                                        resampleSettings.copy(
-                                            sampleRateMap = resampleSettings.sampleRateMap
-                                                .toMutableMap()
-                                                .apply { put(label, newRate) }
-                                        )
+                    Text(
+                        stringResource(R.string.settings_sample_rates),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    resampleSettings.sampleRateMap.entries.forEach { (key, value) ->
+                        val currentLabel = rateOptions.firstOrNull { it.first == value }?.second
+                            ?: stringResource(R.string.audio_hz_value, value)
+                        ResampleDropdownRow(
+                            label = ResampleSettings.localizeSampleRateKey(context, key),
+                            currentDisplay = currentLabel,
+                            options = rateOptions.map { it.second },
+                            onSelectIndex = { idx ->
+                                val newRate = rateOptions[idx].first
+                                saveResample(
+                                    resampleSettings.copy(
+                                        sampleRateMap = resampleSettings.sampleRateMap
+                                            .toMutableMap()
+                                            .apply { put(key, newRate) }
                                     )
-                                }
-                            )
-                        }
-
-                        HorizontalDivider(
-                            Modifier.padding(vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
                         )
+                    }
 
-                        Text(
-                            "Битность",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        resampleSettings.bitDepthMap.entries.forEach { (label, value) ->
-                            val currentLabel = bitOptions.firstOrNull { it.first == value }?.second
-                                ?: "$value бит"
-                            ResampleDropdownRow(
-                                label = label,
-                                currentDisplay = currentLabel,
-                                options = bitOptions.map { it.second },
-                                onSelectIndex = { idx ->
-                                    val newBits = bitOptions[idx].first
-                                    saveResample(
-                                        resampleSettings.copy(
-                                            bitDepthMap = resampleSettings.bitDepthMap
-                                                .toMutableMap()
-                                                .apply { put(label, newBits) }
-                                        )
+                    HairlineDivider(Modifier.padding(vertical = 4.dp))
+
+                    Text(
+                        stringResource(R.string.settings_bit_depths),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    resampleSettings.bitDepthMap.entries.forEach { (key, value) ->
+                        val currentLabel = bitOptions.firstOrNull { it.first == value }?.second
+                            ?: stringResource(R.string.track_info_bits_value, value)
+                        ResampleDropdownRow(
+                            label = ResampleSettings.localizeBitDepthKey(context, key),
+                            currentDisplay = currentLabel,
+                            options = bitOptions.map { it.second },
+                            onSelectIndex = { idx ->
+                                val newBits = bitOptions[idx].first
+                                saveResample(
+                                    resampleSettings.copy(
+                                        bitDepthMap = resampleSettings.bitDepthMap
+                                            .toMutableMap()
+                                            .apply { put(key, newBits) }
                                     )
-                                }
-                            )
-                        }
-
-                        HorizontalDivider(
-                            Modifier.padding(vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
                         )
+                    }
 
-                        Text(
-                            "Формат сэмплов",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        resampleSettings.formatMap.entries.forEach { (label, value) ->
-                            val currentDisplay = if (value == "0" || value.equals("Original", ignoreCase = true)) {
-                                "Оригинал"
-                            } else value
-                            ResampleDropdownRow(
-                                label = label,
-                                currentDisplay = currentDisplay,
-                                options = formatOptions,
-                                onSelectIndex = { idx ->
-                                    val chosen = formatOptions[idx]
-                                    saveResample(
-                                        resampleSettings.copy(
-                                            formatMap = resampleSettings.formatMap
-                                                .toMutableMap()
-                                                .apply { put(label, chosen) }
-                                        )
+                    HairlineDivider(Modifier.padding(vertical = 4.dp))
+
+                    Text(
+                        stringResource(R.string.settings_sample_formats),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    resampleSettings.formatMap.entries.forEach { (key, value) ->
+                        val currentDisplay = if (ResampleSettings.isOriginalValue(value)) {
+                            originalStr
+                        } else value
+                        ResampleDropdownRow(
+                            label = key,
+                            currentDisplay = currentDisplay,
+                            options = formatOptions,
+                            onSelectIndex = { idx ->
+                                val chosen = if (idx == 0) "Original" else formatOptions[idx]
+                                saveResample(
+                                    resampleSettings.copy(
+                                        formatMap = resampleSettings.formatMap
+                                            .toMutableMap()
+                                            .apply { put(key, chosen) }
                                     )
-                                }
-                            )
-                        }
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -614,7 +756,8 @@ private fun ResampleDropdownRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .clickable { expanded = true }
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -624,29 +767,23 @@ private fun ResampleDropdownRow(
         )
 
         Box {
-            Surface(
-                onClick = { expanded = true },
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        currentDisplay,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        Icons.Default.ArrowDropDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    currentDisplay,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
 
             DropdownMenu(
@@ -707,10 +844,23 @@ fun ContentSettings(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("Контент") },
+                title = {
+                    Text(
+                        stringResource(R.string.settings_content),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showAddDialog = true }) {
+                        Icon(Icons.Default.Add, stringResource(R.string.settings_add_folder))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -718,102 +868,84 @@ fun ContentSettings(onBack: () -> Unit) {
                 )
             )
         },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                modifier = Modifier.padding(bottom = (bottomPadding - 16.dp).coerceAtLeast(0.dp)),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            ) {
-                Icon(Icons.Default.Add, "Добавить папку")
-            }
-        },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(4.dp))
-            SectionTitle("Папки с музыкой")
+            HuskSectionLabel(stringResource(R.string.settings_music_folders))
 
-            folders.forEach { path ->
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(0.dp)
+            folders.forEachIndexed { index, path ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Folder,
-                            null,
-                            Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            path,
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        IconButton(onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { db.musicFolderDao().delete(path) }
-                                folders = folders.filter { it != path }
-                            }
-                        }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                "Удалить",
-                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
-                            )
+                    Icon(
+                        Icons.Default.Folder,
+                        null,
+                        Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        path,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { db.musicFolderDao().delete(path) }
+                            folders = folders.filter { it != path }
                         }
+                    }) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            stringResource(R.string.common_delete),
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
+                }
+                if (index < folders.lastIndex) {
+                    HairlineDivider(startIndent = 54.dp, endIndent = 20.dp)
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(20.dp))
 
             if (isScanning) {
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Text("Сканирование...")
-                        }
-                        if (scanTotal > 0) {
-                            LinearProgressIndicator(
-                                progress = { scanProgress.toFloat() / scanTotal },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                "$scanProgress / $scanTotal треков",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            stringResource(R.string.settings_scanning),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (scanTotal > 0) {
+                        LinearProgressIndicator(
+                            progress = { scanProgress.toFloat() / scanTotal },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            stringResource(R.string.settings_scan_progress, scanProgress, scanTotal),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             } else {
@@ -842,27 +974,30 @@ fun ContentSettings(onBack: () -> Unit) {
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .height(48.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Обновить библиотеку")
+                    Text(stringResource(R.string.settings_update_library))
                 }
             }
-            Spacer(Modifier.height(bottomPadding + 68.dp))
+            Spacer(Modifier.height(bottomPadding + 24.dp))
         }
     }
 
     if (showAddDialog) {
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Добавить папку") },
+            title = { Text(stringResource(R.string.settings_add_folder)) },
             text = {
                 OutlinedTextField(
                     value = newFolder,
                     onValueChange = { newFolder = it },
-                    label = { Text("Путь к папке") },
+                    label = { Text(stringResource(R.string.settings_folder_path_label)) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -879,10 +1014,12 @@ fun ContentSettings(onBack: () -> Unit) {
                         }
                         showAddDialog = false
                     }
-                }) { Text("Добавить") }
+                }) { Text(stringResource(R.string.common_add)) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Отмена") }
+                TextButton(onClick = { showAddDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
             }
         )
     }
@@ -923,7 +1060,11 @@ fun AboutPage(onBack: () -> Unit) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-            Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                AppLanguageManager.getString(context, R.string.about_open_link_error),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -932,10 +1073,18 @@ fun AboutPage(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("О приложении") },
+                title = {
+                    Text(
+                        stringResource(R.string.settings_about),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -949,15 +1098,14 @@ fun AboutPage(onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(20.dp))
 
             Box(
                 Modifier
-                    .size(96.dp)
+                    .size(92.dp)
                     .graphicsLayer {
                         scaleX = mascotScale
                         scaleY = mascotScale
@@ -970,7 +1118,7 @@ fun AboutPage(onBack: () -> Unit) {
                         if (mascotTapCount == 5) {
                             Toast.makeText(
                                 context,
-                                "Bit-Perfect Bat Mode activated!",
+                                AppLanguageManager.getString(context, R.string.about_bat_mode_toast),
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -979,8 +1127,8 @@ fun AboutPage(onBack: () -> Unit) {
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.husklogo),
-                    contentDescription = "Husk Player mascot",
-                    modifier = Modifier.size(96.dp),
+                    contentDescription = stringResource(R.string.about_mascot_cd),
+                    modifier = Modifier.size(92.dp),
                     tint = if (batModeUnlocked) MaterialTheme.colorScheme.tertiary
                     else MaterialTheme.colorScheme.primary
                 )
@@ -988,83 +1136,82 @@ fun AboutPage(onBack: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
             Text(
-                "Husk Player",
+                stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Версия $appVersion · Разработчик: dxrkfuture",
+                stringResource(R.string.about_version_dev, appVersion),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
             )
 
             if (batModeUnlocked) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        "USB Bit-Perfect Audio Enthusiast",
+                        stringResource(R.string.about_bat_badge),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }
 
             Spacer(Modifier.height(24.dp))
 
-            SettingsGroup("Поддержка и проект") {
+            Column(Modifier.fillMaxWidth()) {
+                HuskSectionLabel(stringResource(R.string.about_support_section))
                 SettingsItem(
                     icon = Icons.Default.Favorite,
                     iconTint = MaterialTheme.colorScheme.error,
-                    title = "Buy Me a Coffee",
-                    subtitle = "Поддержать разработку · donate.stream/dxrkfuture",
+                    title = stringResource(R.string.about_donate_title),
+                    subtitle = stringResource(R.string.about_donate_subtitle),
                     onClick = { openUrl("https://donate.stream/dxrkfuture") }
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
+                HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
                 SettingsItem(
                     icon = Icons.Default.Code,
-                    title = "GitHub репозиторий",
-                    subtitle = "Исходный код и релизы",
+                    title = stringResource(R.string.about_github_title),
+                    subtitle = stringResource(R.string.about_github_subtitle),
                     onClick = { openUrl("https://github.com/dxrkfuture/USB-Husk-Player") }
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
+                HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
                 SettingsItem(
                     icon = Icons.Default.Description,
-                    title = "Лицензия и компоненты",
-                    subtitle = "FFmpeg, libusb, TagLib",
+                    title = stringResource(R.string.about_license_title),
+                    subtitle = stringResource(R.string.about_license_subtitle),
                     onClick = { showLicenseDialog = true }
                 )
                 if (BuildConfig.IS_BETA || isDebugEnabled) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    )
+                    HairlineDivider(startIndent = 56.dp, endIndent = 20.dp)
                     SettingsItem(
                         icon = Icons.Default.BugReport,
-                        title = "Сообщить о баге",
-                        subtitle = "Отправить отчёт и лог на почту",
+                        title = stringResource(R.string.about_bug_title),
+                        subtitle = stringResource(R.string.about_bug_subtitle),
                         onClick = {
                             val emailIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "vnd.android.cursor.dir/email"
                                 putExtra(Intent.EXTRA_EMAIL, arrayOf("admin@dxrkfuture.ru"))
                                 putExtra(
                                     Intent.EXTRA_SUBJECT,
-                                    "Bug Report: Husk Player $appVersion"
+                                    AppLanguageManager.getString(
+                                        context,
+                                        R.string.about_bug_subject,
+                                        appVersion
+                                    )
                                 )
-                                val body = buildString {
-                                    append("Устройство: ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n")
-                                    append("Версия: $appVersion\n\n")
-                                    append("Описание проблемы:\n")
-                                }
+                                val body = AppLanguageManager.getString(
+                                    context,
+                                    R.string.about_bug_body,
+                                    android.os.Build.MODEL,
+                                    android.os.Build.VERSION.RELEASE,
+                                    appVersion
+                                )
                                 putExtra(Intent.EXTRA_TEXT, body)
                                 if (isDebugEnabled) {
                                     val logPath = debugModule.getLogFilePath()
@@ -1082,10 +1229,17 @@ fun AboutPage(onBack: () -> Unit) {
                             }
                             try {
                                 context.startActivity(
-                                    Intent.createChooser(emailIntent, "Отправить отчёт через...")
+                                    Intent.createChooser(
+                                        emailIntent,
+                                        AppLanguageManager.getString(context, R.string.about_bug_chooser)
+                                    )
                                 )
                             } catch (_: Exception) {
-                                Toast.makeText(context, "Не найдено почтовое приложение", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    AppLanguageManager.getString(context, R.string.about_no_email_app),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     )
@@ -1099,30 +1253,30 @@ fun AboutPage(onBack: () -> Unit) {
     if (showLicenseDialog) {
         AlertDialog(
             onDismissRequest = { showLicenseDialog = false },
-            title = { Text("Лицензия и компоненты") },
+            title = { Text(stringResource(R.string.about_license_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "USB Husk Player — аудиоплеер с прямым выводом звука на USB DAC в обход системного микшера Android.",
+                        stringResource(R.string.about_license_desc),
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HairlineDivider()
                     Text(
-                        "Используемые библиотеки с открытым кодом:",
+                        stringResource(R.string.about_license_libs_header),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "• FFmpeg (LGPL 2.1+) — декодирование и libswresample\n" +
-                                "• libusb 1.0 (LGPL 2.1+) — прямой изохронный USB Audio вывод\n" +
-                                "• TagLib (LGPL / MPL) — чтение метаданных и обложек",
+                        stringResource(R.string.about_license_libs_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showLicenseDialog = false }) { Text("Закрыть") }
+                TextButton(onClick = { showLicenseDialog = false }) {
+                    Text(stringResource(R.string.common_close))
+                }
             }
         )
     }
@@ -1151,10 +1305,18 @@ fun DebugSettings(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("Отладка") },
+                title = {
+                    Text(
+                        stringResource(R.string.settings_debug),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -1168,148 +1330,148 @@ fun DebugSettings(onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState())
         ) {
-            Spacer(Modifier.height(4.dp))
-
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
-            ) {
-                Row(
-                    Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Включить отладку",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            "Запись логов в файл",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isDebugEnabled,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                debugModule.setDebugEnabled(enabled, context)
-                                logPath = debugModule.getLogFilePath()
-                            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        scope.launch {
+                            debugModule.setDebugEnabled(!isDebugEnabled, context)
+                            logPath = debugModule.getLogFilePath()
                         }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.debug_enable_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        stringResource(R.string.debug_enable_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     )
                 }
+                Switch(
+                    checked = isDebugEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            debugModule.setDebugEnabled(enabled, context)
+                            logPath = debugModule.getLogFilePath()
+                        }
+                    }
+                )
             }
 
             if (isDebugEnabled) {
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(0.dp)
+                HairlineDivider(startIndent = 20.dp, endIndent = 20.dp)
+                Spacer(Modifier.height(8.dp))
+                HuskSectionLabel(stringResource(R.string.debug_log_file_section))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
-                        Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "Файл лога",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            logPath ?: "Недоступно",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    Text(
+                        logPath ?: stringResource(R.string.debug_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = FontFamily.Monospace
+                    )
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    try {
-                                        val file = logPath?.let { File(it) }
-                                        if (file?.exists() == true) {
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file
-                                            )
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(
-                                                Intent.createChooser(shareIntent, "Отправить лог")
-                                            )
-                                        } else {
-                                            Toast.makeText(context, "Лог-файл не найден", Toast.LENGTH_SHORT).show()
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                try {
+                                    val file = logPath?.let { File(it) }
+                                    if (file?.exists() == true) {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                                        logError("Share log failed", e)
+                                        context.startActivity(
+                                            Intent.createChooser(
+                                                shareIntent,
+                                                AppLanguageManager.getString(
+                                                    context,
+                                                    R.string.debug_share_chooser
+                                                )
+                                            )
+                                        )
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            AppLanguageManager.getString(
+                                                context,
+                                                R.string.debug_log_not_found
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
-                                },
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Share, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Поделиться")
-                            }
+                                } catch (e: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        AppLanguageManager.getString(
+                                            context,
+                                            R.string.common_error_with_reason,
+                                            e.message ?: ""
+                                        ),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    logError("Share log failed", e)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Share, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.debug_share))
+                        }
 
-                            Button(
-                                onClick = { showClearConfirmation = true },
-                                enabled = logPath != null && File(logPath!!).exists(),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            ) {
-                                Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Очистить")
-                            }
+                        OutlinedButton(
+                            onClick = { showClearConfirmation = true },
+                            enabled = logPath != null && File(logPath!!).exists(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.common_clear))
                         }
                     }
-                }
 
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     Row(
-                        Modifier.padding(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Warning,
                             null,
-                            Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.error
+                            Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            "Включение отладки может снизить производительность. Используйте только при необходимости.",
+                            stringResource(R.string.debug_warning),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                         )
                     }
                 }
@@ -1321,8 +1483,8 @@ fun DebugSettings(onBack: () -> Unit) {
     if (showClearConfirmation) {
         AlertDialog(
             onDismissRequest = { showClearConfirmation = false },
-            title = { Text("Очистить лог") },
-            text = { Text("Вы уверены? Лог-файл будет полностью удалён.") },
+            title = { Text(stringResource(R.string.debug_clear_dialog_title)) },
+            text = { Text(stringResource(R.string.debug_clear_dialog_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1330,33 +1492,25 @@ fun DebugSettings(onBack: () -> Unit) {
                             debugModule.clearLogFile()
                             logPath = debugModule.getLogFilePath()
                             showClearConfirmation = false
-                            Toast.makeText(context, "Лог очищен", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                AppLanguageManager.getString(context, R.string.debug_log_cleared_toast),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Очистить")
+                    Text(stringResource(R.string.common_clear))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirmation = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
     }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        letterSpacing = 0.8.sp,
-        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
-    )
 }

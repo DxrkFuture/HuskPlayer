@@ -1,19 +1,54 @@
 #include "AudioDecoder.h"
+#include "StreamBridgeJni.h"
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <android/log.h>
+
+extern "C" {
+#include <libavutil/dict.h>
+}
 
 #define LOG_TAG "AudioDecoder"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-// FIX #5: LOGD закомментирован в production.
-// Лог на каждый пакет/фрейм = ~43-200+ write() syscall в секунду.
-// При переполнении logd-буфера блокируется на 1-5ms → периодические лаги.
-// Раскомментировать только для локального дебага, никогда не коммитить включённым.
-// #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGD(...) ((void)0)
 
-AudioDecoder::AudioDecoder() : formatCtx_(nullptr), codecCtx_(nullptr),
+namespace {
+bool startsWithIgnoreCase(const std::string& s, const char* prefix) {
+    size_t n = std::strlen(prefix);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string extractProbeFilenameHint(const std::string& url) {
+    std::string noQuery = url.substr(0, url.find('?'));
+    size_t slash = noQuery.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 >= noQuery.size()) {
+        return "";
+    }
+    std::string tail = noQuery.substr(slash + 1);
+    if (tail.find('.') == std::string::npos) {
+        return "";
+    }
+    return tail;
+}
+
+std::string getDictValueCI(AVDictionary* dict, const char* key) {
+    if (!dict) return "";
+    AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
+    if (entry && entry->value) return std::string(entry->value);
+    return "";
+}
+} // namespace
+
+AudioDecoder::AudioDecoder() : formatCtx_(nullptr), avioCtx_(nullptr), codecCtx_(nullptr),
                                packet_(nullptr), frame_(nullptr), swrCtx_(nullptr),
                                audioStreamIndex_(-1), currentPts_(0) {}
 
@@ -21,12 +56,105 @@ AudioDecoder::~AudioDecoder() {
     close();
 }
 
+bool AudioDecoder::isNetworkUrl(const std::string& filepath) {
+    return startsWithIgnoreCase(filepath, "http://") ||
+           startsWithIgnoreCase(filepath, "https://") ||
+           startsWithIgnoreCase(filepath, "ftp://");
+}
+
+void AudioDecoder::abortStream() {
+    int64_t handle = streamHandle_.load(std::memory_order_acquire);
+    if (handle > 0) {
+        stream_abort(handle);
+    }
+}
+
+int AudioDecoder::avioReadPacket(void* opaque, uint8_t* buf, int bufSize) {
+    auto* self = static_cast<AudioDecoder*>(opaque);
+    if (!self) return AVERROR(EINVAL);
+    int64_t handle = self->streamHandle_.load(std::memory_order_acquire);
+    if (handle <= 0) return AVERROR_EOF;
+
+    int n = stream_read(handle, buf, bufSize);
+    if (n > 0) return n;
+    if (n == 0) return AVERROR_EOF;
+    return AVERROR(EIO);
+}
+
+int64_t AudioDecoder::avioSeek(void* opaque, int64_t offset, int whence) {
+    auto* self = static_cast<AudioDecoder*>(opaque);
+    if (!self) return -1;
+    int64_t handle = self->streamHandle_.load(std::memory_order_acquire);
+    if (handle <= 0) return -1;
+    return stream_seek(handle, offset, whence);
+}
+
 bool AudioDecoder::openFile(const std::string& filepath) {
     close();
 
-    if (avformat_open_input(&formatCtx_, filepath.c_str(), nullptr, nullptr) < 0) {
-        LOGE("Cannot open file: %s", filepath.c_str());
-        return false;
+    const bool net = isNetworkUrl(filepath);
+    isNetworkStream_ = net;
+
+    if (net) {
+        int64_t handle = stream_open(filepath);
+        if (handle <= 0) {
+            LOGE("Cannot open network stream: %s", filepath.c_str());
+            close();
+            return false;
+        }
+        streamHandle_.store(handle, std::memory_order_release);
+
+        formatCtx_ = avformat_alloc_context();
+        if (!formatCtx_) {
+            LOGE("Cannot allocate AVFormatContext");
+            close();
+            return false;
+        }
+
+        constexpr int kAvioBufferSize = 64 * 1024;
+        auto* avioBuf = static_cast<uint8_t*>(av_malloc(kAvioBufferSize));
+        if (!avioBuf) {
+            LOGE("Cannot allocate AVIO buffer");
+            close();
+            return false;
+        }
+
+        avioCtx_ = avio_alloc_context(
+                avioBuf, kAvioBufferSize, 0, this,
+                &AudioDecoder::avioReadPacket, nullptr, &AudioDecoder::avioSeek);
+        if (!avioCtx_) {
+            av_free(avioBuf);
+            LOGE("Cannot allocate AVIOContext");
+            close();
+            return false;
+        }
+        avioCtx_->seekable = stream_is_seekable(handle) ? AVIO_SEEKABLE_NORMAL : 0;
+        formatCtx_->pb = avioCtx_;
+        formatCtx_->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+        AVDictionary* opts = nullptr;
+        av_dict_set(&opts, "icy", "1", 0);
+        av_dict_set(&opts, "rw_timeout", "5000000", 0);
+        av_dict_set(&opts, "reconnect", "1", 0);
+        av_dict_set(&opts, "reconnect_streamed", "1", 0);
+        av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+
+        std::string hint = extractProbeFilenameHint(filepath);
+        const char* hintPtr = hint.empty() ? nullptr : hint.c_str();
+        int openRet = avformat_open_input(&formatCtx_, hintPtr, nullptr, &opts);
+        av_dict_free(&opts);
+
+        if (openRet < 0) {
+            LOGE("Cannot open network stream input (%s): %s",
+                 av_err2str(openRet), filepath.c_str());
+            close();
+            return false;
+        }
+    } else {
+        if (avformat_open_input(&formatCtx_, filepath.c_str(), nullptr, nullptr) < 0) {
+            LOGE("Cannot open file: %s", filepath.c_str());
+            return false;
+        }
     }
 
     if (avformat_find_stream_info(formatCtx_, nullptr) < 0) {
@@ -95,24 +223,20 @@ bool AudioDecoder::openFile(const std::string& filepath) {
     streamInfo_.format     = codecCtx_->sample_fmt;
     streamInfo_.durationMs = (formatCtx_->duration != AV_NOPTS_VALUE) ?
                            (formatCtx_->duration * 1000LL) / AV_TIME_BASE : -1;
+    isLiveStream_ = (streamInfo_.durationMs <= 0);
 
-    // FIX: av_get_bytes_per_sample(sample_fmt) reflects the CONTAINER FFmpeg
-    // decoded into, not the file's actual encoded bit depth. There's no native
-    // 24-bit sample format in FFmpeg — a 24-bit FLAC decodes into
-    // AV_SAMPLE_FMT_S32 exactly the same as a genuine 32-bit source, so this
-    // always reported 24-bit content as "32-bit" (visible e.g. as a wrong
-    // quality badge in the library, and as bitDepth=32 in every log line).
-    // codecCtx_->bits_per_raw_sample carries the true encoded depth when the
-    // codec provides it (FLAC does); fall back to the container-derived value
-    // for codecs that don't set it (leaves prior behavior unchanged for those).
     if (codecCtx_->bits_per_raw_sample > 0) {
         streamInfo_.bitDepth = codecCtx_->bits_per_raw_sample;
     } else {
         streamInfo_.bitDepth = av_get_bytes_per_sample(codecCtx_->sample_fmt) * 8;
     }
 
-    LOGI("File opened: %s, rate=%d, channels=%d, format=%d, bitDepth=%d (raw=%d)",
-         filepath.c_str(), streamInfo_.sampleRate,
+    if (isNetworkStream_) {
+        checkAndEmitStreamMetadata();
+    }
+
+    LOGI("Stream opened: %s, net=%d, live=%d, rate=%d, channels=%d, format=%d, bitDepth=%d (raw=%d)",
+         filepath.c_str(), net ? 1 : 0, isLiveStream_ ? 1 : 0, streamInfo_.sampleRate,
          streamInfo_.channels, streamInfo_.format,
          streamInfo_.bitDepth, codecCtx_->bits_per_raw_sample);
 
@@ -140,13 +264,72 @@ void AudioDecoder::close() {
         avformat_close_input(&formatCtx_);
         formatCtx_ = nullptr;
     }
+    if (avioCtx_) {
+        av_freep(&avioCtx_->buffer);
+        avio_context_free(&avioCtx_);
+        avioCtx_ = nullptr;
+    }
+    int64_t handle = streamHandle_.exchange(-1, std::memory_order_acq_rel);
+    if (handle > 0) {
+        stream_close(handle);
+    }
     audioStreamIndex_ = -1;
     currentPts_ = 0;
     eofSent_ = false;
+    isNetworkStream_ = false;
+    isLiveStream_ = false;
+    lastMetaTitle_.clear();
+    lastMetaArtist_.clear();
 }
 
 AudioStreamInfo AudioDecoder::getStreamInfo() const {
     return streamInfo_;
+}
+
+void AudioDecoder::checkAndEmitStreamMetadata() {
+    if (!formatCtx_) return;
+
+    AVDictionary* fmtMeta = formatCtx_->metadata;
+    AVDictionary* stmMeta = (audioStreamIndex_ >= 0 &&
+                             static_cast<unsigned int>(audioStreamIndex_) < formatCtx_->nb_streams)
+                            ? formatCtx_->streams[audioStreamIndex_]->metadata
+                            : nullptr;
+
+    auto readKey = [&](const char* k1, const char* k2 = nullptr) -> std::string {
+        std::string v = getDictValueCI(fmtMeta, k1);
+        if (v.empty() && k2) v = getDictValueCI(fmtMeta, k2);
+        if (v.empty()) v = getDictValueCI(stmMeta, k1);
+        if (v.empty() && k2) v = getDictValueCI(stmMeta, k2);
+        return v;
+    };
+
+    std::string streamTitle = readKey("StreamTitle", "streamtitle");
+    std::string title;
+    std::string artist;
+
+    if (!streamTitle.empty()) {
+        size_t sep = streamTitle.find(" - ");
+        if (sep != std::string::npos && sep + 3 < streamTitle.size()) {
+            artist = streamTitle.substr(0, sep);
+            title = streamTitle.substr(sep + 3);
+        } else {
+            title = streamTitle;
+            artist = readKey("icy-name", "ICY-NAME");
+        }
+    } else {
+        title = readKey("TITLE", "title");
+        artist = readKey("ARTIST", "artist");
+        if (artist.empty()) {
+            artist = readKey("icy-name", "ICY-NAME");
+        }
+    }
+
+    if (title.empty() && artist.empty()) return;
+    if (title == lastMetaTitle_ && artist == lastMetaArtist_) return;
+
+    lastMetaTitle_ = title;
+    lastMetaArtist_ = artist;
+    stream_emit_metadata(title, artist);
 }
 
 bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
@@ -156,7 +339,6 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
         ret = avcodec_receive_frame(codecCtx_, frame_);
 
         if (ret == 0) {
-            // Успешно декодировали кадр
             break;
         }
 
@@ -170,7 +352,6 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
             return false;
         }
 
-        // ret == AVERROR(EAGAIN) — кодеку нужны новые пакеты из файла
         if (eofSent_) {
             return false;
         }
@@ -190,6 +371,10 @@ bool AudioDecoder::decodePacket(std::vector<uint8_t>& outputBuffer) {
                 LOGE("Error reading frame: %s", av_err2str(ret));
                 return false;
             }
+        }
+
+        if (isNetworkStream_) {
+            checkAndEmitStreamMetadata();
         }
 
         if (packet_->stream_index != audioStreamIndex_) {
@@ -268,6 +453,9 @@ bool AudioDecoder::seekTo(int64_t positionMs) {
     if (!formatCtx_ || audioStreamIndex_ < 0) {
         return false;
     }
+    if (isLiveStream_ || streamInfo_.durationMs <= 0) {
+        return false;
+    }
 
     AVRational ms_tb = {1, 1000};
     int64_t target_ts = av_rescale_q(positionMs, ms_tb,
@@ -279,12 +467,10 @@ bool AudioDecoder::seekTo(int64_t positionMs) {
 
     avcodec_flush_buffers(codecCtx_);
     if (swrCtx_) {
-        // Очищаем внутренний буфер задержки ресемплера и переинициализируем контекст SWR,
-        // чтобы следующая декодированная рамка соответствовала новому позиционированию.
         initSwrContext();
     }
     eofSent_ = false;
-    currentPts_ = AV_NOPTS_VALUE;  // сброс текущей позиции после seek
+    currentPts_ = AV_NOPTS_VALUE;
     return true;
 }
 

@@ -8,6 +8,7 @@ struct AudioOutputConfig {
     int bitsPerSample;
 
     int bufferMs = 500;
+    int prebufferMs = 0;
 
     struct {
         int vid;

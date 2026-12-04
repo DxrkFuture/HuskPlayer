@@ -33,17 +33,22 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
 import com.dxrkfuture.usbhuskplayer.Utils.AutoEqEntryEntity
 import com.dxrkfuture.usbhuskplayer.Utils.AutoEqRepository
 import com.dxrkfuture.usbhuskplayer.Utils.DspManager
 import com.dxrkfuture.usbhuskplayer.Utils.DspUiState
 import com.dxrkfuture.usbhuskplayer.Utils.EqBandDto
 import com.dxrkfuture.usbhuskplayer.Utils.FreqPointDto
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskPill
+import com.dxrkfuture.usbhuskplayer.ui.components.HuskSectionLabel
 import com.dxrkfuture.usbhuskplayer.ui.theme.SignalDspBlue
 import com.dxrkfuture.usbhuskplayer.ui.theme.SignalResampleAmber
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +110,11 @@ fun AutoEqScreen(onBack: () -> Unit) {
             isLoadingIndex = true
             indexCount = AutoEqRepository.ensureIndexLoaded(context, forceRefresh = false)
         } catch (e: Exception) {
-            errorText = "Не удалось загрузить базу AutoEQ: ${e.message}"
+            errorText = AppLanguageManager.getString(
+                context,
+                R.string.autoeq_index_load_error,
+                e.message ?: ""
+            )
         } finally {
             isLoadingIndex = false
         }
@@ -132,11 +141,11 @@ fun AutoEqScreen(onBack: () -> Unit) {
     fun runAutoEqMatch() {
         val mine = myHeadphone
         if (mine == null) {
-            errorText = "Сначала выберите ваши наушники"
+            errorText = AppLanguageManager.getString(context, R.string.autoeq_select_mine_error)
             return
         }
         if (targetMode == AutoEqTargetMode.OTHER_HEADPHONES && targetHeadphone == null) {
-            errorText = "Выберите целевые наушники или переключитесь на цель AutoEQ"
+            errorText = AppLanguageManager.getString(context, R.string.autoeq_select_target_error)
             return
         }
 
@@ -169,9 +178,17 @@ fun AutoEqScreen(onBack: () -> Unit) {
                     profileName = autoName,
                     enableEq = true
                 )
-                Toast.makeText(context, "АЧХ применена: $autoName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    AppLanguageManager.getString(context, R.string.autoeq_applied_toast, autoName),
+                    Toast.LENGTH_SHORT
+                ).show()
             } catch (e: Exception) {
-                errorText = "Ошибка загрузки пресета: ${e.message}"
+                errorText = AppLanguageManager.getString(
+                    context,
+                    R.string.autoeq_preset_load_error,
+                    e.message ?: ""
+                )
             } finally {
                 isComputing = false
             }
@@ -183,15 +200,18 @@ fun AutoEqScreen(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("AutoEQ и Эквалайзер") },
+                title = { Text(stringResource(R.string.autoeq_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            stringResource(R.string.common_back)
+                        )
                     }
                 },
                 actions = {
                     IconButton(onClick = { showSaveDialog = true }) {
-                        Icon(Icons.Default.Save, "Сохранить профиль")
+                        Icon(Icons.Default.Save, stringResource(R.string.autoeq_save_profile_cd))
                     }
                     Switch(
                         checked = eqEnabled,
@@ -212,42 +232,33 @@ fun AutoEqScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(Modifier.height(2.dp))
-
             // ── Панель сохранённых профилей ──
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
-            ) {
+            Box {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { showProfilesMenu = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         Icons.Default.Bookmarks,
                         null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Активный профиль",
+                            stringResource(R.string.autoeq_active_profile),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                         )
                         Text(
-                            activeProfile?.name ?: "Ручная настройка (не сохранён)",
+                            activeProfile?.name ?: stringResource(R.string.autoeq_manual_unsaved),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -268,7 +279,7 @@ fun AutoEqScreen(onBack: () -> Unit) {
                     ) {
                         if (profiles.isEmpty()) {
                             DropdownMenuItem(
-                                text = { Text("Нет сохранённых профилей") },
+                                text = { Text(stringResource(R.string.autoeq_no_saved_profiles)) },
                                 onClick = { showProfilesMenu = false }
                             )
                         } else {
@@ -301,7 +312,7 @@ fun AutoEqScreen(onBack: () -> Unit) {
                                         ) {
                                             Icon(
                                                 Icons.Default.Delete,
-                                                "Удалить",
+                                                stringResource(R.string.common_delete),
                                                 modifier = Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.error
                                             )
@@ -320,227 +331,231 @@ fun AutoEqScreen(onBack: () -> Unit) {
                 }
             }
 
+            HairlineDivider(startIndent = 20.dp, endIndent = 20.dp)
+
             // ── График двух АЧХ ──
-            FrequencyResponseCard(
-                originalCurve = originalCurve,
-                targetCurve = targetCurve,
-                predictedCurve = predictedCurve,
-                preampDb = preampDb
-            )
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                FrequencyResponseCard(
+                    originalCurve = originalCurve,
+                    targetCurve = targetCurve,
+                    predictedCurve = predictedCurve,
+                    preampDb = preampDb
+                )
+            }
+
+            HairlineDivider(startIndent = 20.dp, endIndent = 20.dp)
 
             // ── Блок AutoEQ (сервер jaakkopasanen/AutoEq) ──
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
+            Column(
+                Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Подбор AutoEQ",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isLoadingIndex) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text(
-                                if (indexCount > 0) "База: $indexCount мод." else "Офлайн",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        isLoadingIndex = true
-                                        errorText = null
-                                        try {
-                                            indexCount = AutoEqRepository.ensureIndexLoaded(
-                                                context,
-                                                forceRefresh = true
-                                            )
-                                            Toast.makeText(
-                                                context,
-                                                "База обновлена: $indexCount моделей",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } catch (e: Exception) {
-                                            errorText = "Ошибка обновления: ${e.message}"
-                                        } finally {
-                                            isLoadingIndex = false
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Default.Refresh, "Обновить базу", Modifier.size(18.dp))
-                            }
-                        }
-                    }
-
-                    // Переключатель режима AutoEQ
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = targetMode == AutoEqTargetMode.OTHER_HEADPHONES,
-                            onClick = { targetMode = AutoEqTargetMode.OTHER_HEADPHONES },
-                            label = { Text("Наушники B") },
-                            leadingIcon = if (targetMode == AutoEqTargetMode.OTHER_HEADPHONES) {
-                                { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
-                            } else null
-                        )
-                        FilterChip(
-                            selected = targetMode == AutoEqTargetMode.HARMAN_TARGET,
-                            onClick = { targetMode = AutoEqTargetMode.HARMAN_TARGET },
-                            label = { Text("Цель AutoEQ") },
-                            leadingIcon = if (targetMode == AutoEqTargetMode.HARMAN_TARGET) {
-                                { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
-                            } else null
-                        )
-                    }
-
-                    // Выбор моих наушников
-                    HeadphoneSelectorField(
-                        label = "Мои наушники (A)",
-                        selected = myHeadphone,
-                        placeholder = "Нажмите для поиска модели...",
-                        onClick = { pickerForTarget = false }
+                    Text(
+                        stringResource(R.string.autoeq_matching_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
-
-                    // Выбор желаемых наушников (если режим OTHER_HEADPHONES)
-                    if (targetMode == AutoEqTargetMode.OTHER_HEADPHONES) {
-                        HeadphoneSelectorField(
-                            label = "Хочу услышать как (B)",
-                            selected = targetHeadphone,
-                            placeholder = "Выберите целевые наушники...",
-                            onClick = { pickerForTarget = true }
-                        )
-                    }
-
-                    errorText?.let { err ->
+                    if (isLoadingIndex) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
                         Text(
-                            err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            if (indexCount > 0) stringResource(R.string.autoeq_db_count, indexCount)
+                            else stringResource(R.string.autoeq_offline),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    Button(
-                        onClick = { runAutoEqMatch() },
-                        enabled = !isComputing && myHeadphone != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        if (isComputing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    isLoadingIndex = true
+                                    errorText = null
+                                    try {
+                                        indexCount = AutoEqRepository.ensureIndexLoaded(
+                                            context,
+                                            forceRefresh = true
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            AppLanguageManager.getString(
+                                                context,
+                                                R.string.autoeq_db_updated_toast,
+                                                indexCount
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } catch (e: Exception) {
+                                        errorText = AppLanguageManager.getString(
+                                            context,
+                                            R.string.autoeq_db_update_error,
+                                            e.message ?: ""
+                                        )
+                                    } finally {
+                                        isLoadingIndex = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                stringResource(R.string.autoeq_refresh_db_cd),
+                                Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Загрузка и расчёт АЧХ...")
-                        } else {
-                            Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Подобрать и применить")
                         }
+                    }
+                }
+
+                // Переключатель режима AutoEQ
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HuskPill(
+                        selected = targetMode == AutoEqTargetMode.OTHER_HEADPHONES,
+                        onClick = { targetMode = AutoEqTargetMode.OTHER_HEADPHONES },
+                        label = stringResource(R.string.autoeq_mode_other_headphones)
+                    )
+                    HuskPill(
+                        selected = targetMode == AutoEqTargetMode.HARMAN_TARGET,
+                        onClick = { targetMode = AutoEqTargetMode.HARMAN_TARGET },
+                        label = stringResource(R.string.autoeq_mode_target)
+                    )
+                }
+
+                // Выбор моих наушников
+                HeadphoneSelectorField(
+                    label = stringResource(R.string.autoeq_my_headphones),
+                    selected = myHeadphone,
+                    placeholder = stringResource(R.string.autoeq_my_headphones_placeholder),
+                    onClick = { pickerForTarget = false }
+                )
+
+                // Выбор желаемых наушников (если режим OTHER_HEADPHONES)
+                if (targetMode == AutoEqTargetMode.OTHER_HEADPHONES) {
+                    HeadphoneSelectorField(
+                        label = stringResource(R.string.autoeq_target_headphones),
+                        selected = targetHeadphone,
+                        placeholder = stringResource(R.string.autoeq_target_headphones_placeholder),
+                        onClick = { pickerForTarget = true }
+                    )
+                }
+
+                errorText?.let { err ->
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Button(
+                    onClick = { runAutoEqMatch() },
+                    enabled = !isComputing && myHeadphone != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (isComputing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.autoeq_computing))
+                    } else {
+                        Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.autoeq_match_and_apply))
                     }
                 }
             }
 
+            HairlineDivider(startIndent = 20.dp, endIndent = 20.dp)
+
             // ── Горизонтальный эквалайзер (слева направо с вертикальными фейдерами) ──
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                elevation = CardDefaults.cardElevation(0.dp)
+            Column(
+                Modifier.padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(
-                    Modifier.padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Полосы (${bands.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { showImportTextDialog = true }) {
-                            Text("Импорт .txt")
-                        }
-                        TextButton(onClick = {
-                            originalCurve = emptyList()
-                            targetCurve = emptyList()
-                            DspManager.applyBandsLive(
-                                context = context,
-                                bands = DspUiState.default10Bands(),
-                                preampDb = 0f,
-                                profileName = "Сброшенный",
-                                enableEq = eqEnabled
-                            )
-                        }) {
-                            Text("В ноль")
-                        }
-                    }
-
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        itemsIndexed(
-                            items = bands,
-                            key = { idx, b -> "${idx}_${b.frequency}" }
-                        ) { index, band ->
-                            EqBandColumn(
-                                band = band,
-                                onGainChange = { newGain ->
-                                    val updated = bands.toMutableList()
-                                    updated[index] = band.copy(gainDb = newGain)
-                                    DspManager.applyBandsLive(
-                                        context = context,
-                                        bands = updated,
-                                        enableEq = true
-                                    )
-                                },
-                                onResetBand = {
-                                    val updated = bands.toMutableList()
-                                    updated[index] = band.copy(gainDb = 0f)
-                                    DspManager.applyBandsLive(
-                                        context = context,
-                                        bands = updated,
-                                        enableEq = true
-                                    )
-                                }
-                            )
-                        }
-                    }
-
                     Text(
-                        "Тяни полосу вверх/вниз · Листай влево/вправо · Двойной тап — сброс",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                        stringResource(R.string.autoeq_bands_title, bands.size),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
+                    TextButton(onClick = { showImportTextDialog = true }) {
+                        Text(stringResource(R.string.autoeq_import_txt))
+                    }
+                    TextButton(onClick = {
+                        originalCurve = emptyList()
+                        targetCurve = emptyList()
+                        DspManager.applyBandsLive(
+                            context = context,
+                            bands = DspUiState.default10Bands(),
+                            preampDb = 0f,
+                            profileName = AppLanguageManager.getString(
+                                context,
+                                R.string.autoeq_reset_profile_name
+                            ),
+                            enableEq = eqEnabled
+                        )
+                    }) {
+                        Text(stringResource(R.string.autoeq_reset_flat))
+                    }
                 }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    itemsIndexed(
+                        items = bands,
+                        key = { idx, b -> "${idx}_${b.frequency}" }
+                    ) { index, band ->
+                        EqBandColumn(
+                            band = band,
+                            onGainChange = { newGain ->
+                                val updated = bands.toMutableList()
+                                updated[index] = band.copy(gainDb = newGain)
+                                DspManager.applyBandsLive(
+                                    context = context,
+                                    bands = updated,
+                                    enableEq = true
+                                )
+                            },
+                            onResetBand = {
+                                val updated = bands.toMutableList()
+                                updated[index] = band.copy(gainDb = 0f)
+                                DspManager.applyBandsLive(
+                                    context = context,
+                                    bands = updated,
+                                    enableEq = true
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Text(
+                    stringResource(R.string.autoeq_bands_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
             }
 
             Spacer(Modifier.height(bottomPadding))
@@ -550,7 +565,10 @@ fun AutoEqScreen(onBack: () -> Unit) {
     // Диалог поиска наушников из базы AutoEQ
     pickerForTarget?.let { isTarget ->
         HeadphonePickerDialog(
-            title = if (isTarget) "Целевые наушники (B)" else "Мои наушники (A)",
+            title = stringResource(
+                if (isTarget) R.string.autoeq_picker_target_title
+                else R.string.autoeq_picker_mine_title
+            ),
             onDismiss = { pickerForTarget = null },
             onSelect = { entry ->
                 if (isTarget) targetHeadphone = entry else myHeadphone = entry
@@ -561,6 +579,7 @@ fun AutoEqScreen(onBack: () -> Unit) {
 
     // Диалог сохранения профиля
     if (showSaveDialog) {
+        val defaultProfileName = stringResource(R.string.autoeq_default_profile_name)
         SaveEqProfileDialog(
             defaultName = activeProfile?.name ?: buildString {
                 val a = myHeadphone?.name
@@ -569,7 +588,7 @@ fun AutoEqScreen(onBack: () -> Unit) {
                     a != null && targetMode == AutoEqTargetMode.OTHER_HEADPHONES && b != null ->
                         append("$a → $b")
                     a != null -> append("$a (AutoEQ)")
-                    else -> append("Мой профиль")
+                    else -> append(defaultProfileName)
                 }
             },
             onDismiss = { showSaveDialog = false },
@@ -589,7 +608,15 @@ fun AutoEqScreen(onBack: () -> Unit) {
                         targetCurve = targetCurve,
                         overwriteId = if (overwrite) activeProfile?.id else null
                     )
-                    Toast.makeText(context, "Профиль «$name» сохранён", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        AppLanguageManager.getString(
+                            context,
+                            R.string.autoeq_profile_saved_toast,
+                            name
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             },
             canOverwrite = activeProfile != null
@@ -605,7 +632,7 @@ fun AutoEqScreen(onBack: () -> Unit) {
                 if (impBands.isEmpty()) {
                     Toast.makeText(
                         context,
-                        "Не найдено фильтров формата AutoEQ",
+                        AppLanguageManager.getString(context, R.string.autoeq_import_empty_error),
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -615,13 +642,20 @@ fun AutoEqScreen(onBack: () -> Unit) {
                         context = context,
                         bands = impBands,
                         preampDb = impPreamp,
-                        profileName = "Импорт AutoEQ",
+                        profileName = AppLanguageManager.getString(
+                            context,
+                            R.string.autoeq_import_profile_name
+                        ),
                         enableEq = true
                     )
                     showImportTextDialog = false
                     Toast.makeText(
                         context,
-                        "Загружено полос: ${impBands.size}",
+                        AppLanguageManager.getString(
+                            context,
+                            R.string.autoeq_import_success_toast,
+                            impBands.size
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -815,11 +849,11 @@ private fun ImportParametricEqDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Импорт ParametricEQ.txt") },
+        title = { Text(stringResource(R.string.autoeq_import_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Вставьте содержимое файла ParametricEQ.txt (формат AutoEQ / EqualizerAPO):",
+                    stringResource(R.string.autoeq_import_dialog_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -839,11 +873,15 @@ private fun ImportParametricEqDialog(
                         if (!clip.isNullOrBlank()) {
                             text = clip
                         } else {
-                            Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                AppLanguageManager.getString(context, R.string.autoeq_clipboard_empty),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 ) {
-                    Text("Вставить из буфера обмена")
+                    Text(stringResource(R.string.autoeq_paste_clipboard))
                 }
             }
         },
@@ -852,11 +890,11 @@ private fun ImportParametricEqDialog(
                 onClick = { onImport(text) },
                 enabled = text.isNotBlank()
             ) {
-                Text("Применить")
+                Text(stringResource(R.string.common_apply))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }
@@ -882,30 +920,23 @@ private fun FrequencyResponseCard(
     val targetRefColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     val futureColor = SignalDspBlue
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(0.dp)
-    ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Амплитудно-частотная характеристика",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    String.format(Locale.US, "Preamp %+.1f дБ", preampDb),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.autoeq_fr_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                stringResource(R.string.autoeq_fr_preamp, preampDb),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
             Spacer(Modifier.height(10.dp))
 
@@ -923,7 +954,7 @@ private fun FrequencyResponseCard(
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        "${maxDb.toInt()} дБ",
+                        stringResource(R.string.autoeq_fr_db_tick, maxDb.toInt()),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -933,7 +964,7 @@ private fun FrequencyResponseCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "${minDb.toInt()} дБ",
+                        stringResource(R.string.autoeq_fr_db_tick, minDb.toInt()),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1064,19 +1095,21 @@ private fun FrequencyResponseCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (originalCurve.isNotEmpty()) {
-                    LegendDot(color = origColor, text = "Оригинал (ваши)")
+                    LegendDot(color = origColor, text = stringResource(R.string.autoeq_legend_original))
                 }
                 LegendDot(
                     color = futureColor,
-                    text = if (originalCurve.isNotEmpty()) "После EQ (будущая)" else "Кривая EQ"
+                    text = stringResource(
+                        if (originalCurve.isNotEmpty()) R.string.autoeq_legend_predicted
+                        else R.string.autoeq_legend_eq_curve
+                    )
                 )
                 if (targetCurve.isNotEmpty()) {
-                    LegendDot(color = targetRefColor, text = "Цель")
+                    LegendDot(color = targetRefColor, text = stringResource(R.string.autoeq_legend_target))
                 }
             }
         }
     }
-}
 
 @Composable
 private fun LegendDot(color: Color, text: String) {
@@ -1186,19 +1219,19 @@ private fun HeadphonePickerDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, "Закрыть")
+                        Icon(Icons.Default.Close, stringResource(R.string.common_close))
                     }
                 }
 
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Поиск (напр. HD 600, AirPods, Moondrop)") },
+                    placeholder = { Text(stringResource(R.string.autoeq_search_placeholder)) },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Clear, "Очистить")
+                                Icon(Icons.Default.Clear, stringResource(R.string.common_clear))
                             }
                         }
                     },
@@ -1256,13 +1289,13 @@ private fun SaveEqProfileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Сохранить профиль EQ") },
+        title = { Text(stringResource(R.string.autoeq_save_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Название профиля") },
+                    label = { Text(stringResource(R.string.autoeq_save_dialog_label)) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1278,7 +1311,7 @@ private fun SaveEqProfileDialog(
                     ) {
                         Checkbox(checked = overwrite, onCheckedChange = { overwrite = it })
                         Spacer(Modifier.width(6.dp))
-                        Text("Перезаписать текущий профиль")
+                        Text(stringResource(R.string.autoeq_save_dialog_overwrite))
                     }
                 }
             }
@@ -1288,11 +1321,11 @@ private fun SaveEqProfileDialog(
                 onClick = { onSave(name, overwrite) },
                 enabled = name.isNotBlank()
             ) {
-                Text("Сохранить")
+                Text(stringResource(R.string.common_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }

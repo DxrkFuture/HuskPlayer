@@ -197,8 +197,11 @@ public:
     bool open(libusb_context* ctx, uint16_t vid, uint16_t pid, int fd, bool use_android_fd);
     void close();
 
-    void setBufferMs(int ms) { buffer_ms_ = std::max(50, std::min(2000, ms)); }
+    void setBufferMs(int ms) { buffer_ms_ = std::max(50, std::min(4000, ms)); }
     int  getBufferMs() const { return buffer_ms_; }
+
+    void setPrebufferMs(int ms) { prebuffer_ms_ = std::max(20, std::min(1500, ms)); }
+    int  getPrebufferMs() const { return prebuffer_ms_; }
 
     const std::vector<UsbAudioFormat>& get_available_formats() const { return available_formats_; }
     const UsbAudioFormat* find_best_format(int sample_rate, int bit_depth, bool want_dsd) const;
@@ -293,6 +296,7 @@ private:
     std::vector<UsbAudioFormat>               available_formats_;
 
     int                              buffer_ms_ = DEFAULT_RING_BUFFER_MS;
+    int                              prebuffer_ms_ = 40;
     std::unique_ptr<AudioRingBuffer> ring_buf_;
 
     std::atomic<uint32_t> underrun_count_{0};

@@ -25,6 +25,7 @@ import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
@@ -88,6 +89,7 @@ class AudioPlaybackService : Service() {
         const val ACTION_PREV             = "com.dxrkfuture.usbhuskplayer.ACTION_PREV"
         const val ACTION_VOL_UP           = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_UP"
         const val ACTION_VOL_DN           = "com.dxrkfuture.usbhuskplayer.ACTION_VOL_DOWN"
+        const val ACTION_NOTIFICATION_DISMISSED = "com.dxrkfuture.usbhuskplayer.ACTION_NOTIFICATION_DISMISSED"
 
         /**
          * Запустить сервис в foreground без запуска воспроизведения.
@@ -233,19 +235,36 @@ class AudioPlaybackService : Service() {
     }
 
     // ── State ─────────────────────────────────────────────────────────────────
-    private var currentTrackName: String  = "Воспроизведение"
+    private var currentTrackName: String = ""
     private var currentTrackDurationMs: Long = 0L
+    private var lastKnownTitle: String = ""
+    private var lastKnownArtist: String = ""
+    private var lastKnownTrackPath: String? = null
+    private var lastKnownCoverPath: String? = null
+    private var lastKnownDurationMs: Long = 0L
+    private var lastLoadedCoverBitmap: android.graphics.Bitmap? = null
     private var isServiceStarted = false
+    private var notificationDismissedByUser = false
     private var lastIsUsbMode: Boolean? = null
     private var positionUpdateJob: Job? = null
+    private var restoreNotificationJob: Job? = null
+    private var metadataCoverJob: Job? = null
+    private var notificationCheckTick = 0
 
     // ─────────────────────────────────────────────────────────────────────────
     // Lifecycle
     // ─────────────────────────────────────────────────────────────────────────
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageManager.localizedContext(newBase))
+    }
+
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "onCreate")
+        val defaultTitle = AppLanguageManager.getString(this, R.string.service_playback_default_title)
+        if (currentTrackName.isEmpty()) currentTrackName = defaultTitle
+        if (lastKnownTitle.isEmpty()) lastKnownTitle = defaultTitle
 
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
@@ -282,18 +301,22 @@ class AudioPlaybackService : Service() {
                         val title = track.metadata["title"]?.takeIf { it.isNotBlank() }
                             ?: track.name
                         val artist = track.metadata["artist"]?.takeIf { it.isNotBlank() }
-                            ?: "Неизвестный исполнитель"
+                            ?: AppLanguageManager.getString(
+                                this@AudioPlaybackService,
+                                R.string.common_unknown_artist
+                            )
                         val durationMs = track.metadata["durationMs"]?.toLongOrNull()
                             ?: track.metadata["duration"]?.toLongOrNull()
+                            ?: GlobalUtils.getCurrentTrackDurationMs().takeIf { it > 0 }
                             ?: 0L
                         currentTrackName = title
-                        if (durationMs > 0) currentTrackDurationMs = durationMs
+                        currentTrackDurationMs = durationMs.coerceAtLeast(0L)
                         updateMediaSessionMetadata(
                             track.path,
                             track.metadata["coverPath"],
                             title,
                             artist,
-                            durationMs
+                            currentTrackDurationMs
                         )
                         if (isServiceStarted) {
                             updateNotification(isPlaying = GlobalUtils.isPlaying.value)
@@ -313,6 +336,10 @@ class AudioPlaybackService : Service() {
                     requestAudioFocus()
                     val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
                     volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
+                    if (isServiceStarted && (notificationDismissedByUser || !isNotificationPresent())) {
+                        recreateMediaSessionAndRestoreNotification()
+                        return@collectLatest
+                    }
                 } else {
                     // Не держим WakeLock бесконечно, пока плеер стоит на паузе
                     releaseWakeLock()
@@ -330,7 +357,8 @@ class AudioPlaybackService : Service() {
         when (intent?.action) {
 
             ACTION_START_FOREGROUND -> {
-                val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME) ?: "Воспроизведение"
+                val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME)
+                    ?: AppLanguageManager.getString(this, R.string.service_playback_default_title)
                 val artist = GlobalUtils.getCurrentArtist()
                 currentTrackName = fileName
 
@@ -340,7 +368,12 @@ class AudioPlaybackService : Service() {
                 // поэтому wake lock ОБЯЗАН быть здесь, а не только в ACTION_PLAY.
                 acquireWakeLock()
 
-                startForegroundWithNotification()
+                if (isServiceStarted && (notificationDismissedByUser || !isNotificationPresent())) {
+                    recreateMediaSessionAndRestoreNotification()
+                } else {
+                    notificationDismissedByUser = false
+                    startForegroundWithNotification()
+                }
 
                 // Синхронизируем системный ползунок с реальной громкостью плеера
                 // (иначе 10/10 → «+» упирается в потолок, а «−» работает).
@@ -370,7 +403,8 @@ class AudioPlaybackService : Service() {
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
-                val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME) ?: "Неизвестный трек"
+                val fileName = intent.getStringExtra(EXTRA_AUDIO_FILE_NAME)
+                    ?: AppLanguageManager.getString(this, R.string.service_playback_unknown_track)
                 val startPos = intent.getLongExtra(EXTRA_START_POS, 0L)
                 val artist = GlobalUtils.getCurrentArtist()
 
@@ -418,6 +452,19 @@ class AudioPlaybackService : Service() {
                 val vol = GlobalUtils.getFilterVolume().coerceIn(0, 100)
                 volumeProvider.currentVolume = ((vol + 2) / 5).coerceIn(0, 20)
                 updateNotification(isPlaying = GlobalUtils.isPlaying.value)
+            }
+
+            ACTION_NOTIFICATION_DISMISSED -> {
+                notificationDismissedByUser = true
+                if (isServiceStarted && GlobalUtils.isPlaying.value) {
+                    restoreNotificationJob?.cancel()
+                    restoreNotificationJob = serviceScope.launch {
+                        delay(350L)
+                        if (isServiceStarted && GlobalUtils.isPlaying.value && !isNotificationPresent()) {
+                            recreateMediaSessionAndRestoreNotification()
+                        }
+                    }
+                }
             }
 
             else -> {
@@ -532,6 +579,11 @@ class AudioPlaybackService : Service() {
     private fun handleStop() {
         positionUpdateJob?.cancel()
         positionUpdateJob = null
+        restoreNotificationJob?.cancel()
+        restoreNotificationJob = null
+        metadataCoverJob?.cancel()
+        metadataCoverJob = null
+        notificationDismissedByUser = false
         isServiceStarted  = false
         mediaSession.isActive = false
         serviceScope.launch {
@@ -656,12 +708,13 @@ class AudioPlaybackService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val locCtx = AppLanguageManager.localizedContext(this)
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "Husk Player", // TODO
+                locCtx.getString(R.string.app_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "USB DAC Audio Player"
+                description = locCtx.getString(R.string.service_playback_channel_desc)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -671,6 +724,7 @@ class AudioPlaybackService : Service() {
     }
 
     private fun buildNotification(isPlaying: Boolean): Notification {
+        val locCtx = AppLanguageManager.localizedContext(this)
         val openAppIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).apply {
@@ -693,29 +747,92 @@ class AudioPlaybackService : Service() {
             Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_NEXT },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val dismissedIntent = PendingIntent.getService(
+            this, 4,
+            Intent(this, AudioPlaybackService::class.java).apply { action = ACTION_NOTIFICATION_DISMISSED },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val volumeText = "${GlobalUtils.getFilterVolume()}%"
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle(currentTrackName)
+            .setContentTitle(currentTrackName.ifBlank { locCtx.getString(R.string.service_playback_default_title) })
             .setContentText(
-                if (isPlaying) "Воспроизведение • 🔊 $volumeText" else "Пауза • 🔊 $volumeText"
+                locCtx.getString(
+                    if (isPlaying) R.string.service_playback_status_playing else R.string.service_playback_status_paused,
+                    volumeText
+                )
             )
             .setSmallIcon(R.drawable.husklogo)
-            .addAction(android.R.drawable.ic_media_previous, "Назад", prevIntent)
-            .addAction(android.R.drawable.ic_delete, "Стоп", stopIntent)
-            .addAction(android.R.drawable.ic_media_next, "Далее", nextIntent)
+            .addAction(
+                android.R.drawable.ic_media_previous,
+                locCtx.getString(R.string.service_playback_action_prev),
+                prevIntent
+            )
+            .addAction(
+                android.R.drawable.ic_delete,
+                locCtx.getString(R.string.service_playback_action_stop),
+                stopIntent
+            )
+            .addAction(
+                android.R.drawable.ic_media_next,
+                locCtx.getString(R.string.service_playback_action_next),
+                nextIntent
+            )
             .setStyle(
                 androidx.media.app.NotificationCompat.MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
             .setContentIntent(openAppIntent)
+            .setDeleteIntent(dismissedIntent)
             .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .build()
+    }
+
+    private fun isNotificationPresent(): Boolean {
+        return try {
+            getSystemService(NotificationManager::class.java)
+                .activeNotifications
+                .any { it.id == NOTIFICATION_ID }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun recreateMediaSessionAndRestoreNotification() {
+        if (!isServiceStarted) return
+        Log.d(TAG, "Restoring dismissed lockscreen media notification & MediaSession")
+        restoreNotificationJob?.cancel()
+        notificationDismissedByUser = false
+
+        val oldSession = mediaSession
+        lastIsUsbMode = null
+        initMediaSession()
+        oldSession.isActive = false
+        oldSession.release()
+
+        val track = PlayerController.currentTrack.value
+        val title = track?.metadata?.get("title")?.takeIf { it.isNotBlank() }
+            ?: track?.name
+            ?: lastKnownTitle
+        val artist = track?.metadata?.get("artist")?.takeIf { it.isNotBlank() }
+            ?: lastKnownArtist.ifBlank { GlobalUtils.getCurrentArtist() }
+        val dur = GlobalUtils.getCurrentTrackDurationMs().takeIf { it > 0 } ?: lastKnownDurationMs
+        updateMediaSessionMetadata(
+            trackPath = track?.path ?: lastKnownTrackPath,
+            coverPath = track?.metadata?.get("coverPath") ?: lastKnownCoverPath,
+            title = title,
+            artist = artist,
+            durationMs = dur
+        )
+        updateMediaSessionState(GlobalUtils.isPlaying.value)
+        startForegroundWithNotification()
     }
 
     private fun startForegroundWithNotification() {
@@ -729,10 +846,12 @@ class AudioPlaybackService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         isServiceStarted = true
+        notificationDismissedByUser = false
     }
 
     private fun updateNotification(isPlaying: Boolean) {
         if (!isServiceStarted) return
+        if (notificationDismissedByUser && !isPlaying) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, buildNotification(isPlaying))
     }
@@ -791,7 +910,34 @@ class AudioPlaybackService : Service() {
         artist: String,
         durationMs: Long
     ) {
-        serviceScope.launch {
+        val sameArtworkSource = (trackPath == lastKnownTrackPath && coverPath == lastKnownCoverPath)
+        if (!sameArtworkSource) {
+            lastLoadedCoverBitmap = null
+        }
+        lastKnownTrackPath = trackPath
+        lastKnownCoverPath = coverPath
+        lastKnownTitle = title
+        lastKnownArtist = artist
+        lastKnownDurationMs = durationMs
+
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+            .putLong(
+                MediaMetadataCompat.METADATA_KEY_DURATION,
+                if (durationMs > 0) durationMs else -1L
+            )
+        if (sameArtworkSource && lastLoadedCoverBitmap != null) {
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, lastLoadedCoverBitmap)
+            mediaSession.setMetadata(builder.build())
+            return
+        }
+
+        // Push text metadata synchronously first so lockscreen immediately has title & artist
+        mediaSession.setMetadata(builder.build())
+
+        metadataCoverJob?.cancel()
+        metadataCoverJob = serviceScope.launch {
             val coverBitmap = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 try {
                     if (trackPath != null) {
@@ -804,19 +950,20 @@ class AudioPlaybackService : Service() {
                 } catch (_: Exception) { null }
             }
 
-            mediaSession.setMetadata(
-                MediaMetadataCompat.Builder()
-                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-                    .putLong(
-                        MediaMetadataCompat.METADATA_KEY_DURATION,
-                        if (durationMs > 0) durationMs else -1L
-                    )
-                    .apply {
-                        coverBitmap?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it) }
-                    }
-                    .build()
-            )
+            if (coverBitmap != null) {
+                lastLoadedCoverBitmap = coverBitmap
+                mediaSession.setMetadata(
+                    MediaMetadataCompat.Builder()
+                        .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                        .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                        .putLong(
+                            MediaMetadataCompat.METADATA_KEY_DURATION,
+                            if (durationMs > 0) durationMs else -1L
+                        )
+                        .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, coverBitmap)
+                        .build()
+                )
+            }
         }
     }
 
@@ -828,10 +975,24 @@ class AudioPlaybackService : Service() {
 
     private fun startPositionUpdateLoop() {
         positionUpdateJob?.cancel()
+        notificationCheckTick = 0
         positionUpdateJob = serviceScope.launch {
             while (isActive) {
                 // 500 мс вместо 1000 — позиция в шторке/lock screen обновляется плавнее
-                updateMediaSessionState(GlobalUtils.isPlaying.value)
+                val playing = GlobalUtils.isPlaying.value
+                updateMediaSessionState(playing)
+
+                // Периодически проверяем, не было ли уведомление смахнуто на экране блокировки во время воспроизведения
+                notificationCheckTick++
+                if (playing && isServiceStarted && notificationCheckTick >= 4) {
+                    notificationCheckTick = 0
+                    if ((notificationDismissedByUser || !isNotificationPresent()) &&
+                        restoreNotificationJob?.isActive != true
+                    ) {
+                        recreateMediaSessionAndRestoreNotification()
+                    }
+                }
+
                 delay(500L)
             }
         }
@@ -843,13 +1004,17 @@ class AudioPlaybackService : Service() {
     ) {
         val state   = if (isPlaying) PlaybackStateCompat.STATE_PLAYING
         else           PlaybackStateCompat.STATE_PAUSED
-        val actions = PlaybackStateCompat.ACTION_PLAY or
+        val baseActions = PlaybackStateCompat.ACTION_PLAY or
                 PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_STOP  or
+                PlaybackStateCompat.ACTION_STOP or
                 PlaybackStateCompat.ACTION_PLAY_PAUSE or
                 PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackStateCompat.ACTION_SEEK_TO  // ← таймлайн в шторке и lock screen
+                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+        val actions = if (currentTrackDurationMs > 0L) {
+            baseActions or PlaybackStateCompat.ACTION_SEEK_TO
+        } else {
+            baseActions
+        }
 
         val playbackSpeed = if (isPlaying) 1.0f else 0.0f
         mediaSession.setPlaybackState(

@@ -49,7 +49,8 @@ add_library(native-audio SHARED
         AudioFilter.cpp
         DspChain.cpp
         AudioMetadata.cpp
-        UsbAudioDriver.cpp)
+        UsbAudioDriver.cpp
+        StreamBridgeJni.cpp)
 
 target_include_directories(native-audio PRIVATE
         ${LIBUSB_INCLUDE_DIR}

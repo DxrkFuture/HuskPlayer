@@ -1,0 +1,98 @@
+package com.dxrkfuture.usbhuskplayer
+
+import com.dxrkfuture.usbhuskplayer.Utils.StreamSourceEntity
+import com.dxrkfuture.usbhuskplayer.streaming.OpenSubsonicClient
+import com.dxrkfuture.usbhuskplayer.streaming.RadioBrowserApi
+import com.dxrkfuture.usbhuskplayer.streaming.RadioStationDto
+import com.dxrkfuture.usbhuskplayer.streaming.StreamSourceType
+import com.dxrkfuture.usbhuskplayer.streaming.extractSafeHost
+import com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl
+import com.dxrkfuture.usbhuskplayer.streaming.toSubtitle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StreamingUtilsTest {
+
+    @Test
+    fun networkUrlDetection() {
+        assertTrue(isNetworkStreamUrl("https://stream.example.com/radio.flac"))
+        assertTrue(isNetworkStreamUrl("HTTP://192.168.1.2:8080/live"))
+        assertTrue(isNetworkStreamUrl("ftp://nas.local:21/music/track.flac"))
+        assertFalse(isNetworkStreamUrl("/storage/emulated/0/Music/song.flac"))
+        assertFalse(isNetworkStreamUrl(null))
+    }
+
+    @Test
+    fun subtitleDoesNotLeakCredentials() {
+        val src = StreamSourceEntity(
+            type = StreamSourceType.OPENSUBSONIC.dbKey,
+            name = "My Server",
+            url = "https://user:secretpass@music.example.com:4533/subsonic",
+            username = "secretuser",
+            password = "secretpassword123"
+        )
+        val sub = src.toSubtitle()
+        assertFalse(sub.contains("secretuser"))
+        assertFalse(sub.contains("secretpassword123"))
+        assertFalse(sub.contains("secretpass"))
+        assertTrue(sub.contains("music.example.com:4533"))
+        assertEquals("music.example.com:4533", extractSafeHost(src.url))
+    }
+
+    @Test
+    fun radioStationPrefersUrlResolved() {
+        val json = """
+            [
+              {
+                "stationuuid": "uuid-1",
+                "name": "HiRes Radio",
+                "url": "https://example.com/playlist.pls",
+                "url_resolved": "https://cdn.example.com/stream.flac",
+                "favicon": "https://example.com/icon.png",
+                "codec": "FLAC",
+                "bitrate": 1411,
+                "country": "Germany",
+                "tags": "electronic,flac",
+                "clickcount": 100,
+                "lastcheckok": 1
+              },
+              {
+                "stationuuid": "uuid-2",
+                "name": "Broken Radio",
+                "url": "https://example.com/broken.mp3",
+                "url_resolved": "https://example.com/broken.mp3",
+                "lastcheckok": 0
+              }
+            ]
+        """.trimIndent()
+        val parsed = RadioBrowserApi.parseStationsJson(json)
+        assertEquals(1, parsed.size)
+        val st: RadioStationDto = parsed.first()
+        assertEquals("https://cdn.example.com/stream.flac", st.streamUrl)
+        assertEquals("FLAC", st.codec)
+        assertEquals(1411, st.bitrate)
+    }
+
+    @Test
+    fun openSubsonicStreamUrlContainsRawFormatAndAuthToken() {
+        val src = StreamSourceEntity(
+            type = StreamSourceType.OPENSUBSONIC.dbKey,
+            name = "Navidrome",
+            url = "https://music.example.com",
+            username = "alice",
+            password = "mypassword"
+        )
+        val streamUrl = OpenSubsonicClient.buildStreamUrl(src, "track-42")
+        assertTrue(streamUrl.startsWith("https://music.example.com/rest/stream?"))
+        assertTrue(streamUrl.contains("id=track-42"))
+        assertTrue(streamUrl.contains("format=raw"))
+        assertTrue(streamUrl.contains("u=alice"))
+        assertTrue(streamUrl.contains("c=HuskPlayer"))
+        assertTrue(streamUrl.contains("f=json"))
+        assertFalse(streamUrl.contains("mypassword"))
+        val tokenMatch = Regex("""[?&]t=([0-9a-f]{32})(?:&|$)""").find(streamUrl)
+        assertTrue("Expected 32-char MD5 hex token", tokenMatch != null)
+    }
+}

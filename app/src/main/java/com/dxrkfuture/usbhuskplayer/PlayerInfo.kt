@@ -1,10 +1,12 @@
 package com.dxrkfuture.usbhuskplayer
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -22,20 +24,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
 import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.AudioMetadataEntity
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskSoftWhite
+import com.dxrkfuture.usbhuskplayer.ui.theme.LocalDynamicAccent
 import com.dxrkfuture.usbhuskplayer.ui.theme.SignalBitPerfectGreen
 import com.dxrkfuture.usbhuskplayer.ui.theme.SignalDspBlue
 import com.dxrkfuture.usbhuskplayer.ui.theme.SignalResampleAmber
@@ -44,19 +51,33 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-internal fun formatSampleRate(rate: Int): String = when {
+internal fun formatSampleRate(context: Context, rate: Int): String = when {
     rate <= 0 -> "—"
-    rate < 1000 -> "$rate Гц"
-    rate % 1000 == 0 -> "${rate / 1000} кГц"
-    else -> String.format(Locale.US, "%.3f", rate / 1000.0)
-        .trimEnd('0').trimEnd('.') + " кГц"
+    rate < 1000 -> context.getString(R.string.audio_hz_value, rate)
+    rate % 1000 == 0 -> context.getString(R.string.audio_khz_value, (rate / 1000).toString())
+    else -> context.getString(
+        R.string.audio_khz_value,
+        String.format(Locale.US, "%.3f", rate / 1000.0).trimEnd('0').trimEnd('.')
+    )
 }
 
+@Composable
+internal fun formatSampleRate(rate: Int): String =
+    formatSampleRate(LocalContext.current, rate)
+
+private fun formatSampleRateCompact(rate: Int): String = when {
+    rate <= 0 -> "—"
+    rate < 1000 -> "${rate}Hz"
+    rate % 1000 == 0 -> "${rate / 1000}kHz"
+    else -> String.format(Locale.US, "%.1fkHz", rate / 1000.0)
+}
+
+@Composable
 internal fun formatChannels(ch: Int): String = when {
     ch <= 0 -> "—"
-    ch == 1 -> "1 (Моно)"
-    ch == 2 -> "2 (Стерео)"
-    else -> "$ch кан."
+    ch == 1 -> stringResource(R.string.audio_channels_mono)
+    ch == 2 -> stringResource(R.string.audio_channels_stereo)
+    else -> stringResource(R.string.audio_channels_count, ch)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -66,60 +87,98 @@ internal fun AudioSpecLine(
     metadata: AudioMetadataEntity?,
     isPlaying: Boolean,
     onOpenPath: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAmbientDark: Boolean = false
 ) {
-    var showDac by rememberSaveable { mutableStateOf(false) }
+    // Default true = output capsule (e.g. "USB DAC • 24bit / 96kHz"), tap toggles source file details
+    var showDac by rememberSaveable { mutableStateOf(true) }
     val haptics = LocalHapticFeedback.current
+
+    val pipe by produceState<Map<String, Any>?>(null, track.path, isPlaying) {
+        delay(250)
+        value = withContext(Dispatchers.IO) { GlobalUtils.getPipelineInfo() }
+    }
 
     val trackText = run {
         val sr = metadata?.sampleRate?.takeIf { it > 0 }
             ?: track.metadata["sampleRate"]?.toIntOrNull() ?: 0
         val bits = metadata?.bitsPerSample?.takeIf { it > 0 }
             ?: track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
-        val ch = metadata?.channels?.takeIf { it > 0 } ?: 0
         val codec = (metadata?.codec?.takeIf { it.isNotBlank() }
             ?: metadata?.format?.takeIf { it.isNotBlank() }
             ?: track.extension.takeIf { it.isNotBlank() })
-            ?.lowercase()
+            ?.uppercase()
+        val rateBits = listOfNotNull(
+            bits.takeIf { it > 0 }?.let { "${it}bit" },
+            sr.takeIf { it > 0 }?.let(::formatSampleRateCompact)
+        ).joinToString(" / ")
         listOfNotNull(
-            sr.takeIf { it > 0 }?.let(::formatSampleRate),
-            bits.takeIf { it > 0 }?.let { "$it бит" },
-            ch.takeIf { it > 0 && it != 2 }?.let { "${it}ch" },
-            codec
-        ).joinToString(" ").ifEmpty { "—" }
+            codec,
+            rateBits.takeIf { it.isNotEmpty() }
+        ).joinToString(" • ").ifEmpty { "—" }
     }
 
-    val pipe by produceState<Map<String, Any>?>(null, track.path, isPlaying) {
-        delay(350)
-        value = withContext(Dispatchers.IO) { GlobalUtils.getPipelineInfo() }
-    }
-    val isSystemAudio = ((pipe?.get("dacName") as? String) ?: "")
-        .contains("Android Audio", ignoreCase = true)
+    val dacNameRaw = (pipe?.get("dacName") as? String) ?: ""
+    val isSystemAudio = dacNameRaw.contains("Android Audio", ignoreCase = true) ||
+        GlobalUtils.getCurrentDeviceId() == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID
+
     val dacText = run {
-        val sr = (pipe?.get("dacSampleRate") as? Number)?.toInt() ?: 0
-        val bits = (pipe?.get("dacBitDepth") as? Number)?.toInt() ?: 0
-        val ch = (pipe?.get("dacChannels") as? Number)?.toInt() ?: 0
-        val fmt = (pipe?.get("dacFormat") as? String)?.takeIf { it.isNotBlank() }
+        val sr = (pipe?.get("dacSampleRate") as? Number)?.toInt()
+            ?: metadata?.sampleRate?.takeIf { it > 0 }
+            ?: track.metadata["sampleRate"]?.toIntOrNull() ?: 0
+        val bits = (pipe?.get("dacBitDepth") as? Number)?.toInt()
+            ?: metadata?.bitsPerSample?.takeIf { it > 0 }
+            ?: track.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
+        val outputLabel = if (isSystemAudio) {
+            stringResource(R.string.player_spec_android_audio)
+        } else {
+            stringResource(R.string.player_spec_usb_dac)
+        }
+        val rateBits = listOfNotNull(
+            bits.takeIf { it > 0 }?.let { "${it}bit" },
+            sr.takeIf { it > 0 }?.let(::formatSampleRateCompact)
+        ).joinToString(" / ")
         listOfNotNull(
-            sr.takeIf { it > 0 }?.let(::formatSampleRate),
-            bits.takeIf { it > 0 }?.let { "$it бит" },
-            ch.takeIf { it > 0 && it != 2 }?.let { "${it}ch" },
-            fmt
-        ).joinToString(" ").ifEmpty { "—" }
+            outputLabel,
+            rateBits.takeIf { it.isNotEmpty() }
+        ).joinToString(" • ")
     }
 
-    val shape = RoundedCornerShape(50)
-    Box(
+    val dynamicAccent = LocalDynamicAccent.current
+    val containerColor = if (onAmbientDark) {
+        lerp(Color(0xFF16181E), dynamicAccent, 0.06f).copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val borderColor = if (onAmbientDark) {
+        lerp(HuskSoftWhite, dynamicAccent, 0.35f).copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    }
+    val contentColor = if (onAmbientDark) {
+        HuskSoftWhite.copy(alpha = 0.90f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val iconTint = if (onAmbientDark) {
+        dynamicAccent
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
         modifier = modifier
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clip(CircleShape)
             .combinedClickable(
                 onClick = { showDac = !showDac },
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onOpenPath()
                 }
-            )
+            ),
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(0.5.dp, borderColor)
     ) {
         AnimatedContent(
             targetState = showDac,
@@ -127,7 +186,7 @@ internal fun AudioSpecLine(
             label = "specLine"
         ) { dac ->
             Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
@@ -137,15 +196,23 @@ internal fun AudioSpecLine(
                         isSystemAudio -> Icons.Default.Speaker
                         else -> Icons.Default.Usb
                     },
-                    contentDescription = if (dac) (if (isSystemAudio) "Динамик / BT" else "ЦАП") else "Трек",
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    contentDescription = when {
+                        !dac -> stringResource(R.string.player_spec_track)
+                        isSystemAudio -> stringResource(R.string.player_spec_speaker_bt)
+                        else -> stringResource(R.string.player_spec_dac)
+                    },
+                    modifier = Modifier.size(13.dp),
+                    tint = iconTint
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     if (dac) dacText else trackText,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = FontWeight.Medium,
+                    color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -203,7 +270,6 @@ internal fun SignalPathDialog(
     val liveFileCh = (pipe?.get("fileChannels") as? Number)?.toInt()?.takeIf { it > 0 } ?: fileCh
     val liveFileFmt = (pipe?.get("fileFormat") as? String)?.ifBlank { null } ?: fileFmt
 
-    // Читаем состояние DSP из nativeGetPipelineInfo() с фолбэком на DspManager
     val volumePct = (pipe?.get("volumePercent") as? Number)?.toInt()
         ?: GlobalUtils.getFilterVolume()
     val preampDb = ((pipe?.get("preampDbX10") as? Number)?.toInt()
@@ -214,7 +280,7 @@ internal fun SignalPathDialog(
     } else dspState.settings.eqEnabled
     val eqProfileName = (pipe?.get("eqProfileName") as? String)?.ifBlank { null }
         ?: dspState.activeProfile?.name
-        ?: "Эквалайзер"
+        ?: stringResource(R.string.processing_node_parametric_eq_short)
     val eqBandCount = (pipe?.get("eqBandCount") as? Number)?.toInt()
         ?: dspState.activeBands.size
 
@@ -253,164 +319,182 @@ internal fun SignalPathDialog(
     }
 
     val isSystemAudio = dacName.contains("Android Audio", ignoreCase = true) ||
-            deviceLabel == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID
+        deviceLabel == GlobalUtils.SYSTEM_AUDIO_DEVICE_ID
     val rateChanged = swr && liveFileSr > 0 && dacSr > 0 && liveFileSr != dacSr
     val isBitPerfect = !isSystemAudio &&
-            !rateChanged && dspBypass && !(swr && liveFileBits != dacBits && dacBits > 0)
+        !rateChanged && dspBypass && !(swr && liveFileBits != dacBits && dacBits > 0)
 
-    val swrSummary = remember(swr, s24, liveFileSr, dacSr, liveFileBits, dacBits, liveFileFmt, dacFmt) {
+    val swrSummary = remember(context, swr, s24, liveFileSr, dacSr, liveFileBits, dacBits, liveFileFmt, dacFmt) {
         if (!swr && !s24) {
-            "Выключен · Bit-Perfect обход"
+            context.getString(R.string.signal_path_swr_bypass)
         } else {
             val parts = mutableListOf<String>()
             if (rateChanged) {
-                parts.add("Частота: ${formatSampleRate(liveFileSr)} → ${formatSampleRate(dacSr)}")
+                parts.add(
+                    context.getString(
+                        R.string.signal_path_swr_rate,
+                        formatSampleRate(context, liveFileSr),
+                        formatSampleRate(context, dacSr)
+                    )
+                )
             }
             val outWireFmt = if (s24) "S24_3LE" else dacFmt
             if (liveFileFmt.isNotBlank() && outWireFmt.isNotBlank() && !liveFileFmt.equals(outWireFmt, true)) {
-                parts.add("Формат: $liveFileFmt → $outWireFmt")
+                parts.add(context.getString(R.string.signal_path_swr_format, liveFileFmt, outWireFmt))
             } else if (s24) {
-                parts.add("Упаковка: S32 → S24_3LE")
+                parts.add(context.getString(R.string.signal_path_swr_pack))
             }
-            parts.joinToString("\n").ifEmpty { "Конвертация формата (без потери данных)" }
+            parts.joinToString("\n").ifEmpty {
+                context.getString(R.string.signal_path_swr_lossless_conv)
+            }
         }
     }
 
     val dspLines = buildList {
-        if (volumePct != 100) add("Громкость: $volumePct%")
+        if (volumePct != 100) add(stringResource(R.string.signal_path_dsp_volume, volumePct))
         if (kotlin.math.abs(preampDb) > 0.05f) {
-            add(String.format(Locale.US, "Предусиление: %+.1f дБ", preampDb))
+            add(stringResource(R.string.signal_path_dsp_preamp, preampDb))
         }
         if (eqEnabled) {
-            add("EQ: $eqProfileName ($eqBandCount полос)")
+            add(stringResource(R.string.signal_path_dsp_eq, eqProfileName, eqBandCount))
         }
-        if (crossfeedEnabled) add("Crossfeed: $crossfeedPct%")
+        if (crossfeedEnabled) add(stringResource(R.string.signal_path_dsp_crossfeed, crossfeedPct))
         if (monoEnabled) {
-            add("Режим: Моно")
+            add(stringResource(R.string.signal_path_dsp_mono))
         } else if (stereoWidthPct != 100) {
-            add("Стереопанорама: $stereoWidthPct%")
+            add(stringResource(R.string.signal_path_dsp_stereo_width, stereoWidthPct))
         }
         if (balancePct != 0) {
-            add("Баланс: ${if (balancePct > 0) "R+$balancePct" else "L$balancePct"}%")
+            add(
+                stringResource(
+                    R.string.signal_path_dsp_balance,
+                    if (balancePct > 0) "R+$balancePct" else "L$balancePct"
+                )
+            )
         }
-        if (reverbEnabled) add("Реверберация: $reverbWetPct%")
+        if (reverbEnabled) add(stringResource(R.string.signal_path_dsp_reverb, reverbWetPct))
         if (limiterEnabled) {
-            add(String.format(Locale.US, "Лимитер: порог %.1f дБ", limiterThresholdDb))
+            add(stringResource(R.string.signal_path_dsp_limiter, limiterThresholdDb))
         }
     }
 
+    val dynamicAccent = LocalDynamicAccent.current
     val statusColor = when {
         !isPlaying && track == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        isSystemAudio               -> SignalDspBlue
-        isBitPerfect && !swr        -> SignalBitPerfectGreen
-        rateChanged                 -> SignalResampleAmber
-        !dspBypass                  -> SignalDspBlue
-        else                        -> SignalBitPerfectGreen
+        isSystemAudio -> dynamicAccent
+        isBitPerfect && !swr -> SignalBitPerfectGreen
+        rateChanged -> SignalResampleAmber
+        !dspBypass -> dynamicAccent
+        else -> SignalBitPerfectGreen
     }
     val statusTitle = when {
-        track == null        -> "Нет активного трека"
-        isSystemAudio        -> "Обычный режим (Android Audio)"
-        isBitPerfect && !swr -> "Bit-Perfect"
-        isBitPerfect         -> "Без потерь (упаковка)"
-        rateChanged          -> "Ресемплинг активен"
-        else                 -> "Обработка DSP"
+        track == null -> stringResource(R.string.signal_path_status_no_track)
+        isSystemAudio -> stringResource(R.string.signal_path_status_normal)
+        isBitPerfect && !swr -> stringResource(R.string.signal_path_status_bit_perfect)
+        isBitPerfect -> stringResource(R.string.signal_path_status_lossless_pack)
+        rateChanged -> stringResource(R.string.signal_path_status_resampling)
+        else -> stringResource(R.string.signal_path_status_dsp)
     }
 
     InfoSheetDialog(
-        title = "Путь обработки",
+        title = stringResource(R.string.signal_path_title),
         icon = Icons.Default.Tune,
         onDismiss = onDismiss
     ) {
-        // Overall signal quality badge
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = statusColor.copy(alpha = 0.14f),
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(statusColor.copy(alpha = 0.10f))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(statusColor)
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    statusTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusColor
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        statusTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor
-                    )
-                    Text(
-                        when {
-                            !isPlaying    -> "Ожидание воспроизведения"
-                            isSystemAudio -> "Системный микшер (Динамики / Bluetooth)"
-                            else          -> "Активный USB-поток (USB Husk Audio Core)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    when {
+                        !isPlaying -> stringResource(R.string.signal_path_sub_waiting)
+                        isSystemAudio -> stringResource(R.string.signal_path_sub_system_mixer)
+                        else -> stringResource(R.string.signal_path_sub_usb_stream)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
         Spacer(Modifier.height(4.dp))
 
-        // Timeline Node 1: Source
+        val liveFileBitsText = if (liveFileBits > 0) {
+            stringResource(R.string.track_info_bits_value, liveFileBits)
+        } else "—"
         SignalPathNode(
             dotColor = SignalBitPerfectGreen,
-            title = "Источник · $codecLabel",
-            subtitle = "${formatSampleRate(liveFileSr)} · ${if (liveFileBits > 0) "$liveFileBits бит" else "—"} · ${formatChannels(liveFileCh)}",
+            title = stringResource(R.string.signal_path_source_title, codecLabel),
+            subtitle = "${formatSampleRate(liveFileSr)} · $liveFileBitsText · ${formatChannels(liveFileCh)}",
             detail = "${track?.path?.substringAfterLast('/') ?: "—"} ($liveFileFmt)",
             isLast = false
         )
 
-        // Timeline Node 2: Resampler / Format converter
         SignalPathNode(
             dotColor = when {
                 !swr && !s24 -> SignalBitPerfectGreen
-                rateChanged  -> SignalResampleAmber
-                else         -> SignalDspBlue
+                rateChanged -> SignalResampleAmber
+                else -> SignalDspBlue
             },
-            title = "Ресемплер (SWR)",
+            title = stringResource(R.string.signal_path_resampler_title),
             subtitle = swrSummary,
             isLast = false
         )
 
-        // Timeline Node 3: DSP / Filter Volume / AutoEQ / Effects / Limiter
         SignalPathNode(
             dotColor = if (dspLines.isEmpty()) SignalBitPerfectGreen else SignalDspBlue,
-            title = "Обработка (DSP)",
+            title = stringResource(R.string.signal_path_dsp_title),
             subtitle = if (dspLines.isEmpty()) {
-                "Выключено · Unity Gain (100%)"
+                stringResource(R.string.signal_path_dsp_off)
             } else {
                 dspLines.joinToString("\n")
             },
             isLast = false
         )
 
-        // Timeline Node 4: Вывод (USB ЦАП или Android Audio)
-        val dacWire = if (s24) "S24_3LE (3 байта/сэмпл)" else dacFmt.ifBlank { "—" }
+        val dacWire = if (s24) stringResource(R.string.signal_path_wire_s24) else dacFmt.ifBlank { "—" }
         val dacTitle = when {
-            isSystemAudio -> "Системный вывод · ${dacName.takeIf { it.isNotBlank() && it != "—" } ?: "Android Audio"}"
-            dacName.isNotBlank() && dacName != "—" -> "USB Вывод · $dacName"
-            else -> "USB Вывод · $deviceLabel"
+            isSystemAudio -> stringResource(
+                R.string.signal_path_output_system,
+                dacName.takeIf { it.isNotBlank() && it != "—" }
+                    ?: stringResource(R.string.player_spec_android_audio)
+            )
+            dacName.isNotBlank() && dacName != "—" -> stringResource(R.string.signal_path_output_usb, dacName)
+            else -> stringResource(R.string.signal_path_output_usb, deviceLabel)
         }
+        val dacBitsText = if (dacBits > 0) {
+            stringResource(R.string.track_info_bits_value, dacBits)
+        } else "—"
         SignalPathNode(
             dotColor = statusColor,
             title = dacTitle,
-            subtitle = "${formatSampleRate(dacSr)} · ${if (dacBits > 0) "$dacBits бит" else "—"} · ${formatChannels(dacCh)}",
+            subtitle = "${formatSampleRate(dacSr)} · $dacBitsText · ${formatChannels(dacCh)}",
             detail = buildString {
                 if (isSystemAudio) {
-                    append("Динамики / Bluetooth · Микшер Android (без Bit-Perfect) · Буфер: $bufferSize мс")
+                    append(stringResource(R.string.signal_path_detail_system, bufferSize))
                 } else {
-                    append("Шина: $dacWire · Буфер: $bufferSize мс")
+                    append(stringResource(R.string.signal_path_detail_usb, dacWire, bufferSize))
                     if (!availRates.isNullOrBlank()) {
-                        append("\nПоддерживаемые частоты: $availRates")
+                        append("\n")
+                        append(stringResource(R.string.signal_path_supported_rates, availRates))
                     }
                 }
             },
@@ -432,7 +516,6 @@ private fun SignalPathNode(
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
     ) {
-        // Timeline rail + glowing dot
         Column(
             modifier = Modifier.width(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -455,10 +538,10 @@ private fun SignalPathNode(
             if (!isLast) {
                 Box(
                     modifier = Modifier
-                        .width(2.dp)
+                        .width(1.5.dp)
                         .weight(1f)
                         .padding(vertical = 3.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                 )
             }
         }
@@ -486,13 +569,14 @@ private fun SignalPathNode(
                 Text(
                     detail,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun InfoSheetDialog(
     title: String,
@@ -500,81 +584,97 @@ internal fun InfoSheetDialog(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accentColor = LocalDynamicAccent.current
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        scrimColor = Color.Black.copy(alpha = 0.28f)
     ) {
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(if (isLandscape) 0.58f else 0.92f)
-                .fillMaxHeight(if (isLandscape) 0.85f else 0.72f)
-                .padding(8.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            ),
-            elevation = CardDefaults.cardElevation(6.dp)
+                .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    icon,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = accentColor
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                     Icon(
-                        icon,
-                        null,
-                        Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        Icons.Default.Close,
+                        stringResource(R.string.common_close),
+                        Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Close, "Закрыть")
-                    }
                 }
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = content
-                )
             }
+            HairlineDivider()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                content = content
+            )
         }
     }
 }
 
 @Composable
-internal fun SpecRow(label: String, value: String) {
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis
-        )
+internal fun SpecRow(
+    label: String,
+    value: String,
+    showDivider: Boolean = true
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.weight(0.36f)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFeatureSettings = "tnum"
+                ),
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.64f)
+            )
+        }
+        if (showDivider) {
+            HairlineDivider()
+        }
     }
 }

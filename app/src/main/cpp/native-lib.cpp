@@ -12,6 +12,7 @@
 #include "AudioOutput.h"
 #include "AudioFilter.h"
 #include "AudioMetadata.h"
+#include "StreamBridgeJni.h"
 #include "config.h"
 
 #ifdef USE_LIBUSB
@@ -108,6 +109,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
         return cleanupAndFail();
     }
 
+    stream_jni_init(vm, env);
+
     LOGI("JNI_OnLoad: global refs cached OK");
     return JNI_VERSION_1_6;
 }
@@ -189,6 +192,8 @@ static int  g_pipe_dac_rate      = 0;
 static int  g_pipe_dac_bits      = 0;
 static int  g_pipe_dac_channels  = 0;
 static bool g_pipe_swr_active    = false;
+static int64_t g_pipe_duration_ms = 0;
+static bool g_pipe_is_live       = false;
 static char g_pipe_file_fmt[32]  = {};
 static char g_pipe_dac_fmt[64]   = {};
 static char g_pipe_dac_name[96]  = {};
@@ -341,7 +346,7 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
         return JNI_FALSE;
     }
 
-    if (startPositionMs > 0) {
+    if (startPositionMs > 0 && !g_decoder->isLiveStream()) {
         if (!g_decoder->seekTo(startPositionMs)) {
             LOGW("nativeInit: seek to %lld ms failed, starting from 0", (long long)startPositionMs);
         }
@@ -354,6 +359,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
     g_pipe_file_rate = info.sampleRate;
     g_pipe_file_bits = info.bitDepth;
     g_pipe_file_channels = info.channels;
+    g_pipe_duration_ms = info.durationMs;
+    g_pipe_is_live = g_decoder->isLiveStream();
     {
         const char* fn = av_get_sample_fmt_name(info.format);
         if (fn) {
@@ -404,7 +411,13 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
     outputConfig.sampleRate   = (sampleRate > 0) ? sampleRate : info.sampleRate;
     outputConfig.channels     = (channels > 0)   ? channels   : info.channels;
     outputConfig.bitsPerSample = (bitDepth > 0)  ? bitDepth   : info.bitDepth;
-    outputConfig.bufferMs     = g_buffer_ms.load(std::memory_order_relaxed);
+    if (g_decoder->isNetworkStream()) {
+        outputConfig.bufferMs = std::max(g_buffer_ms.load(std::memory_order_relaxed), 2000);
+        outputConfig.prebufferMs = 400;
+    } else {
+        outputConfig.bufferMs = g_buffer_ms.load(std::memory_order_relaxed);
+        outputConfig.prebufferMs = 0;
+    }
 
     if (!g_output) {
         g_output = std::make_shared<AudioOutput>();
@@ -650,6 +663,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeSeek(
         LOGE("Decoder not initialized");
         return JNI_FALSE;
     }
+    if (decoder->isLiveStream()) {
+        return JNI_FALSE;
+    }
 
     LOGD("Seek requested: %ld ms", positionMs);
 
@@ -689,6 +705,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeMute(
         JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> _lock(g_native_mutex);
     LOGD("nativeMute: fading to silence, output pipeline stays alive");
+    if (g_decoder && g_decoder->isNetworkStream()) {
+        g_decoder->abortStream();
+    }
     if (g_output) {
         g_output->mute();
     }
@@ -701,6 +720,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeStop(
     LOGD("nativeStop: stopping ISO transfers");
     g_stop_requested.store(true, std::memory_order_relaxed);
     g_seek_requested.store(false, std::memory_order_relaxed);  // FIX: reset seek flag
+    if (g_decoder) {
+        g_decoder->abortStream();
+    }
     if (g_output) {
         g_output->stopTransfers();
     }
@@ -717,6 +739,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeCleanup(
     g_pendingUsbFd.store(-1, std::memory_order_release);
     g_pipe_file_rate = g_pipe_file_bits = g_pipe_dac_rate = g_pipe_dac_bits = 0;
     g_pipe_swr_active = false;
+    g_pipe_duration_ms = 0;
+    g_pipe_is_live = false;
     g_pipe_file_fmt[0] = g_pipe_dac_fmt[0] = g_pipe_dac_name[0] = '\0';
 
     if (g_output) {
@@ -1289,6 +1313,8 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetPipelineInfo(
     jni_put_int(env, map, "fileBitDepth",   g_pipe_file_bits);
     jni_put_int(env, map, "fileChannels",   g_pipe_file_channels);
     jni_put_string(env, map, "fileFormat",  g_pipe_file_fmt);
+    jni_put_long(env, map, "durationMs",    g_pipe_duration_ms);
+    jni_put_int(env, map, "isLive",         g_pipe_is_live ? 1 : 0);
 
     jni_put_int(env, map, "dacSampleRate", dacRate);
     jni_put_int(env, map, "dacBitDepth",   dacBits);

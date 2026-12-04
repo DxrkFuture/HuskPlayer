@@ -4,6 +4,8 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import androidx.annotation.StringRes
+import com.dxrkfuture.usbhuskplayer.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +71,9 @@ object GlobalUtils {
     private const val TAG = "GlobalUtils"
     private lateinit var database: AppDatabase
     private lateinit var appContext: Context
+
+    fun getLocalizedString(@StringRes resId: Int): String? =
+        if (::appContext.isInitialized) AppLanguageManager.getString(appContext, resId) else null
 
     @Volatile private var playbackJob: Job? = null
     @Volatile private var currentPlaybackState: PlaybackState? = null
@@ -157,6 +162,24 @@ object GlobalUtils {
         }
     }
 
+    fun clearMetadataCache() {
+        metadataCache.evictAll()
+    }
+
+    fun resetRuntimeState() {
+        _selectedDeviceId.value = ""
+        activeUsbDeviceId = null
+        currentPlaybackState = null
+        playbackStartPositionMs = 0L
+        playbackStartElapsedMs = 0L
+        metadataCache.evictAll()
+        currentVolumePercent = SettingsDao.DEFAULT_VOLUME
+        try {
+            NativeAudioPlayer.nativeSetFilterVolume(SettingsDao.DEFAULT_VOLUME)
+            NativeAudioPlayer.nativeSetBufferMs(1000)
+        } catch (_: Exception) {}
+    }
+
     fun getAudioDevices(): List<AudioDevice> = runBlocking {
         withContext(Dispatchers.IO) {
             if (!::appContext.isInitialized) return@withContext emptyList()
@@ -184,9 +207,10 @@ object GlobalUtils {
                 }
                 devices.add(
                     AudioDevice(
-                        name = "Динамики / Bluetooth",
+                        name = getLocalizedString(R.string.device_system_name) ?: "Speakers / Bluetooth",
                         id = SYSTEM_AUDIO_DEVICE_ID,
-                        description = "Обычный режим · Через системный вывод Android",
+                        description = getLocalizedString(R.string.device_system_full_desc)
+                            ?: "Normal mode · Android system output",
                         isAudioDevice = false
                     )
                 )
@@ -199,8 +223,10 @@ object GlobalUtils {
 
     private fun getUsbDeviceName(usbDevice: UsbDevice): String {
         return try {
-            val manufacturer = usbDevice.manufacturerName ?: "Unknown"
-            val product = usbDevice.productName ?: "USB Device"
+            val manufacturer = usbDevice.manufacturerName
+                ?: (getLocalizedString(R.string.device_usb_unknown) ?: "Unknown")
+            val product = usbDevice.productName
+                ?: (getLocalizedString(R.string.device_usb_generic) ?: "USB Device")
             "$manufacturer $product"
         } catch (e: Exception) {
             "USB Device (VID: ${usbDevice.vendorId}, PID: ${usbDevice.productId})"
@@ -579,6 +605,28 @@ object GlobalUtils {
     }
 
     private suspend fun getOrCreateMetadata(audioFile: AudioFile): AudioMetadataEntity {
+        if (com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(audioFile.path)) {
+            val sr = audioFile.metadata["sampleRate"]?.toIntOrNull() ?: 0
+            val ch = audioFile.metadata["channels"]?.toIntOrNull() ?: 2
+            val bits = audioFile.metadata["bitsPerSample"]?.toIntOrNull() ?: 0
+            val dur = audioFile.metadata["duration"]?.toLongOrNull() ?: 0L
+            val br = audioFile.metadata["bitRate"]?.toLongOrNull() ?: 0L
+            return AudioMetadataEntity(
+                path = audioFile.path,
+                title = audioFile.metadata["title"]?.ifBlank { null } ?: audioFile.name,
+                artist = audioFile.metadata["artist"]?.ifBlank { null }
+                    ?: (getLocalizedString(R.string.streaming_label) ?: "Streaming"),
+                album = audioFile.metadata["album"].orEmpty(),
+                sampleRate = sr,
+                channels = ch,
+                bitsPerSample = bits,
+                format = audioFile.metadata["codec"] ?: audioFile.extension.uppercase(),
+                duration = dur,
+                bitRate = br,
+                codec = audioFile.metadata["codec"] ?: audioFile.extension.uppercase(),
+                coverPath = audioFile.metadata["coverPath"]
+            )
+        }
         return withContext(Dispatchers.IO) {
             val file = File(audioFile.path)
             val lastModified = file.lastModified()
@@ -719,7 +767,8 @@ object GlobalUtils {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
                             appContext,
-                            "USB ЦАП не подключён — включён обычный режим",
+                            getLocalizedString(R.string.device_usb_fallback_toast)
+                                ?: "USB DAC not connected — switched to normal mode",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -772,6 +821,13 @@ object GlobalUtils {
                 if (nativePlayer == null) nativePlayer = NativeAudioPlayer()
             }
 
+            val isNetStream = com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(audioFile.path)
+            val reqStartPos = if (isNetStream && (metadata.duration <= 0L || audioFile.metadata["isLiveStream"] == "true")) {
+                0L
+            } else {
+                actualStartPosition
+            }
+
             val initialized = nativePlayer?.initialize(
                 context = context,
                 audioFile = audioFile,
@@ -779,12 +835,37 @@ object GlobalUtils {
                 targetSampleRate = metadata.sampleRate,
                 targetChannels = metadata.channels,
                 targetBitDepth = metadata.bitsPerSample,
-                startPositionMs = actualStartPosition
+                startPositionMs = reqStartPos
             ) ?: false
 
             if (!initialized) {
                 logError("Failed to initialize native player for device: $targetDeviceId")
                 return@withLock false
+            }
+
+            if (isNetStream) {
+                val pipe = getPipelineInfo()
+                val liveRate = (pipe?.get("fileSampleRate") as? Number)?.toInt() ?: metadata.sampleRate
+                val liveBits = (pipe?.get("fileBitDepth") as? Number)?.toInt() ?: metadata.bitsPerSample
+                val liveCh = (pipe?.get("fileChannels") as? Number)?.toInt() ?: metadata.channels
+                val pipeDur = (pipe?.get("durationMs") as? Number)?.toLong() ?: -1L
+                val isLive = ((pipe?.get("isLive") as? Number)?.toInt() ?: 0) == 1 || pipeDur <= 0L
+                val effectiveDur = if (pipeDur > 0L) pipeDur else metadata.duration
+                val updatedMeta = metadata.copy(
+                    sampleRate = if (liveRate > 0) liveRate else 44100,
+                    bitsPerSample = if (liveBits > 0) liveBits else 16,
+                    channels = if (liveCh > 0) liveCh else 2,
+                    duration = effectiveDur
+                )
+                metadataCache.put(audioFile.path, updatedMeta)
+                PlayerController.updateCurrentTrackAudioInfo(
+                    path = audioFile.path,
+                    sampleRate = updatedMeta.sampleRate,
+                    channels = updatedMeta.channels,
+                    bitDepth = updatedMeta.bitsPerSample,
+                    durationMs = effectiveDur,
+                    isLive = isLive && effectiveDur <= 0L
+                )
             }
 
             if (targetDeviceId == SYSTEM_AUDIO_DEVICE_ID) {
@@ -1147,7 +1228,9 @@ object GlobalUtils {
     fun volumeDown(step: Int = 10): Boolean = setFilterVolume(currentVolumePercent - step)
 
     fun getCurrentArtist(): String {
-        val path = currentPlaybackState?.currentFilePath ?: return "USB DAC"
-        return metadataCache.get(path)?.artist ?: "Неизвестный"
+        val path = currentPlaybackState?.currentFilePath
+            ?: return getLocalizedString(R.string.player_spec_usb_dac) ?: "USB DAC"
+        return metadataCache.get(path)?.artist
+            ?: (getLocalizedString(R.string.common_unknown) ?: "Unknown")
     }
 }

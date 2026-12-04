@@ -13,8 +13,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.8.4"
+        versionCode = 26
+        versionName = "1.2.0"
 
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -40,6 +40,12 @@ android {
             reset() // Очищает список по умолчанию
             include("arm64-v8a", "armeabi-v7a", "x86", "x86_64") // Что собираем
             isUniversalApk = true // Создать также один "жирный" APK со всеми либами
+        }
+    }
+
+    bundle {
+        language {
+            enableSplit = false
         }
     }
 
@@ -167,6 +173,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("androidx.media:media:1.7.0")
+    implementation(libs.okhttp)
+    implementation(libs.commons.net)
 
     // 2.10.0 требует compileSdk 37 + AGP 9.1 — у тебя 35 / 8.7.2
     // 2.8.5 работает с compileSdk 34–35 и AGP 8.7

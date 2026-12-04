@@ -3,49 +3,91 @@ package com.dxrkfuture.usbhuskplayer
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp as floatLerp
 import com.dxrkfuture.usbhuskplayer.Utils.AppDatabase
+import com.dxrkfuture.usbhuskplayer.Utils.AppLanguageManager
+import com.dxrkfuture.usbhuskplayer.Utils.AudioFile
 import com.dxrkfuture.usbhuskplayer.Utils.AudioMetadataEntity
+import com.dxrkfuture.usbhuskplayer.Utils.DspChainManager
 import com.dxrkfuture.usbhuskplayer.Utils.GlobalUtils
 import com.dxrkfuture.usbhuskplayer.Utils.ImageUtils
 import com.dxrkfuture.usbhuskplayer.Utils.PlayerController
 import com.dxrkfuture.usbhuskplayer.Utils.RepeatMode
 import com.dxrkfuture.usbhuskplayer.Utils.logError
+import com.dxrkfuture.usbhuskplayer.ui.components.HairlineDivider
+import com.dxrkfuture.usbhuskplayer.ui.components.PressableIconButton
+import com.dxrkfuture.usbhuskplayer.ui.components.pressScale
+import com.dxrkfuture.usbhuskplayer.ui.theme.CoverPalette
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkBg
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskDarkInk
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskMilkySurface
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskMiniPlayerDark
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskMutedText
+import com.dxrkfuture.usbhuskplayer.ui.theme.HuskSoftWhite
+import com.dxrkfuture.usbhuskplayer.ui.theme.LocalDynamicAccent
+import com.dxrkfuture.usbhuskplayer.ui.theme.extractCoverPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.absoluteValue
+import kotlin.math.hypot
 
 // ─── Mini Player ──────────────────────────────────────────────────────────────
 
@@ -58,12 +100,14 @@ fun MiniPlayer(
     onVerticalDragEnd: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val viewConfig = LocalViewConfiguration.current
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val scope = rememberCoroutineScope()
     val onExpandState by rememberUpdatedState(onExpand)
     val onVerticalDragState by rememberUpdatedState(onVerticalDrag)
     val onVerticalDragEndState by rememberUpdatedState(onVerticalDragEnd)
+    val dynamicAccent = LocalDynamicAccent.current
 
     if (currentTrack == null) return
 
@@ -92,15 +136,28 @@ fun MiniPlayer(
         }
     }
 
+    val isDark = isSystemInDarkTheme()
+    val solidBg = if (isDark) {
+        lerp(HuskMiniPlayerDark, dynamicAccent, 0.055f)
+    } else {
+        lerp(Color(0xFFF3F4F8), dynamicAccent, 0.04f)
+    }
+    val borderColor = if (isDark) {
+        lerp(Color.White, dynamicAccent, 0.35f).copy(alpha = 0.09f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .graphicsLayer { translationX = swipeOffsetX.value }
-            .clickable(onClick = onExpand)
+            .clip(RoundedCornerShape(14.dp))
             .pointerInput(track.path) {
+                val touchSlop = viewConfig.touchSlop
                 val upThreshold = 40.dp.toPx()
-                val horizThreshold = 68.dp.toPx()
+                val horizThreshold = 48.dp.toPx()
                 var totalDx = 0f
                 var totalDy = 0f
                 var axisChosen = false
@@ -116,13 +173,16 @@ fun MiniPlayer(
                         velocityTracker.resetTracking()
                     },
                     onDragEnd = {
+                        val vel = velocityTracker.calculateVelocity()
                         if (axisChosen && horizontalAxis) {
-                            if (totalDx < -horizThreshold && PlayerController.hasNext()) {
+                            val swipeNext = (totalDx < -horizThreshold || vel.x < -450f) && PlayerController.hasNext()
+                            val swipePrev = (totalDx > horizThreshold || vel.x > 450f) && PlayerController.hasPrev()
+                            if (swipeNext) {
                                 scope.launch {
                                     try { PlayerController.playNext(deviceId, context) }
                                     catch (e: Exception) { logError("swipe next", e) }
                                 }
-                            } else if (totalDx > horizThreshold && PlayerController.hasPrev()) {
+                            } else if (swipePrev) {
                                 scope.launch {
                                     try { PlayerController.playPrevious(deviceId, context) }
                                     catch (e: Exception) { logError("swipe prev", e) }
@@ -132,7 +192,7 @@ fun MiniPlayer(
                         } else if (axisChosen) {
                             val verticalEnd = onVerticalDragEndState
                             if (verticalEnd != null) {
-                                verticalEnd(velocityTracker.calculateVelocity().y)
+                                verticalEnd(vel.y)
                             } else if (totalDy < -upThreshold) {
                                 onExpandState()
                             }
@@ -155,36 +215,41 @@ fun MiniPlayer(
                         totalDx += dragAmount.x
                         totalDy += dragAmount.y
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        if (!axisChosen) {
+                        if (!axisChosen && hypot(totalDx, totalDy) > touchSlop) {
                             axisChosen = true
-                            horizontalAxis = abs(dragAmount.x) > abs(dragAmount.y)
+                            horizontalAxis = abs(totalDx) > abs(totalDy)
                         }
-                        if (horizontalAxis) {
-                            scope.launch {
-                                swipeOffsetX.snapTo((totalDx * 0.45f).coerceIn(-90f, 90f))
+                        if (axisChosen) {
+                            if (horizontalAxis) {
+                                scope.launch {
+                                    swipeOffsetX.snapTo((totalDx * 0.48f).coerceIn(-96f, 96f))
+                                }
+                            } else {
+                                onVerticalDragState?.invoke(dragAmount.y)
                             }
-                        } else {
-                            onVerticalDragState?.invoke(dragAmount.y)
                         }
                     }
                 )
-            },
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+            }
+            .clickable(onClick = onExpand),
+        shape = RoundedCornerShape(14.dp),
+        color = solidBg,
+        border = BorderStroke(0.5.dp, borderColor),
         tonalElevation = 0.dp,
-        shadowElevation = 4.dp
+        shadowElevation = 6.dp
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+                    .height(56.dp)
+                    .padding(start = 8.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     contentAlignment = Alignment.Center
                 ) {
@@ -199,8 +264,8 @@ fun MiniPlayer(
                         Icon(
                             Icons.Default.MusicNote,
                             null,
-                            Modifier.size(22.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         )
                     }
                 }
@@ -210,13 +275,14 @@ fun MiniPlayer(
                 Column(Modifier.weight(1f)) {
                     Text(
                         track.name,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp),
                         fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        track.metadata["artist"] ?: "Неизвестный",
+                        displayArtist(track.metadata["artist"]),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -224,54 +290,74 @@ fun MiniPlayer(
                     )
                 }
 
-                IconButton(
+                PressableIconButton(
                     onClick = {
                         scope.launch {
                             try { PlayerController.togglePlayPause(deviceId, context) }
                             catch (e: Exception) { logError("toggle error", e) }
                         }
                     },
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(42.dp),
+                    pressedScale = 0.92f
                 ) {
                     Icon(
                         if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (isPlaying) "Пауза" else "Воспроизвести",
-                        modifier = Modifier.size(28.dp),
+                        stringResource(if (isPlaying) R.string.player_pause else R.string.player_play),
+                        modifier = Modifier.size(25.dp),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                IconButton(
+                PressableIconButton(
                     onClick = {
                         scope.launch {
                             try { PlayerController.playNext(deviceId, context) }
                             catch (e: Exception) { logError("next error", e) }
                         }
                     },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(40.dp),
+                    pressedScale = 0.92f
                 ) {
                     Icon(
                         Icons.Default.SkipNext,
-                        "Следующий",
+                        stringResource(R.string.player_next),
+                        modifier = Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // 2dp progress strip along the bottom edge of the capsule
-            LinearProgressIndicator(
-                progress = { progressFraction },
+            // Thin 2dp dynamic-accent progress strip along the bottom edge
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-            )
+                    .height(2.dp)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction)
+                        .fillMaxHeight()
+                        .background(dynamicAccent)
+                )
+            }
         }
     }
 }
 
+// ─── Pager Helper ─────────────────────────────────────────────────────────────
+
+private fun PagerState.calculateCurrentOffsetForPage(page: Int): Float =
+    (currentPage - page) + currentPageOffsetFraction
+
 // ─── Expanded Player ──────────────────────────────────────────────────────────
+
+private data class CachedPlayerVisuals(
+    val coverImage: ImageBitmap?,
+    val blurredBgImage: ImageBitmap?
+)
+
+private val playerVisualsCache = android.util.LruCache<String, CachedPlayerVisuals>(16)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("DefaultLocale")
@@ -279,26 +365,22 @@ fun MiniPlayer(
 fun ExpandedPlayer(
     deviceId: String,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentAlphaProvider: () -> Float = { 1f }
 ) {
     val context = LocalContext.current
     val db = remember { AppDatabase.getDatabase(context) }
     val currentTrack by PlayerController.currentTrack.collectAsState()
+    val queue by PlayerController.trackList.collectAsState()
+    val queueIndex by PlayerController.currentIndex.collectAsState()
     val isPlaying by PlayerController.isPlaying.collectAsState()
     val isShuffle by PlayerController.isShuffleEnabled.collectAsState()
     val repeatMode by PlayerController.repeatMode.collectAsState()
+    val chainState by DspChainManager.chainState.collectAsState()
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
-
-    var cover by remember { mutableStateOf<Bitmap?>(null) }
-    var dominantColor by remember { mutableStateOf<Color?>(null) }
-    var metadata by remember { mutableStateOf<AudioMetadataEntity?>(null) }
-    var showMenu by remember { mutableStateOf(false) }
-    var showMetadata by remember { mutableStateOf(false) }
-    var showPath by remember { mutableStateOf(false) }
-    var showQueue by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val dynamicAccent = LocalDynamicAccent.current
 
     val track = currentTrack
     LaunchedEffect(track == null) {
@@ -306,262 +388,459 @@ fun ExpandedPlayer(
     }
     if (track == null) return
 
-    val favPaths by PlayerController.favoritePaths.collectAsState()
-    val isFavorite = track.path in favPaths
-    var showAddToPlaylist by remember { mutableStateOf(false) }
-
-
-    LaunchedEffect(track.path) {
-        withContext(Dispatchers.IO) {
-            metadata = db.audioMetadataDao().getMetadata(track.path)
-            val bmp = ImageUtils.getCoverForPlayer(context, track.path, track.metadata["coverPath"])
-            cover = bmp
-            dominantColor = bmp?.let { extractDominantColor(it) }
+    // Queue backing the cover HorizontalPager
+    val pagerTracks = remember(queue, track) {
+        if (queue.isNotEmpty()) queue else listOf(track)
+    }
+    val safeIndex = remember(pagerTracks, queueIndex, track.path) {
+        if (queueIndex in pagerTracks.indices && pagerTracks[queueIndex].path == track.path) {
+            queueIndex
+        } else {
+            pagerTracks.indexOfFirst { it.path == track.path }.coerceAtLeast(0)
         }
     }
 
-    val baseSurface = MaterialTheme.colorScheme.surface
-    val bottomSurface = MaterialTheme.colorScheme.surfaceContainerLow
-    val targetTopTint = dominantColor ?: MaterialTheme.colorScheme.surfaceContainerLow
-    val animatedTopTint by animateColorAsState(
-        targetValue = targetTopTint,
-        animationSpec = tween(durationMillis = 480),
-        label = "playerGradientTop"
+    val pagerState = rememberPagerState(initialPage = safeIndex) { pagerTracks.size }
+    val latestSafeIndex by rememberUpdatedState(safeIndex)
+    val latestTracks by rememberUpdatedState(pagerTracks)
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+
+    // Sync: external track change (Next/Prev buttons, auto-advance, queue selection) -> animate pager
+    LaunchedEffect(safeIndex, pagerTracks.size) {
+        if (safeIndex in pagerTracks.indices && pagerState.currentPage != safeIndex) {
+            isProgrammaticScroll = true
+            try {
+                if (abs(pagerState.currentPage - safeIndex) > 4) {
+                    pagerState.scrollToPage(safeIndex)
+                } else {
+                    pagerState.animateScrollToPage(safeIndex)
+                }
+            } finally {
+                isProgrammaticScroll = false
+            }
+        }
+    }
+
+    // Sync: user horizontal swipe -> switch track only after scroll settles (no double-firing / stutter)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collectLatest { (settledPage, scrolling) ->
+                if (scrolling || isProgrammaticScroll) return@collectLatest
+                val curIdx = latestSafeIndex
+                if (settledPage != curIdx && settledPage in latestTracks.indices) {
+                    delay(90L)
+                    if (!pagerState.isScrollInProgress &&
+                        !isProgrammaticScroll &&
+                        pagerState.settledPage == settledPage &&
+                        settledPage != latestSafeIndex &&
+                        settledPage in latestTracks.indices
+                    ) {
+                        val devId = deviceId.ifBlank { GlobalUtils.getCurrentDeviceId() ?: "" }
+                        try {
+                            PlayerController.playAtIndex(settledPage, devId, context)
+                        } catch (e: Exception) {
+                            logError("pager switch", e)
+                        }
+                    }
+                }
+            }
+    }
+
+    var blurredBg by remember(track.path) {
+        mutableStateOf(playerVisualsCache.get(track.path)?.blurredBgImage)
+    }
+    var metadata by remember(track.path) { mutableStateOf<AudioMetadataEntity?>(null) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showMetadata by remember { mutableStateOf(false) }
+    var showPath by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val favPaths by PlayerController.favoritePaths.collectAsState()
+    val isFavorite = track.path in favPaths
+    var showAddToPlaylist by remember { mutableStateOf(false) }
+    val isDspActive = chainState.masterEnabled && chainState.nodes.any { it.enabled }
+
+    LaunchedEffect(track.path) {
+        val cached = playerVisualsCache.get(track.path)
+        if (cached != null) {
+            blurredBg = cached.blurredBgImage
+            withContext(Dispatchers.IO) {
+                metadata = db.audioMetadataDao().getMetadata(track.path)
+            }
+            return@LaunchedEffect
+        }
+        withContext(Dispatchers.IO) {
+            metadata = db.audioMetadataDao().getMetadata(track.path)
+            val bmp = ImageUtils.getCoverForPlayer(context, track.path, track.metadata["coverPath"])
+            val coverImg = bmp?.asImageBitmap()
+            val blurredImg = bmp?.let { createAmbientBlurredBitmap(it)?.asImageBitmap() }
+            playerVisualsCache.put(track.path, CachedPlayerVisuals(coverImg, blurredImg))
+            blurredBg = blurredImg
+        }
+    }
+
+    val coverScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.92f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "coverPlayScale"
     )
 
-    val bgBrush = remember(animatedTopTint, baseSurface, bottomSurface) {
+    val gradientOverlay = remember {
         Brush.verticalGradient(
-            colors = listOf(
-                animatedTopTint,
-                baseSurface,
-                bottomSurface
+            colorStops = arrayOf(
+                0.0f to HuskDarkBg.copy(alpha = 0.58f),
+                0.38f to HuskDarkBg.copy(alpha = 0.30f),
+                0.72f to HuskDarkBg.copy(alpha = 0.84f),
+                1.0f to HuskDarkBg.copy(alpha = 0.96f)
             )
         )
     }
 
     BoxWithConstraints(
-        modifier = modifier
-            .background(bgBrush)
+        modifier = modifier.background(HuskDarkBg)
     ) {
-        // Top bar: collapse arrow center, menu right
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        ) {
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Icon(Icons.Default.KeyboardArrowDown, "Свернуть", Modifier.size(32.dp))
-            }
-            Box(Modifier.align(Alignment.CenterEnd)) {
-                IconButton(onClick = { showMenu = !showMenu }) {
-                    Icon(Icons.Default.MoreVert, "Меню")
-                }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Подробнее") },
-                        onClick = {
-                            showMenu = false
-                            showMetadata = true
-                        },
-                        leadingIcon = { Icon(Icons.Default.Info, null) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Путь обработки") },
-                        onClick = {
-                            showMenu = false
-                            showPath = true
-                        },
-                        leadingIcon = { Icon(Icons.Default.Tune, null) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Добавить в плейлист") },
-                        onClick = {
-                            showMenu = false
-                            showAddToPlaylist = true
-                        },
-                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            showMenu = false
-                            showDeleteConfirm = true
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
-                        }
-                    )
-                }
+        // 1. Pre-blurred cached cover bitmap
+        Crossfade(
+            targetState = blurredBg,
+            animationSpec = tween(durationMillis = 360),
+            label = "ambientCoverBg",
+            modifier = Modifier.fillMaxSize()
+        ) { bgImg ->
+            if (bgImg != null) {
+                Image(
+                    bitmap = bgImg,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Low
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF282016),
+                                    Color(0xFF13151C),
+                                    HuskDarkBg
+                                )
+                            )
+                        )
+                )
             }
         }
 
-        if (isLandscape) {
-            // Landscape: cover slightly lifted with spec pill right underneath;
-            // right side holds title, seekbar, transport, and Shuffle/Queue/Repeat row.
-            val coverSide = minOf(maxHeight - 104.dp, maxWidth * 0.36f).coerceAtLeast(120.dp)
-            Row(
+        // 2. Static dark ambient gradient overlay (zero allocations per frame)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(gradientOverlay)
+        )
+
+        // 3. Adaptive foreground content
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = contentAlphaProvider() }
+                .windowInsetsPadding(WindowInsets.systemBars)
+        ) {
+            val isCompactHeight = maxHeight < 680.dp
+
+            // Top bar: collapse arrow center, menu right
+            Box(
                 Modifier
-                    .fillMaxSize()
-                    .padding(start = 24.dp, end = 24.dp, top = 46.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.Top
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Top
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.Center)
                 ) {
-                    CoverBlock(
-                        cover,
-                        Modifier
-                            .size(coverSide)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    AudioSpecLine(
-                        track = track,
-                        metadata = metadata,
-                        isPlaying = isPlaying,
-                        onOpenPath = { showPath = true }
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        stringResource(R.string.player_collapse),
+                        Modifier.size(30.dp),
+                        tint = HuskSoftWhite.copy(alpha = 0.80f)
                     )
                 }
-
-                Spacer(Modifier.width(28.dp))
-
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
-                    Spacer(Modifier.height(14.dp))
-                    PlaybackSeekBar(showTimeLabels = true, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
-                    TransportRow(
-                        isPlaying = isPlaying,
-                        onPrev = {
-                            scope.launch {
-                                try { PlayerController.playPrevious(deviceId, context) }
-                                catch (e: Exception) { logError("prev", e) }
-                            }
-                        },
-                        onToggle = {
-                            scope.launch {
-                                try { PlayerController.togglePlayPause(deviceId, context) }
-                                catch (e: Exception) { logError("toggle", e) }
-                            }
-                        },
-                        onNext = {
-                            scope.launch {
-                                try { PlayerController.playNext(deviceId, context) }
-                                catch (e: Exception) { logError("next", e) }
-                            }
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    IconButton(onClick = { showMenu = !showMenu }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            stringResource(R.string.common_menu),
+                            tint = HuskSoftWhite.copy(alpha = 0.84f)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.player_details)) },
+                            onClick = {
+                                showMenu = false
+                                showMetadata = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Info, null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.player_signal_path)) },
+                            onClick = {
+                                showMenu = false
+                                showPath = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Tune, null) }
+                        )
+                        if (!com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(track.path)) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_add_to_playlist_title)) },
+                                onClick = {
+                                    showMenu = false
+                                    showAddToPlaylist = true
+                                },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(R.string.common_delete),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showDeleteConfirm = true
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                }
+                            )
                         }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    SecondaryActionsRow(
-                        isShuffle = isShuffle,
-                        isFavorite = isFavorite,
-                        repeatMode = repeatMode,
-                        onToggleShuffle = { PlayerController.toggleShuffle() },
-                        onToggleFavorite = {
-                            scope.launch {
-                                val added = PlayerController.toggleFavorite(track.path, context)
-                                Toast.makeText(
-                                    context,
-                                    if (added) "Добавлено в избранное" else "Убрано из избранного",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        onOpenQueue = { showQueue = true },
-                        onCycleRepeat = { PlayerController.cycleRepeatMode() }
-                    )
+                    }
                 }
             }
-        } else {
-            // Portrait: spec pill sits cleanly in the gap between collapse arrow and cover;
-            // bottom area under transport holds Shuffle, Queue, and Repeat buttons.
-            val coverSide = minOf(maxWidth - 56.dp, 340.dp, maxHeight - 430.dp)
-                .coerceAtLeast(140.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 28.dp, end = 28.dp, top = 46.dp, bottom = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                AudioSpecLine(
-                    track = track,
-                    metadata = metadata,
-                    isPlaying = isPlaying,
-                    onOpenPath = { showPath = true }
-                )
 
-                CoverBlock(
-                    cover,
+            if (isLandscape) {
+                val coverSide = minOf(maxHeight - 76.dp, maxWidth * 0.38f).coerceAtLeast(140.dp)
+                Row(
                     Modifier
-                        .size(coverSide)
-                        .clip(RoundedCornerShape(20.dp))
-                )
+                        .fillMaxSize()
+                        .padding(start = 28.dp, end = 28.dp, top = 42.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CoverCarouselPager(
+                        pagerState = pagerState,
+                        tracks = pagerTracks,
+                        activeIndex = safeIndex,
+                        coverSide = coverSide,
+                        horizontalEdgePadding = 0.dp,
+                        coverPlayScaleProvider = { coverScale },
+                        modifier = Modifier.size(coverSide)
+                    )
+
+                    Spacer(Modifier.width(32.dp))
+
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        TitleWithFavoriteBlock(
+                            title = track.name,
+                            artist = displayArtist(track.metadata["artist"]),
+                            isFavorite = isFavorite,
+                            onToggleFavorite = {
+                                scope.launch {
+                                    val added = PlayerController.toggleFavorite(track.path, context)
+                                    Toast.makeText(
+                                        context,
+                                        AppLanguageManager.getString(
+                                            context,
+                                            if (added) R.string.library_toast_added_favorite
+                                            else R.string.library_toast_removed_favorite
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        PlaybackSeekBar(
+                            showTimeLabels = true,
+                            activeColor = dynamicAccent,
+                            inactiveColor = HuskSoftWhite.copy(alpha = 0.18f),
+                            labelColor = HuskMutedText,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            AudioSpecLine(
+                                track = track,
+                                metadata = metadata,
+                                isPlaying = isPlaying,
+                                onOpenPath = { showPath = true },
+                                onAmbientDark = true
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        TransportRow(
+                            isPlaying = isPlaying,
+                            onPrev = {
+                                scope.launch {
+                                    try { PlayerController.playPrevious(deviceId, context) }
+                                    catch (e: Exception) { logError("prev", e) }
+                                }
+                            },
+                            onToggle = {
+                                scope.launch {
+                                    try { PlayerController.togglePlayPause(deviceId, context) }
+                                    catch (e: Exception) { logError("toggle", e) }
+                                }
+                            },
+                            onNext = {
+                                scope.launch {
+                                    try { PlayerController.playNext(deviceId, context) }
+                                    catch (e: Exception) { logError("next", e) }
+                                }
+                            },
+                            compact = true
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryActionsRow(
+                            isShuffle = isShuffle,
+                            isDspActive = isDspActive,
+                            repeatMode = repeatMode,
+                            accentColor = dynamicAccent,
+                            onToggleShuffle = { PlayerController.toggleShuffle() },
+                            onOpenDspPath = { showPath = true },
+                            onOpenQueue = { showQueue = true },
+                            onCycleRepeat = { PlayerController.cycleRepeatMode() }
+                        )
+                    }
+                }
+            } else {
+                // Portrait: edge-to-edge HorizontalPager carousel + adaptive cover size (<= 40% height)
+                val heightRatio = if (isCompactHeight) 0.36f else 0.40f
+                val coverSide = minOf(maxWidth - 48.dp, maxHeight * heightRatio).coerceAtLeast(150.dp)
+                val edgePad = ((maxWidth - coverSide) / 2).coerceAtLeast(24.dp)
+                val transportGap = if (isCompactHeight) 14.dp else 18.dp
 
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 46.dp, bottom = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    TitleBlock(track.name, track.metadata["artist"] ?: "Неизвестный")
-                    Spacer(Modifier.height(20.dp))
-                    PlaybackSeekBar(
-                        showTimeLabels = true,
-                        modifier = Modifier.fillMaxWidth()
+                    Spacer(Modifier.weight(0.5f))
+
+                    CoverCarouselPager(
+                        pagerState = pagerState,
+                        tracks = pagerTracks,
+                        activeIndex = safeIndex,
+                        coverSide = coverSide,
+                        horizontalEdgePadding = edgePad,
+                        coverPlayScaleProvider = { coverScale },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(coverSide)
                     )
-                    Spacer(Modifier.height(14.dp))
-                    TransportRow(
-                        isPlaying = isPlaying,
-                        onPrev = {
-                            scope.launch {
-                                try { PlayerController.playPrevious(deviceId, context) }
-                                catch (e: Exception) { logError("prev", e) }
+
+                    Spacer(Modifier.weight(0.45f))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        TitleWithFavoriteBlock(
+                            title = track.name,
+                            artist = displayArtist(track.metadata["artist"]),
+                            isFavorite = isFavorite,
+                            onToggleFavorite = {
+                                scope.launch {
+                                    val added = PlayerController.toggleFavorite(track.path, context)
+                                    Toast.makeText(
+                                        context,
+                                        AppLanguageManager.getString(
+                                            context,
+                                            if (added) R.string.library_toast_added_favorite
+                                            else R.string.library_toast_removed_favorite
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
-                        },
-                        onToggle = {
-                            scope.launch {
-                                try { PlayerController.togglePlayPause(deviceId, context) }
-                                catch (e: Exception) { logError("toggle", e) }
-                            }
-                        },
-                        onNext = {
-                            scope.launch {
-                                try { PlayerController.playNext(deviceId, context) }
-                                catch (e: Exception) { logError("next", e) }
-                            }
-                        }
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    SecondaryActionsRow(
-                        isShuffle = isShuffle,
-                        isFavorite = isFavorite,
-                        repeatMode = repeatMode,
-                        onToggleShuffle = { PlayerController.toggleShuffle() },
-                        onToggleFavorite = {
-                            scope.launch {
-                                val added = PlayerController.toggleFavorite(track.path, context)
-                                Toast.makeText(
-                                    context,
-                                    if (added) "Добавлено в избранное" else "Убрано из избранного",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        onOpenQueue = { showQueue = true },
-                        onCycleRepeat = { PlayerController.cycleRepeatMode() }
-                    )
+                        )
+
+                        Spacer(Modifier.height(if (isCompactHeight) 12.dp else 16.dp))
+
+                        PlaybackSeekBar(
+                            showTimeLabels = true,
+                            activeColor = dynamicAccent,
+                            inactiveColor = HuskSoftWhite.copy(alpha = 0.18f),
+                            labelColor = HuskMutedText,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        AudioSpecLine(
+                            track = track,
+                            metadata = metadata,
+                            isPlaying = isPlaying,
+                            onOpenPath = { showPath = true },
+                            onAmbientDark = true
+                        )
+
+                        Spacer(Modifier.height(transportGap))
+
+                        TransportRow(
+                            isPlaying = isPlaying,
+                            onPrev = {
+                                scope.launch {
+                                    try { PlayerController.playPrevious(deviceId, context) }
+                                    catch (e: Exception) { logError("prev", e) }
+                                }
+                            },
+                            onToggle = {
+                                scope.launch {
+                                    try { PlayerController.togglePlayPause(deviceId, context) }
+                                    catch (e: Exception) { logError("toggle", e) }
+                                }
+                            },
+                            onNext = {
+                                scope.launch {
+                                    try { PlayerController.playNext(deviceId, context) }
+                                    catch (e: Exception) { logError("next", e) }
+                                }
+                            },
+                            compact = isCompactHeight
+                        )
+
+                        Spacer(Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
+
+                        SecondaryActionsRow(
+                            isShuffle = isShuffle,
+                            isDspActive = isDspActive,
+                            repeatMode = repeatMode,
+                            accentColor = dynamicAccent,
+                            onToggleShuffle = { PlayerController.toggleShuffle() },
+                            onOpenDspPath = { showPath = true },
+                            onOpenQueue = { showQueue = true },
+                            onCycleRepeat = { PlayerController.cycleRepeatMode() }
+                        )
+                    }
+
+                    Spacer(Modifier.weight(0.25f))
                 }
             }
         }
@@ -608,7 +887,11 @@ fun ExpandedPlayer(
                     )
                     Toast.makeText(
                         context,
-                        if (deleteFile) "Файл удалён" else "Удалено из библиотеки",
+                        AppLanguageManager.getString(
+                            context,
+                            if (deleteFile) R.string.library_toast_file_deleted
+                            else R.string.library_toast_removed_from_library
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -618,12 +901,133 @@ fun ExpandedPlayer(
 }
 
 @Composable
+private fun CoverCarouselPager(
+    pagerState: PagerState,
+    tracks: List<AudioFile>,
+    activeIndex: Int,
+    coverSide: Dp,
+    horizontalEdgePadding: Dp,
+    coverPlayScaleProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val coverShape = remember { RoundedCornerShape(18.dp) }
+
+    HorizontalPager(
+        state = pagerState,
+        beyondViewportPageCount = 1,
+        contentPadding = PaddingValues(horizontal = horizontalEdgePadding),
+        pageSpacing = 14.dp,
+        modifier = modifier
+    ) { page ->
+        val pageTrack = tracks[page]
+        var pageCover by remember(pageTrack.path) {
+            mutableStateOf(playerVisualsCache.get(pageTrack.path)?.coverImage)
+        }
+
+        LaunchedEffect(pageTrack.path) {
+            if (pageCover == null) {
+                val cached = playerVisualsCache.get(pageTrack.path)?.coverImage
+                if (cached != null) {
+                    pageCover = cached
+                } else {
+                    val img = withContext(Dispatchers.IO) {
+                        ImageUtils.getCoverForPlayer(
+                            context,
+                            pageTrack.path,
+                            pageTrack.metadata["coverPath"]
+                        )?.asImageBitmap()
+                    }
+                    pageCover = img
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            CoverBlock(
+                cover = pageCover,
+                modifier = Modifier
+                    .size(coverSide)
+                    .graphicsLayer {
+                        val pageOffset = pagerState.calculateCurrentOffsetForPage(page).absoluteValue.coerceIn(0f, 1f)
+                        val depthScale = floatLerp(1.0f, 0.90f, pageOffset)
+                        val playPauseScale = if (page == activeIndex) coverPlayScaleProvider() else 1f
+                        val combinedScale = depthScale * playPauseScale
+                        scaleX = combinedScale
+                        scaleY = combinedScale
+                        alpha = floatLerp(1.0f, 0.60f, pageOffset)
+                    }
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = coverShape,
+                        ambientColor = Color.Black.copy(alpha = 0.55f),
+                        spotColor = Color.Black.copy(alpha = 0.65f)
+                    )
+                    .clip(coverShape)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TitleWithFavoriteBlock(
+    title: String,
+    artist: String,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = HuskSoftWhite,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .basicMarquee()
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = artist,
+                style = MaterialTheme.typography.bodyLarge,
+                color = HuskMutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        PressableIconButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier.size(42.dp),
+            pressedScale = 0.90f,
+            containerColor = HuskSoftWhite.copy(alpha = if (isFavorite) 0.12f else 0.07f)
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = stringResource(R.string.player_favorite),
+                tint = if (isFavorite) Color(0xFFE06C75) else HuskSoftWhite.copy(alpha = 0.82f),
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SecondaryActionsRow(
     isShuffle: Boolean,
-    isFavorite: Boolean,
+    isDspActive: Boolean,
     repeatMode: RepeatMode,
+    accentColor: Color,
     onToggleShuffle: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onOpenDspPath: () -> Unit,
     onOpenQueue: () -> Unit,
     onCycleRepeat: () -> Unit
 ) {
@@ -632,41 +1036,70 @@ private fun SecondaryActionsRow(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onToggleShuffle) {
+        PressableIconButton(
+            onClick = onToggleShuffle,
+            modifier = Modifier.size(44.dp),
+            pressedScale = 0.92f
+        ) {
             Icon(
                 Icons.Default.Shuffle,
-                contentDescription = "Перемешать",
-                tint = if (isShuffle) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                contentDescription = stringResource(R.string.player_shuffle),
+                tint = if (isShuffle) accentColor else HuskMutedText,
+                modifier = Modifier.size(22.dp)
             )
         }
 
-        IconButton(onClick = onToggleFavorite) {
+        PressableIconButton(
+            onClick = onOpenDspPath,
+            modifier = Modifier.size(44.dp),
+            pressedScale = 0.92f
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = stringResource(R.string.player_dsp_path),
+                    tint = if (isDspActive) accentColor else HuskMutedText,
+                    modifier = Modifier.size(22.dp)
+                )
+                if (isDspActive) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                }
+            }
+        }
+
+        PressableIconButton(
+            onClick = onOpenQueue,
+            modifier = Modifier.size(44.dp),
+            pressedScale = 0.92f
+        ) {
             Icon(
-                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = "Избранное",
-                tint = if (isFavorite) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                Icons.AutoMirrored.Filled.QueueMusic,
+                contentDescription = stringResource(R.string.player_queue),
+                tint = HuskMutedText,
+                modifier = Modifier.size(22.dp)
             )
         }
 
-        IconButton(onClick = onOpenQueue) {
-            Icon(
-                Icons.Default.QueueMusic,
-                contentDescription = "Очередь",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        IconButton(onClick = onCycleRepeat) {
+        PressableIconButton(
+            onClick = onCycleRepeat,
+            modifier = Modifier.size(44.dp),
+            pressedScale = 0.92f
+        ) {
             Icon(
                 when (repeatMode) {
                     RepeatMode.ONE -> Icons.Default.RepeatOne
                     else -> Icons.Default.Repeat
                 },
-                contentDescription = "Повтор",
-                tint = if (repeatMode != RepeatMode.OFF) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                contentDescription = stringResource(R.string.player_repeat),
+                tint = if (repeatMode != RepeatMode.OFF) accentColor else HuskMutedText,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
@@ -682,10 +1115,12 @@ private fun QueueBottomSheet(
     val scope = rememberCoroutineScope()
     val queue by PlayerController.trackList.collectAsState()
     val currentIdx by PlayerController.currentIndex.collectAsState()
+    val activeAccent = LocalDynamicAccent.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        scrimColor = Color.Black.copy(alpha = 0.28f)
     ) {
         Column(
             modifier = Modifier
@@ -700,14 +1135,14 @@ private fun QueueBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    Icons.Default.QueueMusic,
+                    Icons.AutoMirrored.Filled.QueueMusic,
                     null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = activeAccent,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "Очередь воспроизведения",
+                    stringResource(R.string.player_queue_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
@@ -719,36 +1154,30 @@ private fun QueueBottomSheet(
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            HairlineDivider()
 
             LazyColumn(
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                contentPadding = PaddingValues(vertical = 8.dp)
             ) {
                 itemsIndexed(queue, key = { idx, t -> "${idx}_${t.path}" }) { idx, item ->
                     val isCurrent = idx == currentIdx
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                else Color.Transparent
-                            )
                             .clickable {
                                 scope.launch {
                                     val devId = deviceId.ifBlank { GlobalUtils.getCurrentDeviceId() ?: "" }
                                     PlayerController.playAtIndex(idx, devId, context)
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .padding(horizontal = 6.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (isCurrent) {
                             Icon(
                                 Icons.Default.GraphicEq,
                                 null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = activeAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                         } else {
@@ -757,7 +1186,7 @@ private fun QueueBottomSheet(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 modifier = Modifier.width(22.dp)
                             )
                         }
@@ -767,13 +1196,13 @@ private fun QueueBottomSheet(
                                 item.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                color = if (isCurrent) activeAccent
                                 else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                item.metadata["artist"] ?: "Неизвестный",
+                                displayArtist(item.metadata["artist"]),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -783,16 +1212,19 @@ private fun QueueBottomSheet(
                         if (!isCurrent) {
                             IconButton(
                                 onClick = { PlayerController.removeFromQueue(idx) },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Close,
-                                    "Убрать из очереди",
+                                    stringResource(R.string.player_remove_from_queue),
                                     modifier = Modifier.size(16.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
+                    }
+                    if (idx < queue.lastIndex) {
+                        HairlineDivider(startIndent = 38.dp)
                     }
                 }
             }
@@ -801,16 +1233,16 @@ private fun QueueBottomSheet(
 }
 
 @Composable
-private fun CoverBlock(cover: Bitmap?, modifier: Modifier) {
+private fun CoverBlock(cover: ImageBitmap?, modifier: Modifier) {
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        modifier = modifier.background(Color(0xFF171920)),
         contentAlignment = Alignment.Center
     ) {
         if (cover != null) {
             Image(
-                cover.asImageBitmap(),
-                null,
-                Modifier.fillMaxSize(),
+                bitmap = cover,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
         } else {
@@ -818,33 +1250,9 @@ private fun CoverBlock(cover: Bitmap?, modifier: Modifier) {
                 Icons.Default.MusicNote,
                 null,
                 Modifier.size(72.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+                tint = HuskSoftWhite.copy(alpha = 0.22f)
             )
         }
-    }
-}
-
-@Composable
-private fun TitleBlock(title: String, artist: String) {
-    Column(
-        Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            artist,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -853,112 +1261,136 @@ private fun TransportRow(
     isPlaying: Boolean,
     onPrev: () -> Unit,
     onToggle: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    compact: Boolean = false
 ) {
+    val sideBtnSize = if (compact) 48.dp else 56.dp
+    val sideIconSize = if (compact) 30.dp else 34.dp
+    val playBtnSize = if (compact) 60.dp else 68.dp
+    val playIconSize = if (compact) 28.dp else 34.dp
+    val playInteraction = remember { MutableInteractionSource() }
+
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
+        PressableIconButton(
             onClick = onPrev,
             enabled = PlayerController.hasPrev(),
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(sideBtnSize),
+            pressedScale = 0.95f
         ) {
             Icon(
                 Icons.Default.SkipPrevious,
-                "Предыдущий",
-                Modifier.size(36.dp),
-                tint = if (PlayerController.hasPrev())
-                    MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                stringResource(R.string.player_previous),
+                Modifier.size(sideIconSize),
+                tint = if (PlayerController.hasPrev()) HuskSoftWhite
+                else HuskSoftWhite.copy(alpha = 0.25f)
             )
         }
 
-        FilledIconButton(
-            onClick = onToggle,
-            modifier = Modifier.size(72.dp),
+        Surface(
             shape = CircleShape,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            color = HuskMilkySurface,
+            contentColor = HuskDarkInk,
+            tonalElevation = 0.dp,
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .size(playBtnSize)
+                .pressScale(playInteraction, pressedScale = 0.95f)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = playInteraction,
+                    indication = ripple(bounded = true, color = HuskDarkInk),
+                    onClick = onToggle
+                )
         ) {
-            Icon(
-                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                if (isPlaying) "Пауза" else "Воспроизвести",
-                modifier = Modifier.size(36.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = stringResource(
+                        if (isPlaying) R.string.player_pause else R.string.player_play
+                    ),
+                    modifier = Modifier.size(playIconSize),
+                    tint = HuskDarkInk
+                )
+            }
         }
 
-        IconButton(
+        PressableIconButton(
             onClick = onNext,
             enabled = PlayerController.hasNext(),
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(sideBtnSize),
+            pressedScale = 0.95f
         ) {
             Icon(
                 Icons.Default.SkipNext,
-                "Следующий",
-                Modifier.size(36.dp),
-                tint = if (PlayerController.hasNext())
-                    MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                stringResource(R.string.player_next),
+                Modifier.size(sideIconSize),
+                tint = if (PlayerController.hasNext()) HuskSoftWhite
+                else HuskSoftWhite.copy(alpha = 0.25f)
             )
         }
     }
 }
 
-// ─── Lightweight Cover Art Dominant Color Extractor ───────────────────────────
+// ─── Zero-Lag 48x48 Box Blur for ambient background (computed once per track) ─
 
-private fun extractDominantColor(bitmap: Bitmap): Color? {
+private fun createAmbientBlurredBitmap(source: Bitmap): Bitmap? {
     return try {
-        val scaled = Bitmap.createScaledBitmap(bitmap, 24, 24, true)
-        val pixels = IntArray(24 * 24)
-        scaled.getPixels(pixels, 0, 24, 0, 0, 24, 24)
-        if (scaled != bitmap) scaled.recycle()
+        val w = 48
+        val h = 48
+        val scaled = Bitmap.createScaledBitmap(source, w, h, true)
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (scaled != source) scaled.recycle()
 
-        val hsv = FloatArray(3)
-        val bucketWeights = FloatArray(12)
-        val bucketR = FloatArray(12)
-        val bucketG = FloatArray(12)
-        val bucketB = FloatArray(12)
-        var count = 0
+        val temp = IntArray(w * h)
+        val radius = 5
+        val div = radius * 2 + 1
 
-        for (px in pixels) {
-            val r = android.graphics.Color.red(px)
-            val g = android.graphics.Color.green(px)
-            val b = android.graphics.Color.blue(px)
-            android.graphics.Color.RGBToHSV(r, g, b, hsv)
-            val sat = hsv[1]
-            val valB = hsv[2]
-            if (valB < 0.14f || (valB > 0.90f && sat < 0.16f) || sat < 0.12f) continue
-
-            val bucket = ((hsv[0] / 30f).toInt()).coerceIn(0, 11)
-            val weight = sat * (0.4f + 0.6f * valB)
-            bucketWeights[bucket] += weight
-            bucketR[bucket] += r * weight
-            bucketG[bucket] += g * weight
-            bucketB[bucket] += b * weight
-            count++
+        repeat(2) {
+            for (y in 0 until h) {
+                val rowOff = y * w
+                for (x in 0 until w) {
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    for (dx in -radius..radius) {
+                        val sx = (x + dx).coerceIn(0, w - 1)
+                        val px = pixels[rowOff + sx]
+                        rSum += (px shr 16) and 0xFF
+                        gSum += (px shr 8) and 0xFF
+                        bSum += px and 0xFF
+                    }
+                    temp[rowOff + x] = (0xFF shl 24) or
+                        ((rSum / div) shl 16) or
+                        ((gSum / div) shl 8) or
+                        (bSum / div)
+                }
+            }
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    for (dy in -radius..radius) {
+                        val sy = (y + dy).coerceIn(0, h - 1)
+                        val px = temp[sy * w + x]
+                        rSum += (px shr 16) and 0xFF
+                        gSum += (px shr 8) and 0xFF
+                        bSum += px and 0xFF
+                    }
+                    pixels[y * w + x] = (0xFF shl 24) or
+                        ((rSum / div) shl 16) or
+                        ((gSum / div) shl 8) or
+                        (bSum / div)
+                }
+            }
         }
 
-        if (count == 0) return null
-
-        var maxBucket = 0
-        for (i in 1 until 12) {
-            if (bucketWeights[i] > bucketWeights[maxBucket]) maxBucket = i
-        }
-        val w = bucketWeights[maxBucket]
-        if (w <= 0f) return null
-
-        val avgR = (bucketR[maxBucket] / w).toInt().coerceIn(0, 255)
-        val avgG = (bucketG[maxBucket] / w).toInt().coerceIn(0, 255)
-        val avgB = (bucketB[maxBucket] / w).toInt().coerceIn(0, 255)
-
-        android.graphics.Color.RGBToHSV(avgR, avgG, avgB, hsv)
-        hsv[1] = hsv[1].coerceIn(0.24f, 0.68f)
-        hsv[2] = hsv[2].coerceIn(0.22f, 0.40f)
-        Color(android.graphics.Color.HSVToColor(hsv))
+        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     } catch (_: Exception) {
         null
     }
