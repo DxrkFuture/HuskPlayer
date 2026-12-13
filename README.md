@@ -156,3 +156,11 @@ Run Gradle from the repository root:
 ```
 
 Built APKs are placed under `app/build/outputs/apk/<variant>/` and named `usb_husk_audioplayer-<abi>-<versionName>.apk` (including a `universal` APK).
+
+---
+
+## License & Third-Party Libraries
+
+**USB Husk Player** is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
+
+Prebuilt native `.so` libraries (`FFmpeg`, `libusb 1.0`, `TagLib`) are built from unmodified upstream sources. Exact upstream commits, licenses, and reproducible build scripts are documented in [THIRD_PARTY.md](THIRD_PARTY.md).

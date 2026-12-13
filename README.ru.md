@@ -156,3 +156,11 @@
 ```
 
 Собранные APK сохраняются в `app/build/outputs/apk/<variant>/` с именами вида `usb_husk_audioplayer-<abi>-<versionName>.apk` (включая `universal` APK).
+
+---
+
+## Лицензия и сторонние библиотеки
+
+**USB Husk Player** распространяется под лицензией **GNU General Public License v3.0** — подробности см. в файле [LICENSE](LICENSE).
+
+Предсобранные нативные библиотеки (`FFmpeg`, `libusb 1.0`, `TagLib`) скомпилированы из оригинальных исходников без патчей. Точные версии, коммиты upstream, лицензии и скрипты для воспроизводимой сборки приведены в [THIRD_PARTY.md](THIRD_PARTY.md).
