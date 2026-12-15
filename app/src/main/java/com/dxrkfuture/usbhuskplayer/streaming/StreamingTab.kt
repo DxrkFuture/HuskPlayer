@@ -557,14 +557,25 @@ private fun StreamSourceFormDialog(
     val typeLabel = stringResource(type.labelRes)
 
     fun buildEntity(): StreamSourceEntity {
-        val cleanUrl = urlOrHost.trim().let { raw ->
-            when (type) {
-                StreamSourceType.FTP -> raw.removePrefix("ftp://").removePrefix("FTP://").substringBefore('/')
-                else -> if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw
-                else if (raw.isNotEmpty()) "http://$raw" else raw
+        val raw = urlOrHost.trim()
+        val (cleanUrl, hostPort) = when (type) {
+            StreamSourceType.FTP -> normalizeFtpHostAndPort(raw)
+            else -> {
+                val httpUrl = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+                    raw
+                } else if (raw.isNotEmpty()) {
+                    "http://$raw"
+                } else {
+                    raw
+                }
+                httpUrl to null
             }
         }
-        val parsedPort = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: 21
+        val explicitPort = portStr.toIntOrNull()?.coerceIn(1, 65535)
+        val parsedPort = when {
+            hostPort != null && (explicitPort == null || explicitPort == 21) -> hostPort
+            else -> explicitPort ?: 21
+        }
         val cleanPath = path.trim().ifBlank { "/" }.let {
             if (it.startsWith("/")) it else "/$it"
         }

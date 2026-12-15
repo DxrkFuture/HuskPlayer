@@ -68,6 +68,35 @@ object BackupManager {
     private const val BACKUP_COVERS_DIR = "covers"
     private const val NO_MEDIA_FILE_NAME = ".nomedia"
     private const val DEBOUNCE_DELAY_MS = 1500L
+    private const val MAX_ZIP_ENTRIES = 5000
+    private const val MAX_JSON_ENTRY_BYTES = 32L * 1024L * 1024L
+    private const val MAX_COVER_ENTRY_BYTES = 16L * 1024L * 1024L
+    private const val MAX_TOTAL_EXTRACTED_BYTES = 512L * 1024L * 1024L
+
+    private fun copyZipEntryBounded(
+        zipIn: ZipInputStream,
+        destFile: File,
+        buffer: ByteArray,
+        maxEntryBytes: Long,
+        totalExtractedSoFar: Long
+    ): Long {
+        var entryBytes = 0L
+        BufferedOutputStream(FileOutputStream(destFile)).use { out ->
+            while (true) {
+                val read = zipIn.read(buffer)
+                if (read <= 0) break
+                entryBytes += read
+                if (entryBytes > maxEntryBytes) {
+                    throw SecurityException("Backup entry exceeds maximum allowed size: ${destFile.name}")
+                }
+                if (totalExtractedSoFar + entryBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+                    throw SecurityException("Backup archive exceeds maximum uncompressed size limit")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return totalExtractedSoFar + entryBytes
+    }
 
     private val gson: Gson = GsonBuilder().create()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -364,6 +393,8 @@ object BackupManager {
                 )
 
             var foundJson = false
+            var entryCount = 0
+            var totalExtractedBytes = 0L
             val tempCoversDir = File(tempDir, BACKUP_COVERS_DIR).apply { mkdirs() }
             val tempJsonFile = File(tempDir, BACKUP_JSON_NAME)
 
@@ -371,6 +402,12 @@ object BackupManager {
             ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
                 while (true) {
                     val entry = zipIn.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) {
+                        return@withContext Result.failure(
+                            SecurityException("Backup archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                        )
+                    }
                     try {
                         if (entry.isDirectory) continue
                         val name = entry.name.replace('\\', '/').trimStart('/')
@@ -383,25 +420,25 @@ object BackupManager {
                         when {
                             name == BACKUP_JSON_NAME -> {
                                 foundJson = true
-                                BufferedOutputStream(FileOutputStream(tempJsonFile)).use { out ->
-                                    while (true) {
-                                        val read = zipIn.read(buffer)
-                                        if (read <= 0) break
-                                        out.write(buffer, 0, read)
-                                    }
-                                }
+                                totalExtractedBytes = copyZipEntryBounded(
+                                    zipIn = zipIn,
+                                    destFile = tempJsonFile,
+                                    buffer = buffer,
+                                    maxEntryBytes = MAX_JSON_ENTRY_BYTES,
+                                    totalExtractedSoFar = totalExtractedBytes
+                                )
                             }
                             name.startsWith("$BACKUP_COVERS_DIR/") -> {
                                 val fileName = File(name).name
                                 if (fileName.isNotBlank() && fileName != "." && fileName != "..") {
                                     val destCover = File(tempCoversDir, fileName)
-                                    BufferedOutputStream(FileOutputStream(destCover)).use { out ->
-                                        while (true) {
-                                            val read = zipIn.read(buffer)
-                                            if (read <= 0) break
-                                            out.write(buffer, 0, read)
-                                        }
-                                    }
+                                    totalExtractedBytes = copyZipEntryBounded(
+                                        zipIn = zipIn,
+                                        destFile = destCover,
+                                        buffer = buffer,
+                                        maxEntryBytes = MAX_COVER_ENTRY_BYTES,
+                                        totalExtractedSoFar = totalExtractedBytes
+                                    )
                                 }
                             }
                         }
@@ -511,9 +548,9 @@ object BackupManager {
                 entity.copy(coverPath = resolvedCover)
             }
 
-            // 3. Перезаписываем таблицы БД
+            // 3. Перезаписываем только восстанавливаемые таблицы БД (не затирая stream_sources и autoeq_index)
             val db = AppDatabase.getDatabase(appCtx)
-            db.clearAllTables()
+            db.backupDao().clearRestorableTables()
 
             val effectiveSettings = payload.appSettings ?: AppSettings(
                 id = 0,

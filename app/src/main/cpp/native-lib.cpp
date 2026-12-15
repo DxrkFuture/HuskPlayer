@@ -243,12 +243,7 @@ static void convert_s32_to_s24_3le(const std::vector<uint8_t>& src,
 // (а теги из файлов далеко не всегда валидный UTF-8). Возвращаем nullptr и
 // снимаем исключение, чтобы не оставлять его висеть в JNI-окружении.
 static jstring jni_new_string_safe(JNIEnv* env, const char* str) {
-    if (!str) return nullptr;
-    jstring result = env->NewStringUTF(str);
-    if (!result && env->ExceptionCheck()) {
-        env->ExceptionClear();
-    }
-    return result;
+    return jni_utf8_to_jstring(env, str);
 }
 
 static void jni_put_string(JNIEnv* env, jobject map,
@@ -337,17 +332,24 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeInit(
 
     std::lock_guard<std::mutex> _lock(g_native_mutex);
 
+    if (!jFilePath || !jDevice) return JNI_FALSE;
     const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
     const char* device   = env->GetStringUTFChars(jDevice, nullptr);
+    if (!filepath || !device) {
+        if (filepath) env->ReleaseStringUTFChars(jFilePath, filepath);
+        if (device)   env->ReleaseStringUTFChars(jDevice, device);
+        return JNI_FALSE;
+    }
 
+    const std::string safePath = redact_url_for_log(filepath);
     LOGD("nativeInit: file=%s, device=%s, rate=%d, ch=%d, bits=%d, startPositionMs=%lld",
-         filepath, device, sampleRate, channels, bitDepth, (long long)startPositionMs);
+         safePath.c_str(), device, sampleRate, channels, bitDepth, (long long)startPositionMs);
 
     g_currentFilePath = filepath;
 
     g_decoder = std::make_shared<AudioDecoder>();
     if (!g_decoder->openFile(filepath)) {
-        LOGE("Failed to open audio file: %s", filepath);
+        LOGE("Failed to open audio file: %s", safePath.c_str());
         env->ReleaseStringUTFChars(jFilePath, filepath);
         env->ReleaseStringUTFChars(jDevice, device);
         return JNI_FALSE;
@@ -1000,12 +1002,18 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetMetadata(
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetCoverArt(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
+    if (!jFilePath) return nullptr;
     const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    if (!filepath) return nullptr;
     AudioMetadataScanner scanner;
     auto coverData = scanner.extractCover(filepath);
     env->ReleaseStringUTFChars(jFilePath, filepath);
     if (coverData.empty()) return nullptr;
     jbyteArray result = env->NewByteArray((jsize)coverData.size());
+    if (!result) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
     env->SetByteArrayRegion(result, 0, (jsize)coverData.size(),
                             reinterpret_cast<const jbyte*>(coverData.data()));
     return result;
@@ -1014,7 +1022,9 @@ Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeGetCoverArt(
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dxrkfuture_usbhuskplayer_Utils_NativeAudioPlayer_nativeHasCoverArt(
         JNIEnv* env, jobject /*thiz*/, jstring jFilePath) {
+    if (!jFilePath) return JNI_FALSE;
     const char* filepath = env->GetStringUTFChars(jFilePath, nullptr);
+    if (!filepath) return JNI_FALSE;
     AudioMetadataScanner scanner;
     auto coverData = scanner.extractCover(filepath);
     env->ReleaseStringUTFChars(jFilePath, filepath);

@@ -5,9 +5,13 @@ import com.dxrkfuture.usbhuskplayer.streaming.OpenSubsonicClient
 import com.dxrkfuture.usbhuskplayer.streaming.RadioBrowserApi
 import com.dxrkfuture.usbhuskplayer.streaming.RadioStationDto
 import com.dxrkfuture.usbhuskplayer.streaming.StreamSourceType
+import com.dxrkfuture.usbhuskplayer.streaming.buildFtpStreamUrl
 import com.dxrkfuture.usbhuskplayer.streaming.extractSafeHost
 import com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl
+import com.dxrkfuture.usbhuskplayer.streaming.normalizeFtpHostAndPort
+import com.dxrkfuture.usbhuskplayer.streaming.redactUrlForLog
 import com.dxrkfuture.usbhuskplayer.streaming.toSubtitle
+import java.net.URI
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -94,5 +98,34 @@ class StreamingUtilsTest {
         assertFalse(streamUrl.contains("mypassword"))
         val tokenMatch = Regex("""[?&]t=([0-9a-f]{32})(?:&|$)""").find(streamUrl)
         assertTrue("Expected 32-char MD5 hex token", tokenMatch != null)
+    }
+
+    @Test
+    fun urlRedactionMasksQueryAndCredentials() {
+        val subsonic = "https://music.example.com/rest/stream?id=42&u=alice&t=deadbeef&s=salt123"
+        val redactedSub = redactUrlForLog(subsonic)
+        assertEquals("https://music.example.com/rest/stream?<redacted>", redactedSub)
+        assertFalse(redactedSub.contains("salt123"))
+        assertFalse(redactedSub.contains("deadbeef"))
+
+        val withUserInfo = "ftp://bob:hunter2@nas.local:21/Audio/Track.flac"
+        val redactedFtp = redactUrlForLog(withUserInfo)
+        assertEquals("ftp://***@nas.local:21/Audio/Track.flac", redactedFtp)
+        assertFalse(redactedFtp.contains("hunter2"))
+
+        assertEquals("/storage/emulated/0/Music/song.flac", redactUrlForLog("/storage/emulated/0/Music/song.flac"))
+    }
+
+    @Test
+    fun ftpUriEncodingAndHostNormalization() {
+        val url = buildFtpStreamUrl("nas.local", 2121, "/Music/01 Track (Hi-Res) #1.flac")
+        val uri = URI(url)
+        assertEquals("nas.local", uri.host)
+        assertEquals(2121, uri.port)
+        assertEquals("/Music/01 Track (Hi-Res) #1.flac", uri.path)
+
+        assertEquals("nas.local" to 2121, normalizeFtpHostAndPort("ftp://user@nas.local:2121/music"))
+        assertEquals("192.168.1.10" to null, normalizeFtpHostAndPort("192.168.1.10/folder"))
+        assertEquals("::1" to 2121, normalizeFtpHostAndPort("[::1]:2121"))
     }
 }

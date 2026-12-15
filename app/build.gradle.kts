@@ -1,9 +1,23 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     id("com.google.devtools.ksp")
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        FileInputStream(keystorePropsFile).use { load(it) }
+    }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+    keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.dxrkfuture.usbhuskplayer"
@@ -49,6 +63,18 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = signingProp("storeFile", "ANDROID_KEYSTORE_FILE")
+            if (storePath != null) {
+                storeFile = rootProject.file(storePath)
+            }
+            storePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = signingProp("keyAlias", "ANDROID_KEY_ALIAS")
+            keyPassword = signingProp("keyPassword", "ANDROID_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         debug {
             // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
@@ -66,7 +92,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            if (signingProp("storeFile", "ANDROID_KEYSTORE_FILE") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
 
             // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
             buildConfigField("boolean", "IS_BETA", "false")
@@ -82,9 +110,6 @@ android {
 
             // Можно добавить суффикс к версии, чтобы в приложении было видно "1.3-beta"
             versionNameSuffix = "-beta"
-
-            // Если хочешь, чтобы бета была подписана тем же ключом, что и дебаг (для тестов)
-            signingConfig = signingConfigs.getByName("debug")
 
             // Можно прокинуть флаг в код, чтобы менять логику (например, показывать кнопку "сообщить о баге")
             buildConfigField("boolean", "IS_BETA", "true")

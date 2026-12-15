@@ -101,7 +101,7 @@ object FtpClientManager {
                     } else if (file.isFile) {
                         val ext = name.substringAfterLast('.', "").lowercase()
                         if (ext in SUPPORTED_STREAM_AUDIO_EXTENSIONS) {
-                            val ftpUrl = "ftp://$host:$port$childPath"
+                            val ftpUrl = buildFtpStreamUrl(host, port, childPath)
                             StreamPlaybackRegistry.registerFtp(
                                 url = ftpUrl,
                                 config = StreamPlaybackRegistry.FtpConfig(

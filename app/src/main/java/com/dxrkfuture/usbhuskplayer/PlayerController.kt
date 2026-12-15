@@ -483,7 +483,33 @@ object PlayerController {
             AppDatabase.getDatabase(context).playlistDao().getTrackPaths(playlistId)
         }
         val byPath = _libraryTracks.value.associateBy { it.path }
-        return paths.mapNotNull { byPath[it] }
+        val byQueue = _trackList.value.associateBy { it.path }
+        return paths.mapNotNull { path ->
+            byPath[path] ?: byQueue[path] ?: if (com.dxrkfuture.usbhuskplayer.streaming.isNetworkStreamUrl(path)) {
+                val tail = path.substringBefore('?').substringAfterLast('/').ifBlank {
+                    com.dxrkfuture.usbhuskplayer.streaming.extractSafeHost(path).ifBlank { path }
+                }
+                val decodedName = try {
+                    java.net.URLDecoder.decode(tail, "UTF-8")
+                } catch (_: Exception) {
+                    tail
+                }
+                val title = decodedName.substringBeforeLast('.').ifBlank { decodedName }
+                val ext = decodedName.substringAfterLast('.', "").lowercase()
+                AudioFile(
+                    name = title,
+                    path = path,
+                    extension = ext,
+                    metadata = buildMap {
+                        put("title", title)
+                        val host = com.dxrkfuture.usbhuskplayer.streaming.extractSafeHost(path)
+                        if (host.isNotBlank()) put("artist", host)
+                    }
+                )
+            } else {
+                null
+            }
+        }
     }
 
     suspend fun removeTrack(

@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #define LOG_TAG "StreamBridgeJni"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -48,13 +49,89 @@ private:
 };
 
 jstring new_utf_safe(JNIEnv* env, const std::string& s) {
-    jstring js = env->NewStringUTF(s.c_str());
+    return jni_utf8_to_jstring(env, s.c_str());
+}
+} // namespace
+
+jstring jni_utf8_to_jstring(JNIEnv* env, const char* str) {
+    if (!env || !str) return nullptr;
+    std::vector<jchar> utf16;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(str);
+    while (*p) {
+        unsigned char b0 = *p++;
+        if (b0 < 0x80) {
+            utf16.push_back(static_cast<jchar>(b0));
+        } else if ((b0 & 0xE0) == 0xC0) {
+            unsigned char b1 = p[0];
+            if ((b1 & 0xC0) == 0x80) {
+                ++p;
+                uint32_t cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+                utf16.push_back(cp >= 0x80u ? static_cast<jchar>(cp) : static_cast<jchar>(0xFFFD));
+            } else {
+                utf16.push_back(static_cast<jchar>(0xFFFD));
+            }
+        } else if ((b0 & 0xF0) == 0xE0) {
+            unsigned char b1 = p[0];
+            unsigned char b2 = (b1 != 0) ? p[1] : 0;
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+                p += 2;
+                uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                if (cp >= 0x800u && (cp < 0xD800u || cp > 0xDFFFu)) {
+                    utf16.push_back(static_cast<jchar>(cp));
+                } else {
+                    utf16.push_back(static_cast<jchar>(0xFFFD));
+                }
+            } else {
+                utf16.push_back(static_cast<jchar>(0xFFFD));
+            }
+        } else if ((b0 & 0xF8) == 0xF0) {
+            unsigned char b1 = p[0];
+            unsigned char b2 = (b1 != 0) ? p[1] : 0;
+            unsigned char b3 = (b2 != 0) ? p[2] : 0;
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+                p += 3;
+                uint32_t cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) |
+                              ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+                if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                    uint32_t u = cp - 0x10000u;
+                    utf16.push_back(static_cast<jchar>(0xD800u + (u >> 10)));
+                    utf16.push_back(static_cast<jchar>(0xDC00u + (u & 0x3FFu)));
+                } else {
+                    utf16.push_back(static_cast<jchar>(0xFFFD));
+                }
+            } else {
+                utf16.push_back(static_cast<jchar>(0xFFFD));
+            }
+        } else {
+            utf16.push_back(static_cast<jchar>(0xFFFD));
+        }
+    }
+
+    jstring js = env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
     if (!js && env->ExceptionCheck()) {
         env->ExceptionClear();
     }
     return js;
 }
-} // namespace
+
+std::string redact_url_for_log(const std::string& raw) {
+    size_t schemePos = raw.find("://");
+    if (schemePos == std::string::npos) return raw;
+    size_t authStart = schemePos + 3;
+    size_t pathStart = raw.find_first_of("/?#", authStart);
+    size_t atPos = raw.find('@', authStart);
+    std::string out;
+    if (atPos != std::string::npos && (pathStart == std::string::npos || atPos < pathStart)) {
+        out = raw.substr(0, authStart) + "***@" + raw.substr(atPos + 1);
+    } else {
+        out = raw;
+    }
+    size_t qPos = out.find('?', authStart);
+    if (qPos != std::string::npos) {
+        out.replace(qPos, out.size() - qPos, "?<redacted>");
+    }
+    return out;
+}
 
 void stream_jni_init(JavaVM* vm, JNIEnv* env) {
     g_jvm = vm;

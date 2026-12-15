@@ -92,6 +92,65 @@ fun extractSafeHost(rawUrl: String): String {
     }
 }
 
+fun redactUrlForLog(raw: String): String {
+    val schemeIdx = raw.indexOf("://")
+    if (schemeIdx < 0) return raw
+    val authStart = schemeIdx + 3
+    val pathStart = raw.indexOfAny(charArrayOf('/', '?', '#'), startIndex = authStart)
+    val authorityEnd = if (pathStart >= 0) pathStart else raw.length
+    val atIdx = raw.indexOf('@', startIndex = authStart)
+    val maskedUserInfo = if (atIdx in authStart until authorityEnd) {
+        raw.substring(0, authStart) + "***@" + raw.substring(atIdx + 1)
+    } else {
+        raw
+    }
+    val qIdx = maskedUserInfo.indexOf('?', startIndex = authStart)
+    return if (qIdx >= 0) {
+        maskedUserInfo.substring(0, qIdx) + "?<redacted>"
+    } else {
+        maskedUserInfo
+    }
+}
+
+fun buildFtpStreamUrl(host: String, port: Int, remotePath: String): String {
+    val cleanHost = host.trim().removeSurrounding("[", "]")
+    val normalizedPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
+    return try {
+        URI("ftp", null, cleanHost, port, normalizedPath, null, null).toASCIIString()
+    } catch (_: Exception) {
+        "ftp://$cleanHost:$port$normalizedPath"
+    }
+}
+
+fun normalizeFtpHostAndPort(rawInput: String): Pair<String, Int?> {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return "" to null
+    val withoutScheme = if (trimmed.startsWith("ftp://", ignoreCase = true)) {
+        trimmed.substring(6)
+    } else {
+        trimmed.substringAfter("://")
+    }
+    val authority = withoutScheme.substringBefore('/').substringAfter('@').trim()
+    if (authority.startsWith('[')) {
+        val closeIdx = authority.indexOf(']')
+        if (closeIdx > 0) {
+            val host = authority.substring(1, closeIdx)
+            val rest = authority.substring(closeIdx + 1)
+            val port = if (rest.startsWith(':')) {
+                rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 }
+            } else null
+            return host to port
+        }
+    }
+    val colonIdx = authority.indexOf(':')
+    if (colonIdx > 0 && authority.indexOf(':', colonIdx + 1) < 0) {
+        val host = authority.substring(0, colonIdx)
+        val port = authority.substring(colonIdx + 1).toIntOrNull()?.takeIf { it in 1..65535 }
+        return host to port
+    }
+    return authority to null
+}
+
 fun StreamSourceEntity.toSubtitle(fallbackRadioLabel: String = "Internet Radio"): String {
     return when (StreamSourceType.fromDb(type)) {
         StreamSourceType.RADIO -> {

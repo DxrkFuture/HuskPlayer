@@ -15,27 +15,45 @@ object StreamRepository {
     private val _sources = MutableStateFlow<List<StreamSourceEntity>>(emptyList())
     val sources: StateFlow<List<StreamSourceEntity>> = _sources.asStateFlow()
 
+    private fun decryptEntity(entity: StreamSourceEntity): StreamSourceEntity =
+        if (entity.password.isEmpty()) entity
+        else entity.copy(password = StreamCredentialCipher.decrypt(entity.password))
+
+    private fun encryptEntity(entity: StreamSourceEntity): StreamSourceEntity =
+        if (entity.password.isEmpty()) entity
+        else entity.copy(password = StreamCredentialCipher.encrypt(entity.password))
+
     suspend fun refresh(context: Context) = withContext(Dispatchers.IO) {
-        val list = AppDatabase.getDatabase(context).streamSourceDao().getAll()
-        _sources.value = list
+        val dao = AppDatabase.getDatabase(context).streamSourceDao()
+        val raw = dao.getAll()
+        raw.forEach { entity ->
+            if (entity.password.isNotEmpty() && !StreamCredentialCipher.isEncrypted(entity.password)) {
+                val encrypted = encryptEntity(entity)
+                if (StreamCredentialCipher.isEncrypted(encrypted.password)) {
+                    dao.update(encrypted)
+                }
+            }
+        }
+        _sources.value = raw.map(::decryptEntity)
     }
 
     suspend fun addOrUpdate(context: Context, entity: StreamSourceEntity): Long = withContext(Dispatchers.IO) {
         val dao = AppDatabase.getDatabase(context).streamSourceDao()
-        val id = if (entity.id > 0L) {
-            dao.update(entity)
-            entity.id
+        val toSave = encryptEntity(entity)
+        val id = if (toSave.id > 0L) {
+            dao.update(toSave)
+            toSave.id
         } else {
-            dao.insert(entity)
+            dao.insert(toSave)
         }
-        _sources.value = dao.getAll()
+        _sources.value = dao.getAll().map(::decryptEntity)
         id
     }
 
     suspend fun delete(context: Context, id: Long) = withContext(Dispatchers.IO) {
         val dao = AppDatabase.getDatabase(context).streamSourceDao()
         dao.deleteById(id)
-        _sources.value = dao.getAll()
+        _sources.value = dao.getAll().map(::decryptEntity)
     }
 
     suspend fun saveRadioBrowserStation(context: Context, station: RadioStationDto): Boolean =
@@ -47,7 +65,7 @@ object StreamRepository {
 
             if (existing != null) {
                 dao.deleteById(existing.id)
-                _sources.value = dao.getAll()
+                _sources.value = dao.getAll().map(::decryptEntity)
                 false
             } else {
                 dao.insert(
@@ -64,7 +82,7 @@ object StreamRepository {
                         stationUuid = station.stationUuid.takeIf { it.isNotBlank() }
                     )
                 )
-                _sources.value = dao.getAll()
+                _sources.value = dao.getAll().map(::decryptEntity)
                 true
             }
         }

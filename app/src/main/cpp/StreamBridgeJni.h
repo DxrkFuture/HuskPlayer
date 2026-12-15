@@ -14,3 +14,6 @@ int64_t stream_seek(int64_t handle, int64_t offset, int whence);
 void stream_abort(int64_t handle);
 void stream_close(int64_t handle);
 void stream_emit_metadata(const std::string& title, const std::string& artist);
+
+jstring jni_utf8_to_jstring(JNIEnv* env, const char* str);
+std::string redact_url_for_log(const std::string& raw);

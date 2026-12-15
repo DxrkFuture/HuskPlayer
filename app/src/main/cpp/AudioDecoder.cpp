@@ -98,7 +98,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
     if (net) {
         int64_t handle = stream_open(filepath);
         if (handle <= 0) {
-            LOGE("Cannot open network stream: %s", filepath.c_str());
+            LOGE("Cannot open network stream: %s", redact_url_for_log(filepath).c_str());
             close();
             return false;
         }
@@ -146,7 +146,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
 
         if (openRet < 0) {
             LOGE("Cannot open network stream input (%s): %s",
-                 av_err2str(openRet), filepath.c_str());
+                 av_err2str(openRet), redact_url_for_log(filepath).c_str());
             close();
             return false;
         }
@@ -236,7 +236,7 @@ bool AudioDecoder::openFile(const std::string& filepath) {
     }
 
     LOGI("Stream opened: %s, net=%d, live=%d, rate=%d, channels=%d, format=%d, bitDepth=%d (raw=%d)",
-         filepath.c_str(), net ? 1 : 0, isLiveStream_ ? 1 : 0, streamInfo_.sampleRate,
+         redact_url_for_log(filepath).c_str(), net ? 1 : 0, isLiveStream_ ? 1 : 0, streamInfo_.sampleRate,
          streamInfo_.channels, streamInfo_.format,
          streamInfo_.bitDepth, codecCtx_->bits_per_raw_sample);
 

@@ -133,9 +133,16 @@ class AudioPlaybackService : Service() {
 
         /** Остановить сервис. */
         fun stopService(context: Context) {
-            context.startService(Intent(context, AudioPlaybackService::class.java).apply {
+            val stopIntent = Intent(context, AudioPlaybackService::class.java).apply {
                 action = ACTION_STOP
-            })
+            }
+            try {
+                context.startService(stopIntent)
+            } catch (_: IllegalStateException) {
+                try {
+                    context.stopService(Intent(context, AudioPlaybackService::class.java))
+                } catch (_: Exception) {}
+            } catch (_: Exception) {}
         }
     }
 

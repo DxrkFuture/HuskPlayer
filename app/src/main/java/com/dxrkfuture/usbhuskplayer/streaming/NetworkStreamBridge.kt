@@ -75,7 +75,7 @@ object NetworkStreamBridge {
 
             if (!resp.isSuccessful && resp.code != 206) {
                 closeCurrentResources()
-                Log.e(TAG, "HTTP open failed: ${resp.code} for $url")
+                Log.e(TAG, "HTTP open failed: ${resp.code} for ${redactUrlForLog(url)}")
                 return false
             }
 
@@ -117,8 +117,10 @@ object NetworkStreamBridge {
                 isSeekable = !isLiveIcy && contentLength > 0L && (acceptRanges || headers.isNotEmpty() || url.contains("/rest/stream"))
                 actualStartPos = 0L
             } else if (resp.code == 200) {
-                // Server ignored Range header and sent from start
-                actualStartPos = 0L
+                // Server ignored Range header and sent from offset 0 — mark non-seekable and fail seek cleanly
+                isSeekable = false
+                closeCurrentResources()
+                return false
             } else {
                 actualStartPos = startOffset
             }
@@ -137,6 +139,8 @@ object NetworkStreamBridge {
         }
 
         private fun openUrl(targetUrl: String, startOffset: Long): Boolean {
+            closeCurrentResources()
+            if (aborted.get()) return false
             val reqBuilder = Request.Builder()
                 .url(targetUrl)
                 .header("User-Agent", "HuskPlayer/1.0")
@@ -165,7 +169,7 @@ object NetworkStreamBridge {
                 IcyMetadataInputStream(rawStream, icyMetaInt) { streamTitle -> handleIcyTitle(streamTitle) }
             } else rawStream
             input = BufferedInputStream(cleanStream, STREAM_BUFFER_BYTES)
-            position = startOffset
+            position = 0L
             return true
         }
 
@@ -234,7 +238,7 @@ object NetworkStreamBridge {
 
             if (target == position) return target
             return try {
-                if (open(target)) target else -1L
+                if (open(target)) position else -1L
             } catch (e: Exception) {
                 Log.w(TAG, "HTTP seek failed: ${e.message}")
                 -1L
@@ -346,7 +350,7 @@ object NetworkStreamBridge {
 
             if (target == position) return target
             return try {
-                if (open(target)) target else -1L
+                if (open(target)) position else -1L
             } catch (e: Exception) {
                 Log.w(TAG, "FTP seek failed: ${e.message}")
                 -1L
@@ -446,7 +450,7 @@ object NetworkStreamBridge {
             streams[handle] = stream
             handle
         } catch (e: Exception) {
-            Log.e(TAG, "openStream error for $url: ${e.message}")
+            Log.e(TAG, "openStream error for ${redactUrlForLog(url)}: ${e.message}")
             -1L
         }
     }

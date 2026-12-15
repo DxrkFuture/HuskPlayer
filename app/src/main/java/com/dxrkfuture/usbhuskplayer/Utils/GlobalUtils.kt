@@ -286,8 +286,13 @@ object GlobalUtils {
      * треков первой папки при сканировании второй уничтожает библиотеку.
      */
     suspend fun cleanupOrphanedTracks(validPaths: List<String>) = withContext(Dispatchers.IO) {
-        if (validPaths.isNotEmpty()) {
-            database.audioMetadataDao().cleanupOrphanedEntries(validPaths)
+        if (validPaths.isEmpty()) return@withContext
+        val dao = database.audioMetadataDao()
+        val validSet = validPaths.toHashSet()
+        val toDelete = dao.getAllPaths().filter { it !in validSet }
+        if (toDelete.isEmpty()) return@withContext
+        toDelete.chunked(500).forEach { chunk ->
+            dao.deleteByPaths(chunk)
         }
     }
 
@@ -708,7 +713,7 @@ object GlobalUtils {
     ): Boolean = playbackMutex.withLock {
         try {
             logDebug("=== STARTING PLAYBACK ===")
-            logDebug("Request: file=${audioFile.path}, startPositionMs=$startPositionMs, deviceId=$deviceId")
+            logDebug("Request: file=${com.dxrkfuture.usbhuskplayer.streaming.redactUrlForLog(audioFile.path)}, startPositionMs=$startPositionMs, deviceId=$deviceId")
 
             // FIX: previously the old playbackJob (running on playbackDispatcher, outside
             // this mutex) could still be mid-call inside nativeDecodeAndPlay() while the
@@ -756,6 +761,7 @@ object GlobalUtils {
                 }
             }
 
+            var openedNewUsb = false
             if (targetDeviceId.startsWith("usb_")) {
                 val usbDevice = usbManager.deviceList.values.find {
                     "usb_${it.vendorId.toString(16)}_${it.productId.toString(16)}" == targetDeviceId
@@ -798,12 +804,16 @@ object GlobalUtils {
                         }
                         activeUsbConnection = conn
                         activeUsbDeviceId = targetDeviceId
+                        openedNewUsb = true
                         conn
                     }
 
                     val fd = connection.fileDescriptor
                     if (fd <= 0) {
                         logError("Invalid USB file descriptor: fd=$fd")
+                        if (openedNewUsb) {
+                            closeActiveUsbConnection()
+                        }
                         return@withLock false
                     }
                     nativePlayer!!.setUsbConnection(connection)
@@ -840,6 +850,11 @@ object GlobalUtils {
 
             if (!initialized) {
                 logError("Failed to initialize native player for device: $targetDeviceId")
+                NativeAudioPlayer.nativeSetPendingUsbFd(-1)
+                if (openedNewUsb) {
+                    try { NativeAudioPlayer.nativeCleanup() } catch (_: Exception) {}
+                    closeActiveUsbConnection()
+                }
                 return@withLock false
             }
 

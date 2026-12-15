@@ -281,6 +281,12 @@ interface AudioMetadataDao {
     @Query("SELECT COUNT(*) FROM audio_metadata")
     suspend fun count(): Int
 
+    @Query("SELECT path FROM audio_metadata")
+    suspend fun getAllPaths(): List<String>
+
+    @Query("DELETE FROM audio_metadata WHERE path IN (:paths)")
+    suspend fun deleteByPaths(paths: List<String>)
+
     @Query("DELETE FROM audio_metadata WHERE path NOT IN (:paths)")
     suspend fun cleanupOrphanedEntries(paths: List<String>)
 
@@ -608,6 +614,77 @@ interface StreamSourceDao {
     suspend fun deleteByStationUuid(uuid: String)
 }
 
+@Dao
+interface BackupDao {
+    @Query("DELETE FROM playlist_tracks")
+    suspend fun clearPlaylistTracks()
+
+    @Query("DELETE FROM playlists")
+    suspend fun clearPlaylists()
+
+    @Query("DELETE FROM favorite_tracks")
+    suspend fun clearFavoriteTracks()
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearSearchHistory()
+
+    @Query("DELETE FROM audio_metadata")
+    suspend fun clearAudioMetadata()
+
+    @Query("DELETE FROM library_state")
+    suspend fun clearLibraryState()
+
+    @Query("DELETE FROM music_folders")
+    suspend fun clearMusicFolders()
+
+    @Query("DELETE FROM app_settings")
+    suspend fun clearAppSettings()
+
+    @Query("DELETE FROM playback_state")
+    suspend fun clearPlaybackState()
+
+    @Query("DELETE FROM resample_settings")
+    suspend fun clearResampleSettings()
+
+    @Query("DELETE FROM settings")
+    suspend fun clearSettings()
+
+    @Query("DELETE FROM eq_profiles")
+    suspend fun clearEqProfiles()
+
+    @Query("DELETE FROM dsp_settings")
+    suspend fun clearDspSettings()
+
+    @Query("DELETE FROM route_dsp_chains")
+    suspend fun clearRouteDspChains()
+
+    @Query("DELETE FROM dsp_chain_presets")
+    suspend fun clearDspChainPresets()
+
+    @Query("DELETE FROM autoeq_cache")
+    suspend fun clearAutoEqCache()
+
+    @Transaction
+    suspend fun clearRestorableTables() {
+        clearPlaylistTracks()
+        clearPlaylists()
+        clearFavoriteTracks()
+        clearSearchHistory()
+        clearAudioMetadata()
+        clearLibraryState()
+        clearMusicFolders()
+        clearAppSettings()
+        clearPlaybackState()
+        clearResampleSettings()
+        clearSettings()
+        clearEqProfiles()
+        clearDspSettings()
+        clearRouteDspChains()
+        clearDspChainPresets()
+        clearAutoEqCache()
+    }
+}
+
 @Database(
     entities = [
         AudioMetadataEntity::class,
@@ -649,6 +726,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun autoEqDao(): AutoEqDao
     abstract fun dspChainDao(): DspChainDao
     abstract fun streamSourceDao(): StreamSourceDao
+    abstract fun backupDao(): BackupDao
 
     companion object {
         @Volatile
