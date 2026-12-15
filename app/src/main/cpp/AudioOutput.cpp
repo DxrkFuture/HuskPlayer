@@ -616,18 +616,23 @@ void AudioOutput::unmuteAAudio() {
 }
 
 void AudioOutput::drainAndMuteAAudio() {
-    std::lock_guard<std::mutex> lock(aaudioRingMutex_);
-    if (!aaudioRunning_.load(std::memory_order_relaxed) || !aaudioRingBuf_) return;
+    if (!aaudioRunning_.load(std::memory_order_acquire)) return;
     const size_t frameBytes = (size_t)std::max(1, aaudioFormat_.bytes_per_sample)
                               * (size_t)std::max(1, aaudioFormat_.channels);
     const size_t fadeBytes = (size_t)(std::max(8000, aaudioFormat_.sample_rate) / 35) * frameBytes;
 
     int waited = 0;
-    while (aaudioRunning_.load(std::memory_order_relaxed) &&
-           !aaudioSeekInterrupt_.load(std::memory_order_relaxed) &&
-           aaudioRingBuf_->size() > fadeBytes &&
+    while (aaudioRunning_.load(std::memory_order_acquire) &&
+           !aaudioSeekInterrupt_.load(std::memory_order_acquire) &&
            waited < 1500)
     {
+        size_t buffered = 0;
+        {
+            std::lock_guard<std::mutex> lock(aaudioRingMutex_);
+            if (!aaudioRingBuf_) return;
+            buffered = aaudioRingBuf_->size();
+        }
+        if (buffered <= fadeBytes) break;
         aaudio_sleep_ms(5);
         waited += 5;
     }

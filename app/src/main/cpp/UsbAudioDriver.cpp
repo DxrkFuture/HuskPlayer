@@ -1310,6 +1310,7 @@ void UsbAudioEnhancedDriver::start() {
     muted_.store(false, std::memory_order_relaxed);
     seek_interrupt_.store(false, std::memory_order_release); // Гарантируем прием данных
     flush_pending_.store(false, std::memory_order_release);
+    discard_pending_.store(false, std::memory_order_release);
 
     {
         int fade_samples = current_format_.sample_rate / 20;
@@ -1447,8 +1448,25 @@ void UsbAudioEnhancedDriver::unmute() {
     }
 
     if (ring_buf_) {
-        std::lock_guard<std::mutex> lock(ring_buf_mutex_);
-        ring_buf_->reset();
+        if (active_transfers_.load(std::memory_order_acquire) > 0 &&
+            !stop_requested_.load(std::memory_order_acquire)) {
+            discard_pending_.store(true, std::memory_order_release);
+            const int flush_wait_ms = std::max(20, in_flight_ms() + 20);
+            for (int w = 0; w < flush_wait_ms; ++w) {
+                if (!discard_pending_.load(std::memory_order_acquire) ||
+                    !running_.load(std::memory_order_acquire) ||
+                    stop_requested_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                sleep_ms(1);
+            }
+            if (discard_pending_.exchange(false, std::memory_order_acq_rel) &&
+                active_transfers_.load(std::memory_order_acquire) == 0) {
+                ring_buf_->reset();
+            }
+        } else {
+            ring_buf_->reset();
+        }
     }
 
     fade_out_remaining_.store(0, std::memory_order_relaxed);
@@ -1554,6 +1572,7 @@ void UsbAudioEnhancedDriver::stop() {
     settle_until_ns_.store(0, std::memory_order_relaxed);
     seek_interrupt_.store(false, std::memory_order_relaxed);
     flush_pending_.store(false, std::memory_order_relaxed);
+    discard_pending_.store(false, std::memory_order_relaxed);
     muted_.store(false, std::memory_order_relaxed);
 
     fade_in_remaining_.store(0, std::memory_order_relaxed);
@@ -1634,13 +1653,20 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
     len = (len / (size_t)frame) * (size_t)frame;
     if (len == 0) return;
 
+    if (discard_pending_.exchange(false, std::memory_order_acq_rel)) {
+        audible_.store(false, std::memory_order_relaxed);
+        ring_buf_->discard_all();
+        write_silence(buf, len);
+        return;
+    }
+
     {
         const int64_t until = settle_until_ns_.load(std::memory_order_acquire);
         if (until != 0) {
             if (mono_ns() < until) {
                 if (flush_pending_.exchange(false, std::memory_order_acq_rel)) {
                     seek_interrupt_.store(false, std::memory_order_release);
-                    ring_buf_->reset();
+                    ring_buf_->discard_all();
                 }
                 write_silence(buf, len);
                 return;
@@ -1654,7 +1680,7 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
         seek_interrupt_.store(false, std::memory_order_release);
 
         if (!audible_.exchange(false, std::memory_order_relaxed)) {
-            ring_buf_->reset();
+            ring_buf_->discard_all();
             write_silence(buf, len);
             return;
         }
@@ -1671,7 +1697,7 @@ void UsbAudioEnhancedDriver::fill_transfer_buffer(uint8_t* buf, size_t len) {
             }
         }
 
-        ring_buf_->reset();
+        ring_buf_->discard_all();
         return;
     }
 

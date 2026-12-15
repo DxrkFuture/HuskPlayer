@@ -136,6 +136,12 @@ public:
         wr_.store(0, std::memory_order_relaxed);
     }
 
+    // Consumer-only SPSC discard: advances rd_ up to the latest wr_
+    // without touching producer-owned wr_.
+    void discard_all() {
+        rd_.store(wr_.load(std::memory_order_acquire), std::memory_order_release);
+    }
+
 private:
     const size_t         cap_;
     std::vector<uint8_t> buf_;
@@ -327,6 +333,7 @@ private:
     }
 
     std::atomic<bool> flush_pending_{false};
+    std::atomic<bool> discard_pending_{false};
     std::atomic<bool> seek_interrupt_{false};
     std::atomic<bool> muted_{false};
     std::atomic<int64_t> settle_until_ns_{0};
@@ -340,5 +347,4 @@ private:
     static void transfer_callback(libusb_transfer* transfer);
     static void feedback_callback(libusb_transfer* transfer);
     std::mutex stop_mutex_;
-    std::mutex ring_buf_mutex_;
 };
