@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
+import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
@@ -136,5 +137,19 @@ object AppLanguageManager {
     fun getString(context: Context, @StringRes resId: Int, vararg formatArgs: Any): String {
         val ctx = localizedContext(context)
         return if (formatArgs.isEmpty()) ctx.getString(resId) else ctx.getString(resId, *formatArgs)
+    }
+
+    fun getQuantityString(
+        context: Context,
+        @PluralsRes resId: Int,
+        quantity: Int,
+        vararg formatArgs: Any
+    ): String {
+        val ctx = localizedContext(context)
+        return if (formatArgs.isEmpty()) {
+            ctx.resources.getQuantityString(resId, quantity)
+        } else {
+            ctx.resources.getQuantityString(resId, quantity, *formatArgs)
+        }
     }
 }

@@ -646,6 +646,22 @@
     <string name="about_mascot_cd">Маскот Husk Player</string>
     <string name="about_bat_mode_toast">Bit-Perfect Bat Mode activated!</string>
     <string name="about_version_dev">Версия %1$s · Разработчик: dxrkfuture</string>
+    <string name="about_player_birthday_cd">День рождения плеера</string>
+    <string name="about_new_year_eve_cd">Канун Нового года</string>
+    <string name="about_dev_birthday_cd">День рождения разработчика</string>
+    <plurals name="about_player_birthday_toast">
+        <item quantity="one">Сегодня плееру исполнился %1$d год!</item>
+        <item quantity="few">Сегодня плееру исполнилось %1$d года!</item>
+        <item quantity="many">Сегодня плееру исполнилось %1$d лет!</item>
+        <item quantity="other">Сегодня плееру исполнилось %1$d года!</item>
+    </plurals>
+    <plurals name="about_dev_birthday_toast">
+        <item quantity="one">Сегодня разработчику исполнился %1$d год!</item>
+        <item quantity="few">Сегодня разработчику исполнилось %1$d года!</item>
+        <item quantity="many">Сегодня разработчику исполнилось %1$d лет!</item>
+        <item quantity="other">Сегодня разработчику исполнилось %1$d года!</item>
+    </plurals>
+    <string name="about_new_year_eve_toast">Сегодня будет Новый год!</string>
     <string name="about_bat_badge">USB Bit-Perfect Audio Enthusiast</string>
     <string name="about_support_section">Поддержка и проект</string>
     <string name="about_donate_title">Buy Me a Coffee</string>

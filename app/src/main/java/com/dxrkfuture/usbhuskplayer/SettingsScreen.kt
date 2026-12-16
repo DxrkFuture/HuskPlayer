@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -51,6 +52,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
+import java.time.Month
 
 @Composable
 fun SettingsScreen(
@@ -1055,6 +1058,12 @@ fun AboutPage(onBack: () -> Unit) {
             "1.0"
         }
     }
+    val today = remember { LocalDate.now() }
+    val seasonalEvents = remember(today) { resolveAboutSeasonalEvents(today) }
+
+    fun showToast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
 
     fun openUrl(url: String) {
         try {
@@ -1135,16 +1144,82 @@ fun AboutPage(onBack: () -> Unit) {
             }
 
             Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                stringResource(R.string.about_version_dev, appVersion),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+            ) {
+                Text(
+                    stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                seasonalEvents.playerBirthdayYears?.let { years ->
+                    AboutEventIcon(
+                        icon = Icons.Default.Celebration,
+                        contentDescription = stringResource(R.string.about_player_birthday_cd),
+                        tint = MaterialTheme.colorScheme.primary,
+                        iconSize = 24.dp,
+                        onClick = {
+                            showToast(
+                                AppLanguageManager.getQuantityString(
+                                    context,
+                                    R.plurals.about_player_birthday_toast,
+                                    years,
+                                    years
+                                )
+                            )
+                        }
+                    )
+                }
+                if (seasonalEvents.isNewYearEve) {
+                    AboutEventIcon(
+                        icon = Icons.Default.Park,
+                        contentDescription = stringResource(R.string.about_new_year_eve_cd),
+                        tint = Color(0xFF4CAF50),
+                        iconSize = 24.dp,
+                        onClick = {
+                            showToast(
+                                AppLanguageManager.getString(
+                                    context,
+                                    R.string.about_new_year_eve_toast
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+            ) {
+                Text(
+                    stringResource(R.string.about_version_dev, appVersion),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                seasonalEvents.developerBirthdayYears?.let { years ->
+                    AboutEventIcon(
+                        icon = Icons.Default.Cake,
+                        contentDescription = stringResource(R.string.about_dev_birthday_cd),
+                        tint = MaterialTheme.colorScheme.primary,
+                        iconSize = 18.dp,
+                        onClick = {
+                            showToast(
+                                AppLanguageManager.getQuantityString(
+                                    context,
+                                    R.plurals.about_dev_birthday_toast,
+                                    years,
+                                    years
+                                )
+                            )
+                        }
+                    )
+                }
+            }
 
             if (batModeUnlocked) {
                 Spacer(Modifier.height(10.dp))
@@ -1278,6 +1353,58 @@ fun AboutPage(onBack: () -> Unit) {
                     Text(stringResource(R.string.common_close))
                 }
             }
+        )
+    }
+}
+
+private const val PLAYER_BIRTH_YEAR = 2025
+private const val DEVELOPER_BIRTH_YEAR = 2005
+
+internal data class AboutSeasonalEvents(
+    val playerBirthdayYears: Int? = null,
+    val developerBirthdayYears: Int? = null,
+    val isNewYearEve: Boolean = false
+)
+
+internal fun resolveAboutSeasonalEvents(today: LocalDate): AboutSeasonalEvents {
+    val playerYears = if (today.month == Month.JULY && today.dayOfMonth == 1 && today.year > PLAYER_BIRTH_YEAR) {
+        today.year - PLAYER_BIRTH_YEAR
+    } else {
+        null
+    }
+    val devYears = if (today.month == Month.DECEMBER && today.dayOfMonth == 18 && today.year > DEVELOPER_BIRTH_YEAR) {
+        today.year - DEVELOPER_BIRTH_YEAR
+    } else {
+        null
+    }
+    val isNewYearEve = today.month == Month.DECEMBER && today.dayOfMonth == 31
+    return AboutSeasonalEvents(
+        playerBirthdayYears = playerYears,
+        developerBirthdayYears = devYears,
+        isNewYearEve = isNewYearEve
+    )
+}
+
+@Composable
+private fun AboutEventIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    iconSize: Dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(iconSize),
+            tint = tint
         )
     }
 }

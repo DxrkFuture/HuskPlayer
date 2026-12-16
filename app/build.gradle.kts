@@ -27,8 +27,8 @@ android {
         applicationId = "com.dxrkfuture.usbhuskplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.2.0"
+        versionCode = 27
+        versionName = "1.2.1"
 
         // НАСТРОЙКИ ДЛЯ НАТИВНОГО КОДА
         externalNativeBuild {
@@ -72,6 +72,8 @@ android {
             storePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
             keyAlias = signingProp("keyAlias", "ANDROID_KEY_ALIAS")
             keyPassword = signingProp("keyPassword", "ANDROID_KEY_PASSWORD")
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
 

@@ -646,6 +646,18 @@
     <string name="about_mascot_cd">Husk Player mascot</string>
     <string name="about_bat_mode_toast">Bit-Perfect Bat Mode activated!</string>
     <string name="about_version_dev">Version %1$s · Developer: dxrkfuture</string>
+    <string name="about_player_birthday_cd">Player birthday</string>
+    <string name="about_new_year_eve_cd">New Year\'s Eve</string>
+    <string name="about_dev_birthday_cd">Developer birthday</string>
+    <plurals name="about_player_birthday_toast">
+        <item quantity="one">Today the player turns %1$d year old!</item>
+        <item quantity="other">Today the player turns %1$d years old!</item>
+    </plurals>
+    <plurals name="about_dev_birthday_toast">
+        <item quantity="one">Today the developer turns %1$d year old!</item>
+        <item quantity="other">Today the developer turns %1$d years old!</item>
+    </plurals>
+    <string name="about_new_year_eve_toast">Today will be the New Year!</string>
     <string name="about_bat_badge">USB Bit-Perfect Audio Enthusiast</string>
     <string name="about_support_section">Support &amp; Project</string>
     <string name="about_donate_title">Buy Me a Coffee</string>
